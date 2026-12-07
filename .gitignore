@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# PHP API code (overrides the Python "lib/" rule above)
+!public/api/lib/

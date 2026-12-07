@@ -1,6 +1,27 @@
 # bible-qt
 Daily Bible reading and QT App
 
+## 기능
+- 달력에서 날짜를 골라 그날의 말씀 본문과 QT 해설 읽기 (로그인 없이 가능)
+- 로그인 후 날짜별 묵상/감사 노트 작성·수정·삭제
+- 노트를 쓰면 그날이 자동으로 QT 완료 체크, 수동 체크/해제도 가능
+- 이번 달 완료 일수, 연속 일수 표시
+- 관리자는 날짜별 말씀·해설 등록/편집 (**가장 먼저 가입한 계정이 관리자**)
+- PC / 태블릿 / 스마트폰 반응형, 다크 모드 지원
+
+## 구조
+```
+public/                 → 서버 ~/www 로 배포
+  index.html            화면 (SPA, 빌드 없음)
+  assets/app.js, app.css
+  api/index.php         JSON API (PHP 8)
+  api/lib/              API 내부 코드 (웹 접근 차단)
+서버 ~/data/            배포와 무관하게 유지되는 데이터
+  bibleqt.sqlite        DB (SQLite, 최초 요청 시 자동 생성)
+  sessions/             로그인 세션
+```
+DB 백업: `scp cafe24:data/bibleqt.sqlite ./backup.sqlite`
+
 ## 배포 구조
 
 ```
