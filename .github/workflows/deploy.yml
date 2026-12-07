@@ -67,3 +67,10 @@ jobs:
       - name: Upload public/ to Cafe24 www
         run: |
           scp -i ~/.ssh/cafe24 -P "$SSH_PORT" -o ConnectTimeout=20 -r public/. "$SSH_USER@$SSH_HOST:www/"
+
+      - name: Smoke test
+        run: |
+          sleep 3
+          body=$(curl -fsS --max-time 20 "https://$SSH_HOST/api/index.php?r=me") || { echo "::error::API did not respond after deploy"; exit 1; }
+          echo "$body"
+          echo "$body" | grep -q '"today"' || { echo "::error::Unexpected API response: $body"; exit 1; }

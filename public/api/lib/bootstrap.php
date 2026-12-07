@@ -1,0 +1,163 @@
+<?php
+declare(strict_types=1);
+defined('BIBLEQT') or exit;
+
+date_default_timezone_set('Asia/Seoul');
+ini_set('display_errors', '0');
+
+/**
+ * Deployment-relative suffix so a copy served under a sub-path (e.g. /_stage/)
+ * gets its own database file and session cookie.
+ */
+function instance_suffix(): string
+{
+    $base = trim(dirname($_SERVER['SCRIPT_NAME'] ?? '/api/index.php', 2), '/');
+    return $base === '' ? '' : '-' . preg_replace('/[^A-Za-z0-9_]/', '', $base);
+}
+
+/** ~/data, next to (not inside) the web root. */
+function data_dir(): string
+{
+    $dir = getenv('BIBLEQT_DATA_DIR') ?: '';
+    if ($dir === '') {
+        $root = realpath($_SERVER['DOCUMENT_ROOT'] ?? '') ?: dirname(__DIR__, 3);
+        $dir = dirname($root) . '/data';
+    }
+    if (!is_dir($dir)) {
+        mkdir($dir, 0700, true);
+    }
+    return $dir;
+}
+
+function now(): string
+{
+    return date('Y-m-d H:i:s');
+}
+
+function today(): string
+{
+    return date('Y-m-d');
+}
+
+function db(): PDO
+{
+    static $pdo = null;
+    if ($pdo !== null) {
+        return $pdo;
+    }
+    $pdo = new PDO('sqlite:' . data_dir() . '/bibleqt' . instance_suffix() . '.sqlite', null, null, [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+    ]);
+    $pdo->exec('PRAGMA foreign_keys = ON');
+    $pdo->exec('PRAGMA busy_timeout = 5000');
+    migrate($pdo);
+    return $pdo;
+}
+
+function migrate(PDO $pdo): void
+{
+    $version = (int) $pdo->query('PRAGMA user_version')->fetchColumn();
+    if ($version >= 1) {
+        return;
+    }
+    $pdo->exec('BEGIN IMMEDIATE');
+    try {
+        // Re-check inside the lock in case another request migrated first.
+        if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 1) {
+            $pdo->exec('COMMIT');
+            return;
+        }
+        $pdo->exec(<<<'SQL'
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                is_admin INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE qt_days (
+                date TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                reference TEXT NOT NULL DEFAULT '',
+                passage TEXT NOT NULL DEFAULT '',
+                commentary TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE notes (
+                id INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                date TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('meditation', 'thanks')),
+                body TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX notes_user_date ON notes(user_id, date);
+            CREATE TABLE checks (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                date TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, date)
+            );
+            CREATE TABLE login_failures (
+                email TEXT NOT NULL,
+                at INTEGER NOT NULL
+            );
+            CREATE INDEX login_failures_email ON login_failures(email, at);
+            SQL);
+        seed_sample_qt($pdo);
+        $pdo->exec('PRAGMA user_version = 1');
+        $pdo->exec('COMMIT');
+    } catch (Throwable $e) {
+        $pdo->exec('ROLLBACK');
+        throw $e;
+    }
+}
+
+/** A few sample days so the site is not empty on first launch. Editable by an admin. */
+function seed_sample_qt(PDO $pdo): void
+{
+    $samples = [
+        ['2026-12-08', '부족함이 없는 삶', '시편 23:1-3 (개역한글)',
+            "1 여호와는 나의 목자시니 내가 부족함이 없으리로다\n2 그가 나를 푸른 초장에 누이시며 쉴만한 물가으로 인도하시는도다\n3 내 영혼을 소생시키시고 자기 이름을 위하여 의의 길로 인도하시는도다",
+            "다윗은 자신을 양으로, 하나님을 목자로 고백합니다. 양은 스스로 길을 찾거나 자신을 지킬 힘이 없는 연약한 존재입니다. \"부족함이 없으리로다\"라는 고백은 모든 것을 가졌다는 자랑이 아니라, 목자가 함께하시기에 필요한 것이 채워진다는 신뢰의 표현입니다.\n\n목자는 양을 푸른 초장과 쉴 만한 물가로 이끕니다. 쉼은 우리가 애써 얻어내는 것이 아니라 목자의 인도를 따를 때 주어지는 선물입니다. 바쁜 하루 속에서도 나를 멈추게 하시고 영혼을 새롭게 하시는 하나님의 손길을 기억합시다.\n\n묵상 질문: 오늘 내가 스스로 채우려고 애쓰는 '부족함'은 무엇인가요? 그것을 목자 되신 하나님께 맡겨 드릴 수 있을까요?"],
+        ['2026-12-09', '참된 쉼으로의 초대', '마태복음 11:28-30 (개역한글)',
+            "28 수고하고 무거운 짐 진 자들아 다 내게로 오라 내가 너희를 쉬게 하리라\n29 나는 마음이 온유하고 겸손하니 나의 멍에를 메고 내게 배우라 그리하면 너희 마음이 쉼을 얻으리니\n30 이는 내 멍에는 쉽고 내 짐은 가벼움이라 하시니라",
+            "예수님은 지친 사람들을 꾸짖지 않으시고 \"내게로 오라\"고 부르십니다. 이 초대에는 조건이 없습니다. 무거운 짐을 진 그 모습 그대로 나아오면 됩니다.\n\n흥미롭게도 예수님은 짐을 모두 없애 주겠다고 하지 않으시고 '나의 멍에'를 메라고 하십니다. 멍에는 두 마리 소가 함께 메는 도구입니다. 주님과 함께 멍에를 멜 때, 삶의 무게를 혼자 감당하지 않아도 됩니다. 온유하고 겸손하신 주님께 배울 때 우리 마음은 참된 쉼을 얻습니다.\n\n묵상 질문: 내가 혼자 지고 있는 무거운 짐은 무엇인가요? 오늘 그 짐을 주님과 함께 지는 것은 어떤 모습일까요?"],
+        ['2026-12-10', '염려 대신 감사의 기도', '빌립보서 4:6-7 (개역한글)',
+            "6 아무 것도 염려하지 말고 다만 모든 일에 기도와 간구로 너희 구할 것을 감사함으로 하나님께 아뢰라\n7 그리하면 모든 지각에 뛰어난 하나님의 평강이 그리스도 예수 안에서 너희 마음과 생각을 지키시리라",
+            "바울은 감옥에서 이 편지를 썼습니다. 염려할 이유가 누구보다 많았던 그가 \"아무 것도 염려하지 말라\"고 말할 수 있었던 것은 염려를 기도로 바꾸는 법을 알았기 때문입니다.\n\n기도는 상황을 바꾸기 전에 먼저 우리 마음을 바꿉니다. 특히 '감사함으로' 아뢰는 기도는 이미 받은 은혜를 돌아보게 하여 문제보다 크신 하나님을 바라보게 합니다. 그때 이해를 뛰어넘는 하나님의 평강이 마음과 생각을 지켜 줍니다.\n\n묵상 질문: 오늘 나를 붙잡고 있는 염려 한 가지를 감사와 함께 기도로 올려 드려 보세요."],
+    ];
+    $st = $pdo->prepare('INSERT INTO qt_days (date, title, reference, passage, commentary, updated_at) VALUES (?, ?, ?, ?, ?, ?)');
+    foreach ($samples as $s) {
+        $st->execute([...$s, now()]);
+    }
+}
+
+function start_session(): void
+{
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        return;
+    }
+    $dir = data_dir() . '/sessions';
+    if (!is_dir($dir)) {
+        mkdir($dir, 0700, true);
+    }
+    $lifetime = 60 * 60 * 24 * 30;
+    ini_set('session.save_path', $dir);
+    ini_set('session.gc_maxlifetime', (string) $lifetime);
+    ini_set('session.use_strict_mode', '1');
+    ini_set('session.use_only_cookies', '1');
+    session_name('bqt_sid' . str_replace('-', '_', instance_suffix()));
+    session_set_cookie_params([
+        'lifetime' => $lifetime,
+        'path' => '/',
+        'secure' => (($_SERVER['HTTPS'] ?? '') !== '' && $_SERVER['HTTPS'] !== 'off')
+            || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https',
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+    session_start();
+}
