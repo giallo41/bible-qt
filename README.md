@@ -4,7 +4,7 @@ Daily Bible reading and QT App
 ## 배포 구조
 
 ```
-로컬 → git push (main) → GitHub Actions → FTP 업로드 → Cafe24 /www → https://bibleqt.org
+로컬 → git push (main) → GitHub Actions → SSH(scp) 업로드 → Cafe24 /www → https://bibleqt.org
 ```
 
 - `public/` : 웹에 공개되는 파일 (Cafe24 `/www/` 로 업로드됨)
@@ -12,20 +12,18 @@ Daily Bible reading and QT App
 
 ## 최초 설정 (1회)
 
-### 1. Cafe24 FTP 정보 확인
-Cafe24 관리자 → **나의서비스관리 → 서비스 접속정보** 에서 확인
-- FTP 호스트: `<FTP아이디>.cafe24.com`
-- FTP 아이디 / 비밀번호
-- 웹 루트 폴더: `/www`
+### 1. Cafe24 SSH 정보 확인
+Cafe24 관리자 → 호스팅 관리에서 SSH 접속 호스트·아이디·포트를 확인하고 SSH 키(개인키)를 발급받습니다.
 
 ### 2. GitHub Secrets 등록
 GitHub 저장소 → **Settings → Secrets and variables → Actions → New repository secret**
 
 | 이름 | 값 |
 |---|---|
-| `CAFE24_FTP_HOST` | `<FTP아이디>.cafe24.com` |
-| `CAFE24_FTP_USER` | FTP 아이디 |
-| `CAFE24_FTP_PASSWORD` | FTP 비밀번호 |
+| `CAFE24_SSH_HOST` | SSH 호스트 (예: `bibleqt.org` 또는 `<아이디>.cafe24.com`) |
+| `CAFE24_SSH_USER` | 호스팅(SSH) 아이디 |
+| `CAFE24_SSH_PORT` | SSH 포트 (생략 시 22) |
+| `CAFE24_SSH_KEY` | 개인키 파일 전체 내용 (`-----BEGIN ... KEY-----` ~ `-----END ... KEY-----`) |
 
 ### 3. 도메인 연결 (bibleqt.org)
 - 도메인을 Cafe24에서 구매한 경우: **나의서비스관리 → 도메인 연결관리** 에서 bibleqt.org 를 호스팅에 연결
@@ -39,5 +37,5 @@ git push origin main
 GitHub 저장소 **Actions** 탭에서 진행상황 확인. 수동 실행은 *Run workflow* 버튼.
 
 ## 참고
-- 기존 `/www/index.php` 등 Cafe24 기본 파일이 있으면 `index.html` 보다 우선될 수 있으니 FTP로 접속해 삭제하세요.
-- FTP-Deploy-Action 은 서버에 `.ftp-deploy-sync-state.json` 파일을 만들어 변경된 파일만 업로드합니다.
+- 기존 `/www/index.php` 등 Cafe24 기본 파일이 있으면 `index.html` 보다 우선될 수 있으니 SSH로 접속해 삭제하세요.
+- scp 는 파일을 덮어쓰기만 하므로, `public/` 에서 지운 파일은 서버에서 직접 삭제해야 합니다.
