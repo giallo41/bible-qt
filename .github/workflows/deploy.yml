@@ -57,8 +57,10 @@ jobs:
 
       - name: Test SSH login
         run: |
-          if ! ssh -i ~/.ssh/cafe24 -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" 'ls -d www'; then
-            echo "::error::SSH login failed (check CAFE24_SSH_USER, that the public key is registered on Cafe24, and that ~/www exists)"
+          if ! ssh -v -i ~/.ssh/cafe24 -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=20 "$SSH_USER@$SSH_HOST" 'ls -d www' 2> ssh.log; then
+            ip=$(curl -s https://api.ipify.org)
+            detail=$(grep -E 'Authenticat|Permission denied|Connection closed|refused|reset|Offering|Server accepts|banner|disconnect|Received disconnect' ssh.log | tail -8 | tr '\n' ' | ')
+            echo "::error::SSH login failed from runner IP $ip (user length ${#SSH_USER}). ssh: $detail"
             exit 1
           fi
 
