@@ -1139,7 +1139,7 @@
   function adminShell(...content) {
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '관리 메뉴' },
       ADMIN_TABS.map(([k, label, href]) => h('a', { href, class: state.admin.tab === k ? 'active' : null, 'aria-current': state.admin.tab === k ? 'page' : null }, label)));
-    pageShell('관리', '사용자와 활동 통계', tabs, ...content);
+    pageShell('관리', '회원 활동 통계 (관리자 계정 제외)', tabs, ...content);
   }
 
   const USER_COLUMNS = [
@@ -1176,7 +1176,7 @@
     });
     adminShell(
       statTiles([
-        ['가입자', `${t.users.toLocaleString()}명`],
+        ['가입자', `${t.users.toLocaleString()}명`, t.admins ? `관리자 ${t.admins}명 제외` : null],
         ['최근 7일 활동', `${t.active_7.toLocaleString()}명`],
         ['최근 30일 활동', `${t.active_30.toLocaleString()}명`],
         ['묵상·감사 기록', t.notes, `공유 ${t.shared.toLocaleString()}`],
@@ -1297,8 +1297,8 @@
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' },
         h('h2', { class: 'card-title' }, '사용자별 활동'),
-        h('span', { class: 'muted small' }, '행을 누르면 월별 활동을 볼 수 있어요. 비공개 기록 내용은 표시되지 않아요.')),
-      h('div', { class: 'table-scroll' }, h('table', { class: 'data-table' },
+        h('span', { class: 'muted small' }, '관리자 계정은 제외돼요. 행을 누르면 월별 활동을 볼 수 있어요. 비공개 기록 내용은 표시되지 않아요.')),
+      users.length === 0 ? h('p', { class: 'muted empty-pad' }, '아직 가입한 회원이 없어요.') : h('div', { class: 'table-scroll' }, h('table', { class: 'data-table' },
         h('thead', null, h('tr', null, USER_COLUMNS.map(th))),
         h('tbody', null, sorted.map((u) => h('tr', {
           tabindex: '0',

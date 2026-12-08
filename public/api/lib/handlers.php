@@ -733,11 +733,13 @@ function route_admin_stats(): void
         return (int) $st->fetchColumn();
     })();
 
+    // The overview covers members only: admin accounts (and their activity) are left out.
+    $members = '(SELECT id FROM users WHERE is_admin = 0)';
     // Who did anything (note, check, highlight) on which day, by the time they did it.
-    $activity = <<<'SQL'
-        SELECT user_id, substr(created_at, 1, 10) AS day, 'note' AS what FROM notes
-        UNION ALL SELECT user_id, substr(created_at, 1, 10), 'check' FROM checks
-        UNION ALL SELECT user_id, substr(created_at, 1, 10), 'highlight' FROM highlights
+    $activity = <<<SQL
+        SELECT user_id, substr(created_at, 1, 10) AS day, 'note' AS what FROM notes WHERE user_id IN {$members}
+        UNION ALL SELECT user_id, substr(created_at, 1, 10), 'check' FROM checks WHERE user_id IN {$members}
+        UNION ALL SELECT user_id, substr(created_at, 1, 10), 'highlight' FROM highlights WHERE user_id IN {$members}
         SQL;
 
     $daily = [];
@@ -753,7 +755,7 @@ function route_admin_stats(): void
             $daily[$r['day']]['notes'] = (int) $r['notes'];
         }
     }
-    $st = $db->prepare('SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM users WHERE created_at >= ? GROUP BY day');
+    $st = $db->prepare('SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM users WHERE is_admin = 0 AND created_at >= ? GROUP BY day');
     $st->execute([$since30]);
     foreach ($st->fetchAll() as $r) {
         if (isset($daily[$r['day']])) {
@@ -776,6 +778,7 @@ function route_admin_stats(): void
                 COALESCE((SELECT MAX(created_at) FROM highlights WHERE user_id = u.id), '')
             ), '') AS last_active_at
         FROM users u
+        WHERE u.is_admin = 0
         ORDER BY u.created_at DESC
         SQL);
     $users->execute([':since30' => $since30]);
@@ -790,13 +793,14 @@ function route_admin_stats(): void
 
     json_out([
         'totals' => [
-            'users' => $one('SELECT COUNT(*) FROM users'),
+            'users' => $one('SELECT COUNT(*) FROM users WHERE is_admin = 0'),
+            'admins' => $one('SELECT COUNT(*) FROM users WHERE is_admin = 1'),
             'active_7' => $one("SELECT COUNT(DISTINCT user_id) FROM ({$activity}) WHERE day >= ?", [$since7]),
             'active_30' => $one("SELECT COUNT(DISTINCT user_id) FROM ({$activity}) WHERE day >= ?", [$since30]),
-            'notes' => $one('SELECT COUNT(*) FROM notes'),
-            'shared' => $one('SELECT COUNT(*) FROM notes WHERE is_public = 1'),
-            'checks' => $one('SELECT COUNT(*) FROM checks'),
-            'highlights' => $one('SELECT COUNT(*) FROM highlights'),
+            'notes' => $one("SELECT COUNT(*) FROM notes WHERE user_id IN {$members}"),
+            'shared' => $one("SELECT COUNT(*) FROM notes WHERE is_public = 1 AND user_id IN {$members}"),
+            'checks' => $one("SELECT COUNT(*) FROM checks WHERE user_id IN {$members}"),
+            'highlights' => $one("SELECT COUNT(*) FROM highlights WHERE user_id IN {$members}"),
         ],
         'daily' => array_values($daily),
         'users' => $userRows,
