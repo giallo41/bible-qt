@@ -1197,11 +1197,17 @@
   }
 
   /** Download all my notes (current kind filter) as an Excel or Word file. */
-  async function downloadNotes(format, btn) {
+  function downloadNotes(format, btn) {
+    const params = { format };
+    if (state.me.notesKind) params.kind = state.me.notesKind;
+    return downloadFile('export_notes', params, btn, `BibleQT_기록.${format}`);
+  }
+
+  /** Fetch an export route and save the response as a file (errors come back as JSON). */
+  async function downloadFile(route, extra, btn, fallbackName) {
     btn.disabled = true;
     try {
-      const params = new URLSearchParams({ r: 'export_notes', format });
-      if (state.me.notesKind) params.set('kind', state.me.notesKind);
+      const params = new URLSearchParams({ r: route, ...extra });
       const res = await fetch(`${API_URL}?${params}`, { credentials: 'same-origin' });
       if (!res.ok) {
         let message = '파일을 만들지 못했어요.';
@@ -1210,7 +1216,7 @@
       }
       const disposition = res.headers.get('Content-Disposition') || '';
       const match = disposition.match(/filename\*=UTF-8''([^;]+)/);
-      const name = match ? decodeURIComponent(match[1]) : `BibleQT_기록.${format}`;
+      const name = match ? decodeURIComponent(match[1]) : fallbackName;
       const url = URL.createObjectURL(await res.blob());
       const a = h('a', { href: url, download: name, hidden: true });
       document.body.append(a);
@@ -1237,8 +1243,17 @@
         h('blockquote', { class: 'hl-quote' },
           hl.verse ? h('span', { class: 'verse-num' }, `${hl.verse}.`) : null, hl.text))))
       : h('p', { class: 'muted empty-pad' }, '아직 하이라이트가 없어요. 말씀 본문에서 마음에 닿는 구절을 눌러 보세요.');
+    const exportBar = hls.length ? h('div', { class: 'export-bar' },
+      h('span', { class: 'muted small' }, '하이라이트한 구절 전체를 파일로 받기'),
+      h('div', { class: 'export-actions' },
+        h('button', {
+          class: 'btn btn-sm',
+          type: 'button',
+          onclick: (e) => downloadFile('export_highlights', {}, e.currentTarget, 'BibleQT_하이라이트.xlsx'),
+        }, icon('download'), '엑셀 (.xlsx)'))) : null;
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '내 하이라이트')),
+      exportBar,
       list,
       state.me.hlMore ? moreButton(async () => { await loadMyHighlights(false); renderMe(); }) : null);
   }

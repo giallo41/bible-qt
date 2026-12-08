@@ -30,7 +30,7 @@ function export_long_date(string $date): string
 }
 
 /** Build the package in a temp file and stream it as a download. */
-function send_zip_package(array $parts, string $filename, string $mime): never
+function send_zip_package(array $parts, string $filename, string $mime, string $asciiStem = 'BibleQT_notes'): never
 {
     $tmp = tempnam(data_dir(), 'export');
     $zip = new ZipArchive();
@@ -42,7 +42,7 @@ function send_zip_package(array $parts, string $filename, string $mime): never
     }
     $zip->close();
 
-    $ascii = 'BibleQT_notes_' . date('Ymd') . '.' . pathinfo($filename, PATHINFO_EXTENSION);
+    $ascii = $asciiStem . '_' . date('Ymd') . '.' . pathinfo($filename, PATHINFO_EXTENSION);
     header('Content-Type: ' . $mime);
     header('Content-Length: ' . filesize($tmp));
     header("Content-Disposition: attachment; filename=\"{$ascii}\"; filename*=UTF-8''" . rawurlencode($filename));
@@ -72,39 +72,70 @@ function xlsx_cell(int $col, int $row, string|int $value, int $style = 0): strin
     return "<c r=\"{$ref}\"{$s} t=\"inlineStr\"><is><t xml:space=\"preserve\">" . xml_text($value) . '</t></is></c>';
 }
 
-function build_xlsx(array $notes): array
+/** Notes as spreadsheet rows. */
+function notes_xlsx(array $notes): array
 {
     $columns = [
         ['날짜', 12], ['요일', 6], ['종류', 7], ['말씀 제목', 22], ['본문 범위', 24],
-        ['내용', 70], ['공개', 7], ['좋아요', 8], ['작성 시각', 17], ['수정 시각', 17],
+        ['내용', 70, true], ['공개', 7], ['좋아요', 8], ['작성 시각', 17], ['수정 시각', 17],
     ];
+    $rows = array_map(fn ($note) => [
+        $note['date'],
+        export_weekday($note['date']),
+        EXPORT_KINDS[$note['kind']] ?? $note['kind'],
+        (string) ($note['title'] ?? ''),
+        (string) ($note['reference'] ?? ''),
+        $note['body'],
+        $note['is_public'] ? '공유' : '나만 보기',
+        (int) $note['like_count'],
+        substr($note['created_at'], 0, 16),
+        $note['updated_at'] !== $note['created_at'] ? substr($note['updated_at'], 0, 16) : '',
+    ], $notes);
+    return build_xlsx('묵상·감사 기록', $columns, $rows);
+}
+
+/** Highlighted verses as spreadsheet rows. */
+function highlights_xlsx(array $highlights): array
+{
+    $columns = [
+        ['날짜', 12], ['요일', 6], ['말씀 제목', 22], ['본문 범위', 24], ['절', 6], ['구절', 70, true], ['하이라이트한 시각', 17],
+    ];
+    $rows = array_map(fn ($h) => [
+        $h['date'],
+        export_weekday($h['date']),
+        (string) ($h['title'] ?? ''),
+        (string) ($h['reference'] ?? ''),
+        $h['verse'] === '' ? '' : (int) $h['verse'],
+        $h['text'],
+        substr($h['created_at'], 0, 16),
+    ], $highlights);
+    return build_xlsx('하이라이트', $columns, $rows);
+}
+
+/**
+ * One-sheet workbook: a green header row (frozen, with a filter) and one row per
+ * entry. $columns are [label, width, wrap?]; values are strings or ints.
+ */
+function build_xlsx(string $sheetName, array $columns, array $data): array
+{
     $rows = [];
     $cells = '';
     foreach ($columns as $i => [$label]) {
         $cells .= xlsx_cell($i, 1, $label, 1);
     }
     $rows[] = "<row r=\"1\">{$cells}</row>";
-    foreach ($notes as $n => $note) {
+    foreach ($data as $n => $values) {
         $r = $n + 2;
-        $values = [
-            $note['date'],
-            export_weekday($note['date']),
-            EXPORT_KINDS[$note['kind']] ?? $note['kind'],
-            (string) ($note['title'] ?? ''),
-            (string) ($note['reference'] ?? ''),
-            $note['body'],
-            $note['is_public'] ? '공유' : '나만 보기',
-            (int) $note['like_count'],
-            substr($note['created_at'], 0, 16),
-            $note['updated_at'] !== $note['created_at'] ? substr($note['updated_at'], 0, 16) : '',
-        ];
         $cells = '';
         foreach ($values as $i => $v) {
-            $cells .= xlsx_cell($i, $r, $v, $i === 5 ? 3 : 2);
+            $cells .= xlsx_cell($i, $r, $v, empty($columns[$i][2]) ? 2 : 3);
         }
         $rows[] = "<row r=\"{$r}\">{$cells}</row>";
     }
-    $last = xlsx_col(count($columns) - 1) . (count($notes) + 1);
+    $lastCol = xlsx_col(count($columns) - 1);
+    $lastRow = count($data) + 1;
+    $last = $lastCol . $lastRow;
+    $sheetXml = xml_text($sheetName);
     $cols = '';
     foreach ($columns as $i => [, $width]) {
         $c = $i + 1;
@@ -153,8 +184,8 @@ function build_xlsx(array $notes): array
             . '</Relationships>',
         'xl/workbook.xml' => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             . '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-            . '<sheets><sheet name="묵상·감사 기록" sheetId="1" r:id="rId1"/></sheets>'
-            . "<definedNames><definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"0\" hidden=\"1\">'묵상·감사 기록'!\$A\$1:\$" . xlsx_col(count($columns) - 1) . '$' . (count($notes) + 1) . '</definedName></definedNames>'
+            . "<sheets><sheet name=\"{$sheetXml}\" sheetId=\"1\" r:id=\"rId1\"/></sheets>"
+            . "<definedNames><definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"0\" hidden=\"1\">'{$sheetXml}'!\$A\$1:\${$lastCol}\${$lastRow}</definedName></definedNames>"
             . '</workbook>',
         'xl/_rels/workbook.xml.rels' => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
@@ -294,9 +325,25 @@ function route_export_notes(): void
     $kindLabel = EXPORT_KINDS[$kind] ?? '묵상·감사';
     $base = 'BibleQT_' . str_replace('·', '', $kindLabel) . '기록_' . date('Ymd');
     if ($format === 'xlsx') {
-        send_zip_package(build_xlsx($notes), "{$base}.xlsx",
+        send_zip_package(notes_xlsx($notes), "{$base}.xlsx",
             'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     }
     send_zip_package(build_docx($notes, $u['name'], $kindLabel), "{$base}.docx",
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+}
+
+function route_export_highlights(): void
+{
+    $u = require_user();
+    $st = db()->prepare(<<<'SQL'
+        SELECT h.date, h.verse, h.text, h.reference AS hl_reference, h.created_at, q.title, q.reference
+        FROM highlights h LEFT JOIN qt_days q ON q.date = h.date
+        WHERE h.user_id = ?
+        ORDER BY h.date, h.line
+        SQL);
+    $st->execute([$u['id']]);
+    // Prefer the reference saved with the highlight; fall back to the day's current one.
+    $rows = array_map(fn ($h) => ['reference' => $h['hl_reference'] !== '' ? $h['hl_reference'] : $h['reference']] + $h, $st->fetchAll());
+    send_zip_package(highlights_xlsx($rows), 'BibleQT_하이라이트_' . date('Ymd') . '.xlsx',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'BibleQT_highlights');
 }
