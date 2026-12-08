@@ -596,7 +596,8 @@ function route_highlight_toggle(): void
     if (!isset($lines[$line])) {
         fail('구절을 찾을 수 없습니다.', 404);
     }
-    $verse = preg_match('/^(\d{1,3})\s+(.+)$/u', $lines[$line], $m) === 1 ? $m[1] : '';
+    // Verse number with or without a separator: "1 본문", "1.본문", "1본문".
+    $verse = preg_match('/^(\d{1,3})(?:[.:)]\s*|\s+|(?=[^\d\s]))(.+)$/u', $lines[$line], $m) === 1 ? $m[1] : '';
     $text = $verse === '' ? $lines[$line] : $m[2];
     $db = db();
     $st = $db->prepare('SELECT text FROM highlights WHERE user_id = ? AND date = ? AND line = ?');

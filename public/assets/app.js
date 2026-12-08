@@ -497,7 +497,8 @@
   /** Non-empty passage lines; indexes match the server's highlight `line`. */
   function passageLines(passage) {
     return passage.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
-      const m = l.match(/^(\d{1,3})\s+(.+)$/);
+      // Verse number with or without a separator: "1 본문", "1.본문", "1본문".
+      const m = l.match(/^(\d{1,3})(?:[.:)]\s*|\s+|(?=[^\d\s]))(.+)$/);
       return m ? { verse: m[1], text: m[2] } : { verse: '', text: l };
     });
   }
@@ -606,7 +607,7 @@
 
     const verseEl = (ln, i) => {
       const on = marked.get(i) === ln.text;
-      const content = [ln.verse ? h('span', { class: 'verse-num' }, ln.verse) : null, h('span', { class: 'verse-text' }, ln.text)];
+      const content = [ln.verse ? h('span', { class: 'verse-num' }, `${ln.verse}.`) : null, h('span', { class: 'verse-text' }, ln.text)];
       if (!canMark) return h('p', { class: 'verse' }, content);
       return h('p', {
         class: `verse markable${on ? ' marked' : ''}`,
@@ -1145,7 +1146,7 @@
           h('span', { class: 'note-actions' },
             h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => deleteHighlight(hl) }, '삭제'))),
         h('blockquote', { class: 'hl-quote' },
-          hl.verse ? h('span', { class: 'verse-num' }, hl.verse) : null, hl.text))))
+          hl.verse ? h('span', { class: 'verse-num' }, `${hl.verse}.`) : null, hl.text))))
       : h('p', { class: 'muted empty-pad' }, '아직 하이라이트가 없어요. 말씀 본문에서 마음에 닿는 구절을 눌러 보세요.');
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '내 하이라이트')),

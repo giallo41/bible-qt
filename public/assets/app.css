@@ -324,11 +324,11 @@ h1, h2, h3, p { margin: 0; }
 .passage p + p { margin-top: 6px; }
 .verse-num {
   font-family: var(--sans);
-  font-size: .7em;
+  font-size: .82em;
   font-weight: 700;
   color: var(--primary);
-  vertical-align: .35em;
-  margin-right: 5px;
+  font-variant-numeric: tabular-nums;
+  margin-right: 6px;
 }
 .commentary p { line-height: 1.85; white-space: pre-line; }
 .commentary p + p { margin-top: 14px; }
