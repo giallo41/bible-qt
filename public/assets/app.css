@@ -781,3 +781,12 @@ th[aria-sort] .sort-btn { color: var(--text); }
 
 .chip-medals { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 14px 18px; }
 .chip-medals li { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: .78rem; color: var(--muted); font-weight: 600; }
+
+/* ================= v4: admin analytics ================= */
+.share-bars { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.share-bars li { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: center; gap: 12px; font-size: .88rem; }
+.share-label { font-weight: 600; }
+.share-track { height: 10px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.share-track span { display: block; height: 100%; background: var(--primary); border-radius: 999px; }
+.share-value { font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; min-width: 88px; }
+.share-value small { font-weight: 500; color: var(--muted); }

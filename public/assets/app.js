@@ -32,7 +32,7 @@
     sharedAll: false,
     playing: '', // date whose YouTube player is open
     me: { tab: 'stats', stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
-    admin: { stats: null, error: '', sort: { key: 'last_active_at', dir: -1 } },
+    admin: { tab: 'overview', stats: null, visits: null, youtube: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
   };
 
   function readSharePref() {
@@ -41,6 +41,44 @@
   function writeSharePref(v) {
     try { localStorage.setItem(SHARE_PREF_KEY, v ? '1' : '0'); } catch { /* private mode */ }
   }
+
+  // ---------- anonymous analytics ----------
+  // A random per-browser id (no personal data) so visits can be counted without storing IPs.
+  function visitorId() {
+    const KEY = 'bqt_vid';
+    try {
+      let id = localStorage.getItem(KEY);
+      if (!id || !/^[A-Za-z0-9-]{16,64}$/.test(id)) {
+        id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+        localStorage.setItem(KEY, id);
+      }
+      return id;
+    } catch {
+      return `tmp-${Math.random().toString(36).slice(2, 18)}`;
+    }
+  }
+
+  function deviceType() {
+    const ua = navigator.userAgent;
+    if (/iPad|Tablet/i.test(ua) || (/Android/i.test(ua) && !/Mobile/i.test(ua))) return 'tablet';
+    if (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) return 'tablet'; // iPadOS
+    if (/Mobi|iPhone|iPod|Android/i.test(ua)) return 'mobile';
+    return 'desktop';
+  }
+
+  function track(route, payload) {
+    // Fire-and-forget; keepalive lets it finish even when the user leaves for YouTube.
+    fetch(new URL(`${API_URL}?r=${route}`, location.href), {
+      method: 'POST',
+      credentials: 'same-origin',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+      body: JSON.stringify({ visitor: visitorId(), ...payload }),
+    }).catch(() => {});
+  }
+
+  const trackVisit = () => track('visit', { device: deviceType() });
+  const trackYouTube = (date, action) => track('track_youtube', { date, action });
 
   // ---------- DOM helpers ----------
   const $ = (sel) => document.querySelector(sel);
@@ -212,9 +250,9 @@
       openMe(tab);
       return;
     }
-    if (hash === 'admin') {
+    if (hash === 'admin' || hash.startsWith('admin/')) {
       showPage('admin');
-      openAdmin();
+      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube' }[hash] || 'overview');
       return;
     }
     const date = isValidDate(hash) ? hash : state.today;
@@ -257,7 +295,7 @@
 
   function reloadCurrent() {
     if (state.view === 'me') { resetUserCaches(); openMe(state.me.tab); }
-    else if (state.view === 'admin') { resetUserCaches(); openAdmin(); }
+    else if (state.view === 'admin') { resetUserCaches(); openAdmin(state.admin.tab); }
     else { refreshMonth(); loadDay(state.selected); }
   }
 
@@ -296,7 +334,7 @@
 
   function resetUserCaches() {
     state.me = { ...state.me, stats: null, notes: null, highlights: null, awards: null, error: '' };
-    state.admin = { ...state.admin, stats: null, error: '' };
+    state.admin = { ...state.admin, stats: null, visits: null, youtube: null, error: '' };
   }
 
   function afterSignIn(user, message) {
@@ -304,6 +342,7 @@
     state.user = user;
     renderAccount();
     reloadCurrent();
+    trackVisit(); // attaches this visit to the account
     toast(message);
   }
 
@@ -485,13 +524,13 @@
       h('button', {
         class: 'yt-launch',
         type: 'button',
-        onclick: () => { state.playing = date; renderDay(); },
+        onclick: () => { state.playing = date; trackYouTube(date, 'play'); renderDay(); },
       },
       h('span', { class: 'yt-thumb' },
         h('img', { src: `https://i.ytimg.com/vi/${yt.id}/mqdefault.jpg`, alt: '', loading: 'lazy' }),
         h('span', { class: 'yt-play' }, icon('play'))),
       h('span', { class: 'yt-text' }, h('strong', null, '말씀 듣기'), h('span', null, 'YouTube 영상으로 들어요'))),
-      h('a', { class: 'yt-ext', href: url, target: '_blank', rel: 'noopener' }, 'YouTube에서 열기'));
+      h('a', { class: 'yt-ext', href: url, target: '_blank', rel: 'noopener', onclick: () => trackYouTube(date, 'open') }, 'YouTube에서 열기'));
   }
 
   function passageBlock(day) {
@@ -787,11 +826,12 @@
   function niceMax(v) {
     if (v <= 4) return 4;
     const p = 10 ** Math.floor(Math.log10(v));
-    for (const f of [1, 2, 2.5, 5, 10]) if (f * p >= v) return f * p;
+    // Even multiples keep the midpoint gridline a whole number (counts are integers).
+    for (const f of [1, 2, 4, 6, 8, 10]) if (f * p >= v) return f * p;
     return 10 * p;
   }
 
-  function barChart({ title, unit, data, labelEvery = 1 }) {
+  function barChart({ title, unit, data, labelEvery = 1, anchorStart = false }) {
     const max = niceMax(Math.max(0, ...data.map((d) => d.value)));
     const ticks = [max, max / 2, 0];
     const tip = h('div', { class: 'chart-tip', role: 'status' });
@@ -823,7 +863,7 @@
     plot.append(cols, tip);
     const axis = h('div', { class: 'chart-axis', 'aria-hidden': 'true' },
       // Anchor ticks on the latest point so the last label never collides.
-      data.map((d, i) => h('span', null, (last - i) % labelEvery === 0 ? d.label : '')));
+      data.map((d, i) => h('span', null, ((anchorStart ? i : last - i) % labelEvery === 0) ? d.label : '')));
     const table = h('details', { class: 'chart-table' },
       h('summary', null, '표로 보기'),
       h('div', { class: 'table-scroll' }, h('table', null,
@@ -1074,25 +1114,39 @@
   }
 
   // ---------- admin page ----------
-  async function openAdmin() {
+  const ADMIN_TABS = [['overview', '개요', '#admin'], ['visits', '접속 통계', '#admin/visits'], ['youtube', 'YouTube', '#admin/youtube']];
+  const ADMIN_SOURCES = { overview: ['stats', 'admin_stats'], visits: ['visits', 'admin_visits'], youtube: ['youtube', 'admin_youtube'] };
+
+  async function openAdmin(tab = state.admin.tab) {
+    state.admin.tab = tab;
     if (!state.user) { requireLoginPage('관리'); return; }
     if (!state.user.is_admin) {
       pageShell('관리', null, h('section', { class: 'card empty-state' }, h('p', null, '관리자만 볼 수 있는 페이지예요.')));
       return;
     }
+    const [key, route] = ADMIN_SOURCES[tab];
+    state.admin.error = '';
     renderAdmin();
     try {
-      state.admin.stats = await api('admin_stats');
-      state.admin.error = '';
+      // Always refetch so numbers are current when switching tabs.
+      state.admin[key] = await api(route);
     } catch (e) {
       state.admin.error = e.message;
     }
-    renderAdmin();
+    if (state.view === 'admin' && state.admin.tab === tab) renderAdmin();
+  }
+
+  function adminShell(...content) {
+    const tabs = h('nav', { class: 'page-tabs', 'aria-label': '관리 메뉴' },
+      ADMIN_TABS.map(([k, label, href]) => h('a', { href, class: state.admin.tab === k ? 'active' : null, 'aria-current': state.admin.tab === k ? 'page' : null }, label)));
+    pageShell('관리', '회원 활동 통계 (관리자 계정 제외)', tabs, ...content);
   }
 
   const USER_COLUMNS = [
     { key: 'name', label: '이름' },
     { key: 'created_at', label: '가입일', fmt: formatDateShort },
+    { key: 'last_seen_at', label: '최근 접속', fmt: formatDateShort },
+    { key: 'visit_days_30', label: '30일 접속일', num: true },
     { key: 'last_active_at', label: '최근 활동', fmt: formatDateShort },
     { key: 'checked_days', label: 'QT 완료', num: true },
     { key: 'checked_30', label: '30일 완료', num: true },
@@ -1104,21 +1158,25 @@
 
   function renderAdmin() {
     if (state.view !== 'admin' || !state.user?.is_admin) return;
-    const s = state.admin.stats;
+    const tab = state.admin.tab;
     if (state.admin.error) {
-      pageShell('관리', null, h('section', { class: 'card empty-state' }, h('p', null, state.admin.error),
-        h('button', { class: 'btn', type: 'button', onclick: openAdmin }, '다시 시도')));
+      adminShell(h('section', { class: 'card empty-state' }, h('p', null, state.admin.error),
+        h('button', { class: 'btn', type: 'button', onclick: () => openAdmin(tab) }, '다시 시도')));
       return;
     }
-    if (!s) { pageShell('관리', '사용자와 활동 통계', loadingCard()); return; }
+    const data = state.admin[ADMIN_SOURCES[tab][0]];
+    if (!data) { adminShell(loadingCard()); return; }
+    if (tab === 'visits') { adminShell(...adminVisits(data)); return; }
+    if (tab === 'youtube') { adminShell(...adminYouTube(data)); return; }
+    const s = data;
     const t = s.totals;
     const daily = (key) => s.daily.map((d) => {
       const [, m, dd] = parts(d.date);
       return { label: `${m}/${dd}`, full: formatDay(d.date), value: d[key] };
     });
-    pageShell('관리', '사용자와 활동 통계',
+    adminShell(
       statTiles([
-        ['가입자', `${t.users.toLocaleString()}명`],
+        ['가입자', `${t.users.toLocaleString()}명`, t.admins ? `관리자 ${t.admins}명 제외` : null],
         ['최근 7일 활동', `${t.active_7.toLocaleString()}명`],
         ['최근 30일 활동', `${t.active_30.toLocaleString()}명`],
         ['묵상·감사 기록', t.notes, `공유 ${t.shared.toLocaleString()}`],
@@ -1129,6 +1187,90 @@
         h('div', { class: 'card' }, barChart({ title: '일별 활동 사용자 (최근 30일)', unit: '명', data: daily('active_users'), labelEvery: 7 })),
         h('div', { class: 'card' }, barChart({ title: '일별 작성된 기록 (최근 30일)', unit: '개', data: daily('notes'), labelEvery: 7 }))),
       usersTable(s.users));
+  }
+
+  const dailySeries = (daily, key) => daily.map((d) => {
+    const [, m, dd] = parts(d.date);
+    return { label: `${m}/${dd}`, full: formatDay(d.date), value: d[key] };
+  });
+
+  /** Share of a whole, as labelled single-hue bars (identity is carried by the text label). */
+  function shareBars(title, rows) {
+    const total = rows.reduce((n, r) => n + r.value, 0);
+    return h('figure', { class: 'chart' },
+      h('figcaption', { class: 'chart-title' }, title),
+      h('ul', { class: 'share-bars' }, rows.map((r) => {
+        const pct = total ? Math.round((r.value / total) * 100) : 0;
+        return h('li', null,
+          h('span', { class: 'share-label' }, r.label),
+          h('span', { class: 'share-track' }, h('span', { style: `width:${pct}%` })),
+          h('span', { class: 'share-value' }, `${pct}%`, h('small', null, ` ${r.value.toLocaleString()}회`)));
+      })),
+      total ? null : h('p', { class: 'muted small' }, '아직 데이터가 없어요.'));
+  }
+
+  function adminVisits(v) {
+    const t = v.totals;
+    return [
+      statTiles([
+        ['오늘 방문자', `${t.today_visitors.toLocaleString()}명`, `방문 ${t.today_visits.toLocaleString()}회`],
+        ['최근 7일 방문자', `${t.visitors_7.toLocaleString()}명`],
+        ['최근 30일 방문자', `${t.visitors_30.toLocaleString()}명`, `방문 ${t.visits_30.toLocaleString()}회`],
+        ['30일 로그인 접속', `${t.members_30.toLocaleString()}명`, '회원 중 접속한 사람'],
+      ]),
+      h('div', { class: 'chart-grid-2' },
+        h('div', { class: 'card' }, barChart({ title: '일별 방문자 (최근 30일)', unit: '명', data: dailySeries(v.daily, 'visitors'), labelEvery: 7 })),
+        h('div', { class: 'card' }, barChart({ title: '일별 로그인 회원 접속 (최근 30일)', unit: '명', data: dailySeries(v.daily, 'members'), labelEvery: 7 }))),
+      h('div', { class: 'chart-grid-2' },
+        h('div', { class: 'card' }, barChart({
+          title: '시간대별 방문 (최근 30일)',
+          unit: '회',
+          data: v.hours.map((n, hr) => ({ label: `${hr}시`, full: `${hr}시~${hr + 1}시`, value: n })),
+          labelEvery: 6,
+          anchorStart: true,
+        })),
+        h('div', { class: 'card' }, shareBars('기기별 방문 (최근 30일)', [
+          { label: '스마트폰', value: v.devices.mobile },
+          { label: '태블릿', value: v.devices.tablet },
+          { label: 'PC', value: v.devices.desktop },
+        ]))),
+      h('p', { class: 'muted small' }, '방문은 브라우저당 30분에 한 번만 셉니다. IP 주소는 저장하지 않고, 검색엔진 봇과 관리자 계정(관리자가 로그인했던 브라우저 포함)의 방문은 제외합니다.'),
+    ];
+  }
+
+  function adminYouTube(y) {
+    const t = y.totals;
+    const rows = y.videos.length
+      ? h('div', { class: 'table-scroll' }, h('table', { class: 'data-table' },
+        h('thead', null, h('tr', null,
+          h('th', { scope: 'col' }, '날짜'), h('th', { scope: 'col' }, '말씀'),
+          h('th', { scope: 'col', class: 'num' }, '재생'), h('th', { scope: 'col', class: 'num' }, 'YouTube 열기'),
+          h('th', { scope: 'col', class: 'num' }, '방문자'), h('th', { scope: 'col' }, '최근 클릭'))),
+        h('tbody', null, y.videos.map((r) => h('tr', null,
+          h('td', null, h('a', { href: `#${r.qt_date}`, class: 'history-date' }, formatDateShort(r.qt_date))),
+          h('td', null, h('div', { class: 'user-cell' },
+            h('strong', null, r.title || '(제목 없음)'),
+            h('span', { class: 'muted small' }, r.reference || ''),
+            r.youtube_url ? null : h('span', { class: 'muted small' }, '현재 링크 없음'))),
+          h('td', { class: 'num' }, r.plays.toLocaleString()),
+          h('td', { class: 'num' }, r.opens.toLocaleString()),
+          h('td', { class: 'num' }, r.visitors.toLocaleString()),
+          h('td', null, formatStamp(r.last_at)))))))
+      : h('p', { class: 'muted empty-pad' }, '아직 YouTube 클릭 기록이 없어요.');
+    return [
+      statTiles([
+        ['전체 클릭', `${t.clicks.toLocaleString()}회`, `재생 ${t.plays.toLocaleString()} · 열기 ${t.opens.toLocaleString()}`],
+        ['최근 30일 클릭', `${t.clicks_30.toLocaleString()}회`],
+        ['최근 30일 클릭한 사람', `${t.visitors_30.toLocaleString()}명`],
+        ['링크가 있는 말씀', `${t.videos.toLocaleString()}개`],
+      ]),
+      h('div', { class: 'card' }, barChart({ title: '일별 YouTube 클릭 (최근 30일)', unit: '회', data: dailySeries(y.daily, 'clicks'), labelEvery: 7 })),
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h2', { class: 'card-title' }, '말씀별 클릭'),
+          h('span', { class: 'muted small' }, '"재생"은 페이지 안 재생, "YouTube 열기"는 유튜브로 이동한 횟수예요. 관리자 클릭은 제외돼요.')),
+        rows),
+    ];
   }
 
   function usersTable(users) {
@@ -1155,8 +1297,8 @@
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' },
         h('h2', { class: 'card-title' }, '사용자별 활동'),
-        h('span', { class: 'muted small' }, '행을 누르면 월별 활동을 볼 수 있어요. 비공개 기록 내용은 표시되지 않아요.')),
-      h('div', { class: 'table-scroll' }, h('table', { class: 'data-table' },
+        h('span', { class: 'muted small' }, '관리자 계정은 제외돼요. 행을 누르면 월별 활동을 볼 수 있어요. 비공개 기록 내용은 표시되지 않아요.')),
+      users.length === 0 ? h('p', { class: 'muted empty-pad' }, '아직 가입한 회원이 없어요.') : h('div', { class: 'table-scroll' }, h('table', { class: 'data-table' },
         h('thead', null, h('tr', null, USER_COLUMNS.map(th))),
         h('tbody', null, sorted.map((u) => h('tr', {
           tabindex: '0',
@@ -1189,7 +1331,7 @@
           h('div', null, h('h2', null, `${s.user.name}님의 활동`), h('p', { class: 'muted small' }, s.user.email)),
           closeButton(dlg)),
         h('p', { class: 'muted small detail-dates' },
-          `가입 ${formatStamp(s.user.created_at)} · 최근 로그인 ${formatStamp(s.user.last_login_at)}`),
+          `가입 ${formatStamp(s.user.created_at)} · 최근 로그인 ${formatStamp(s.user.last_login_at)} · 최근 접속 ${formatStamp(s.user.last_seen_at)}`),
         h('div', { class: 'stack' },
           statTiles([
             ['QT 완료', `${t.checked_days}일`],
@@ -1200,6 +1342,11 @@
             ['공유', t.shared],
             ['하이라이트', t.highlights],
           ]),
+          h('div', { class: 'card' }, barChart({
+            title: '월별 접속일',
+            unit: '일',
+            data: s.visit_months.map((m) => { const [y, mo] = parts(m.ym); return { label: `${mo}월`, full: `${y}년 ${mo}월`, value: m.days }; }),
+          })),
           monthlyCharts(s.monthly)));
     } catch (e) {
       body.append(h('p', { class: 'form-error' }, e.message));
@@ -1347,6 +1494,7 @@
     renderAccount();
     window.addEventListener('hashchange', route);
     route();
+    trackVisit();
   }
 
   init();

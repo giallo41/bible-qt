@@ -55,7 +55,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 function migrate(PDO $pdo): void
 {
@@ -72,12 +72,44 @@ function migrate(PDO $pdo): void
         if ($version < 2) {
             migrate_v2($pdo);
         }
+        if ($version < 3) {
+            migrate_v3($pdo);
+        }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         $pdo->exec('ROLLBACK');
         throw $e;
     }
+}
+
+function migrate_v3(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        ALTER TABLE users ADD COLUMN last_seen_at TEXT;
+        CREATE TABLE visits (
+            id INTEGER PRIMARY KEY,
+            day TEXT NOT NULL,
+            at TEXT NOT NULL,
+            visitor TEXT NOT NULL,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            device TEXT NOT NULL
+        );
+        CREATE INDEX visits_day ON visits(day);
+        CREATE INDEX visits_visitor ON visits(visitor, at);
+        CREATE INDEX visits_user ON visits(user_id, day);
+        CREATE TABLE youtube_clicks (
+            id INTEGER PRIMARY KEY,
+            qt_date TEXT NOT NULL,
+            day TEXT NOT NULL,
+            at TEXT NOT NULL,
+            visitor TEXT NOT NULL,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            action TEXT NOT NULL CHECK (action IN ('play', 'open'))
+        );
+        CREATE INDEX youtube_clicks_day ON youtube_clicks(day);
+        CREATE INDEX youtube_clicks_qt ON youtube_clicks(qt_date);
+        SQL);
 }
 
 function migrate_v2(PDO $pdo): void
