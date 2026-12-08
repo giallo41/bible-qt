@@ -923,3 +923,19 @@ th[aria-sort] .sort-btn { color: var(--text); }
 .user-cell strong .badge { margin-left: 6px; }
 .status-temp { color: var(--accent); font-weight: 600; font-size: .85rem; }
 .form-foot { text-align: center; margin-top: 4px; }
+
+/* ================= v8: notes export ================= */
+.export-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 8px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.export-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.export-actions .btn { display: inline-flex; align-items: center; gap: 5px; background: var(--surface); }
+.export-actions .icon { width: 15px; height: 15px; }

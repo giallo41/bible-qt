@@ -24,6 +24,7 @@ function handle_request(): void
             'admin_visits' => 'route_admin_visits',
             'admin_youtube' => 'route_admin_youtube',
             'admin_members' => 'route_admin_members',
+            'export_notes' => 'route_export_notes',
         ],
         'POST' => [
             'register' => 'route_register',
