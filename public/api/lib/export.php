@@ -219,23 +219,33 @@ function docx_para(string $runs, string $style = '', string $pProps = ''): strin
     return '<w:p>' . ($ppr !== '' ? "<w:pPr>{$ppr}</w:pPr>" : '') . $runs . '</w:p>';
 }
 
-function build_docx(array $notes, string $author, string $kindLabel): array
+/** Title block: heading, "who · how many · date range", and when it was downloaded. */
+function docx_header(string $title, string $author, array $items): string
 {
-    $body = docx_para(docx_run("나의 {$kindLabel} 기록"), 'Title');
-    $range = $notes ? export_long_date($notes[0]['date']) . ' ~ ' . export_long_date(end($notes)['date']) : '';
-    $body .= docx_para(docx_run("{$author} · " . count($notes) . "개 · {$range}"), 'Subtitle');
-    $body .= docx_para(docx_run('BibleQT에서 ' . date('Y년 n월 j일 H:i') . '에 내려받음'), 'Subtitle');
+    $range = $items ? export_long_date($items[0]['date']) . ' ~ ' . export_long_date(end($items)['date']) : '';
+    return docx_para(docx_run($title), 'Title')
+        . docx_para(docx_run("{$author} · " . count($items) . '개' . ($range !== '' ? " · {$range}" : '')), 'Subtitle')
+        . docx_para(docx_run('BibleQT에서 ' . date('Y년 n월 j일 H:i') . '에 내려받음'), 'Subtitle');
+}
 
+/** Date heading plus the day's scripture line, emitted when the date changes. */
+function docx_date_heading(array $item, ?string &$currentDate): string
+{
+    if ($item['date'] === $currentDate) {
+        return '';
+    }
+    $currentDate = $item['date'];
+    $out = docx_para(docx_run(export_long_date($item['date'])), 'Heading1');
+    $scripture = implode(' · ', array_filter([(string) ($item['title'] ?? ''), (string) ($item['reference'] ?? '')]));
+    return $scripture !== '' ? $out . docx_para(docx_run($scripture), 'Scripture') : $out;
+}
+
+function notes_docx(array $notes, string $author, string $kindLabel): array
+{
+    $body = docx_header("나의 {$kindLabel} 기록", $author, $notes);
     $currentDate = null;
     foreach ($notes as $note) {
-        if ($note['date'] !== $currentDate) {
-            $currentDate = $note['date'];
-            $body .= docx_para(docx_run(export_long_date($note['date'])), 'Heading1');
-            $scripture = implode(' · ', array_filter([(string) ($note['title'] ?? ''), (string) ($note['reference'] ?? '')]));
-            if ($scripture !== '') {
-                $body .= docx_para(docx_run($scripture), 'Scripture');
-            }
-        }
+        $body .= docx_date_heading($note, $currentDate);
         $meta = array_filter([
             substr($note['created_at'], 11, 5),
             $note['is_public'] ? '공유' : '나만 보기',
@@ -251,7 +261,30 @@ function build_docx(array $notes, string $author, string $kindLabel): array
     if (!$notes) {
         $body .= docx_para(docx_run('아직 작성한 기록이 없어요.'));
     }
+    return docx_package($body);
+}
 
+function highlights_docx(array $highlights, string $author): array
+{
+    $body = docx_header('나의 하이라이트', $author, $highlights);
+    $currentDate = null;
+    foreach ($highlights as $h) {
+        $body .= docx_date_heading($h, $currentDate);
+        $body .= docx_para(
+            ($h['verse'] !== '' ? docx_run("{$h['verse']}. ", '<w:b/><w:color w:val="3F6B55"/>') : '')
+            . docx_run($h['text']),
+            'Verse',
+        );
+    }
+    if (!$highlights) {
+        $body .= docx_para(docx_run('아직 하이라이트한 구절이 없어요.'));
+    }
+    return docx_package($body);
+}
+
+/** A Word package around a document body, with the shared BibleQT styles. */
+function docx_package(string $body): array
+{
     $font = '<w:rFonts w:ascii="Malgun Gothic" w:eastAsia="맑은 고딕" w:hAnsi="Malgun Gothic" w:cs="Malgun Gothic"/>';
     $style = fn (string $id, string $name, string $ppr, string $rpr) =>
         "<w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"{$id}\"><w:name w:val=\"{$name}\"/><w:basedOn w:val=\"Normal\"/>"
@@ -268,6 +301,10 @@ function build_docx(array $notes, string $author, string $kindLabel): array
         . $style('Scripture', '말씀', '<w:keepNext/><w:spacing w:after="120"/>', '<w:i/><w:color w:val="7B7266"/><w:sz w:val="20"/>')
         . $style('NoteMeta', '기록 정보', '<w:keepNext/><w:spacing w:before="160" w:after="40"/>', '<w:sz w:val="20"/>')
         . $style('NoteBody', '기록 내용', '<w:spacing w:after="120" w:line="320" w:lineRule="auto"/><w:ind w:left="200"/>', '')
+        . $style('Verse', '하이라이트 구절',
+            '<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="B8893B"/></w:pBdr>'
+            . '<w:shd w:val="clear" w:color="auto" w:fill="FBF3DC"/><w:spacing w:before="80" w:after="80" w:line="340" w:lineRule="auto"/><w:ind w:left="240" w:right="120"/>',
+            '<w:rFonts w:ascii="Batang" w:eastAsia="바탕" w:hAnsi="Batang"/><w:sz w:val="23"/>')
         . '</w:styles>';
 
     $document = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -328,13 +365,17 @@ function route_export_notes(): void
         send_zip_package(notes_xlsx($notes), "{$base}.xlsx",
             'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     }
-    send_zip_package(build_docx($notes, $u['name'], $kindLabel), "{$base}.docx",
+    send_zip_package(notes_docx($notes, $u['name'], $kindLabel), "{$base}.docx",
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
 }
 
 function route_export_highlights(): void
 {
     $u = require_user();
+    $format = $_GET['format'] ?? 'xlsx';
+    if (!in_array($format, ['xlsx', 'docx'], true)) {
+        fail('지원하지 않는 형식입니다.');
+    }
     $st = db()->prepare(<<<'SQL'
         SELECT h.date, h.verse, h.text, h.reference AS hl_reference, h.created_at, q.title, q.reference
         FROM highlights h LEFT JOIN qt_days q ON q.date = h.date
@@ -344,6 +385,11 @@ function route_export_highlights(): void
     $st->execute([$u['id']]);
     // Prefer the reference saved with the highlight; fall back to the day's current one.
     $rows = array_map(fn ($h) => ['reference' => $h['hl_reference'] !== '' ? $h['hl_reference'] : $h['reference']] + $h, $st->fetchAll());
-    send_zip_package(highlights_xlsx($rows), 'BibleQT_하이라이트_' . date('Ymd') . '.xlsx',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'BibleQT_highlights');
+    $base = 'BibleQT_하이라이트_' . date('Ymd');
+    if ($format === 'xlsx') {
+        send_zip_package(highlights_xlsx($rows), "{$base}.xlsx",
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'BibleQT_highlights');
+    }
+    send_zip_package(highlights_docx($rows, $u['name']), "{$base}.docx",
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'BibleQT_highlights');
 }
