@@ -1607,6 +1607,39 @@
     nameErr,
     h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }), nameSave));
 
+    const emailErr = h('p', { class: 'form-error', role: 'alert' });
+    const emailInput = h('input', { type: 'email', name: 'email', id: 'acc-email', required: true, autocomplete: 'email', inputmode: 'email', maxlength: 254 });
+    const emailPw = h('input', { type: 'password', name: 'current_password', id: 'acc-email-pw', required: true, autocomplete: 'current-password' });
+    const emailSave = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '이메일 변경');
+    const emailLabel = h('p', { class: 'muted small' }, `지금 로그인 이메일: ${state.user.email}`);
+    const emailForm = h('form', {
+      class: 'form account-section',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        emailErr.textContent = '';
+        emailSave.disabled = true;
+        try {
+          const data = await api('account_email', { body: { email: emailInput.value, current_password: emailPw.value } });
+          state.user = data.user;
+          emailForm.reset();
+          emailLabel.textContent = `지금 로그인 이메일: ${data.user.email}`;
+          headEmail.textContent = data.user.email;
+          toast('이메일을 바꿨어요. 다음 로그인부터 새 이메일을 쓰세요.');
+        } catch (ex) {
+          emailErr.textContent = ex.message;
+        } finally {
+          emailSave.disabled = false;
+        }
+      },
+    },
+    h('h3', { class: 'section-title' }, '로그인 이메일'),
+    emailLabel,
+    field('새 이메일', emailInput),
+    field('현재 비밀번호', emailPw, '본인 확인을 위해 입력해 주세요.'),
+    emailErr,
+    h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }), emailSave));
+    const headEmail = h('p', { class: 'muted small' }, state.user.email);
+
     const pwErr = h('p', { class: 'form-error', role: 'alert' });
     const pwSave = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '비밀번호 변경');
     const pwInput = (name, autocomplete) => h('input', { type: 'password', name, id: `acc-${name}`, required: true, autocomplete, minlength: name === 'current_password' ? null : 8 });
@@ -1641,11 +1674,12 @@
 
     dlg.replaceChildren(h('div', { class: 'dialog-body' },
       h('div', { class: 'dialog-head' },
-        h('div', null, h('h2', null, '내 계정'), h('p', { class: 'muted small' }, state.user.email)),
+        h('div', null, h('h2', null, '내 계정'), headEmail),
         closeButton(dlg)),
       state.mustChangePassword ? h('div', { class: 'notice', role: 'status' },
         '관리자가 발급한 임시 비밀번호로 로그인했어요. 새 비밀번호로 바꿔 주세요.') : null,
       state.mustChangePassword ? null : nameForm,
+      state.mustChangePassword ? null : emailForm,
       pwForm,
       h('div', { class: 'account-foot' },
         h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { dlg.close(); logout(); } }, '로그아웃'))));
@@ -1672,7 +1706,7 @@
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' },
         h('h2', { class: 'card-title' }, `회원 ${members.length.toLocaleString()}명`),
-        h('span', { class: 'muted small' }, '행을 누르면 이름 변경, 비밀번호 초기화, 권한 변경, 계정 삭제를 할 수 있어요.')),
+        h('span', { class: 'muted small' }, '행을 누르면 이름·이메일 변경, 비밀번호 초기화, 권한 변경, 계정 삭제를 할 수 있어요.')),
       h('div', { class: 'table-scroll' }, h('table', { class: 'data-table members-table' },
         h('thead', null, h('tr', null, ['이름', '가입일', '최근 로그인', '최근 접속', '기록', '상태'].map((t, i) => h('th', { class: i === 4 ? 'num' : null, scope: 'col' }, t)))),
         h('tbody', null, members.map(row)))));
@@ -1693,20 +1727,27 @@
       try { await fn(); } catch (ex) { err.textContent = ex.message; } finally { btn.disabled = false; }
     };
 
-    // name
+    // name & email
     const nameInput = h('input', { type: 'text', name: 'name', id: 'member-name', maxlength: 30, required: true, value: m.name });
-    const nameSave = h('button', { class: 'btn btn-sm', type: 'submit' }, '이름 저장');
+    const emailInput = h('input', { type: 'email', name: 'email', id: 'member-email', maxlength: 254, required: true, inputmode: 'email', autocomplete: 'off', value: m.email });
+    const nameSave = h('button', { class: 'btn btn-sm', type: 'submit' }, '저장');
     const nameForm = h('form', {
       class: 'form account-section',
       onsubmit: (e) => {
         e.preventDefault();
+        const email = emailInput.value.trim().toLowerCase();
+        const emailChanged = email !== m.email.toLowerCase();
+        if (emailChanged && !confirm(`${m.name}님의 로그인 이메일을 ${email}(으)로 바꿀까요? 다음 로그인부터 새 이메일을 써야 해요.`)) return;
         run(nameSave, async () => {
-          await api('admin_member_update', { body: { id: m.id, name: nameInput.value } });
-          m.name = nameInput.value.trim();
-          after('이름을 바꿨어요.');
+          await api('admin_member_update', { body: { id: m.id, name: nameInput.value, email } });
+          m.name = nameInput.value.trim().replace(/\s+/g, ' ');
+          m.email = email;
+          after(emailChanged ? '이름과 이메일을 저장했어요.' : '이름을 저장했어요.');
+          openMember(m);
         });
       },
-    }, h('h3', { class: 'section-title' }, '이름 변경'), field('표시 이름', nameInput),
+    }, h('h3', { class: 'section-title' }, '이름 · 이메일'), field('표시 이름', nameInput),
+    field('로그인 이메일', emailInput, '바꾸면 회원에게 새 이메일로 로그인하도록 알려 주세요.'),
     h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }), nameSave));
 
     // password reset

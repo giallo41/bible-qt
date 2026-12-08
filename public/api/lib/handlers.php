@@ -40,6 +40,7 @@ function handle_request(): void
             'note_like' => 'route_note_like',
             'account_update' => 'route_account_update',
             'account_password' => 'route_account_password',
+            'account_email' => 'route_account_email',
             'admin_member_update' => 'route_admin_member_update',
             'admin_member_reset_password' => 'route_admin_member_reset_password',
             'admin_member_delete' => 'route_admin_member_delete',
@@ -345,11 +346,8 @@ function route_day(): void
 function route_register(): void
 {
     $name = name_in();
-    $email = strtolower(text_in('email', 254, '이메일'));
+    $email = email_in();
     $password = input()['password'] ?? '';
-    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        fail('올바른 이메일 주소를 입력해 주세요.');
-    }
     check_new_password($password);
 
     $db = db();
@@ -687,6 +685,33 @@ function name_in(): string
     return $name;
 }
 
+function email_in(): string
+{
+    $email = strtolower(text_in('email', 254, '이메일'));
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        fail('올바른 이메일 주소를 입력해 주세요.');
+    }
+    return $email;
+}
+
+/** Change an account's sign-in email; refuses one another account already uses. */
+function change_email(int $uid, string $email): void
+{
+    $st = db()->prepare('SELECT 1 FROM users WHERE email = ? AND id <> ?');
+    $st->execute([$email, $uid]);
+    if ($st->fetchColumn()) {
+        fail('이미 다른 계정에서 사용 중인 이메일입니다.', 409);
+    }
+    try {
+        db()->prepare('UPDATE users SET email = ? WHERE id = ?')->execute([$email, $uid]);
+    } catch (PDOException $e) {
+        if ($e->getCode() === '23000') { // lost a race with another signup/change
+            fail('이미 다른 계정에서 사용 중인 이메일입니다.', 409);
+        }
+        throw $e;
+    }
+}
+
 function check_new_password(mixed $password): void
 {
     if (!is_string($password) || mb_strlen($password) < 8) {
@@ -735,6 +760,23 @@ function route_account_password(): void
     json_out(['ok' => true]);
 }
 
+function route_account_email(): void
+{
+    $u = require_user();
+    $current = input()['current_password'] ?? '';
+    $st = db()->prepare('SELECT password_hash FROM users WHERE id = ?');
+    $st->execute([$u['id']]);
+    if (!is_string($current) || !password_verify($current, (string) $st->fetchColumn())) {
+        fail('현재 비밀번호가 올바르지 않습니다.');
+    }
+    $email = email_in();
+    if ($email === strtolower($u['email'])) {
+        fail('지금 쓰고 있는 이메일과 같아요.');
+    }
+    change_email((int) $u['id'], $email);
+    json_out(['user' => public_user(['email' => $email] + $u)]);
+}
+
 // ---------- member management (admin) ----------
 
 function route_admin_members(): void
@@ -771,8 +813,13 @@ function route_admin_member_update(): void
 {
     $m = member_target(require_admin());
     $in = input();
-    if (array_key_exists('name', $in)) {
-        db()->prepare('UPDATE users SET name = ? WHERE id = ?')->execute([name_in(), $m['id']]);
+    $name = array_key_exists('name', $in) ? name_in() : null;
+    $email = array_key_exists('email', $in) ? email_in() : null;
+    if ($name !== null) {
+        db()->prepare('UPDATE users SET name = ? WHERE id = ?')->execute([$name, $m['id']]);
+    }
+    if ($email !== null && $email !== strtolower($m['email'])) {
+        change_email((int) $m['id'], $email);
     }
     if (array_key_exists('is_admin', $in)) {
         db()->prepare('UPDATE users SET is_admin = ? WHERE id = ?')->execute([empty($in['is_admin']) ? 0 : 1, $m['id']]);
