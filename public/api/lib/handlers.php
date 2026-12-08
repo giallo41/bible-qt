@@ -1045,6 +1045,15 @@ function last_30_days(array $template): array
     return $out;
 }
 
+/**
+ * Admin traffic is left out of the analytics. Any browser that has ever been used
+ * while signed in as an admin is excluded, including its visits before that login.
+ */
+const ADMIN_VISITORS = '(SELECT visitor FROM visits WHERE user_id IN (SELECT id FROM users WHERE is_admin = 1))';
+const VISITS_EXCLUDING_ADMINS = '(SELECT * FROM visits WHERE visitor NOT IN ' . ADMIN_VISITORS . ')';
+const CLICKS_EXCLUDING_ADMINS = '(SELECT * FROM youtube_clicks WHERE visitor NOT IN ' . ADMIN_VISITORS
+    . ' AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_admin = 1)))';
+
 function route_admin_visits(): void
 {
     require_admin();
@@ -1058,10 +1067,10 @@ function route_admin_visits(): void
     };
 
     $daily = last_30_days(['visitors' => 0, 'visits' => 0, 'members' => 0]);
-    $st = $db->prepare(<<<'SQL'
-        SELECT day, COUNT(DISTINCT visitor) AS visitors, COUNT(*) AS visits, COUNT(DISTINCT user_id) AS members
-        FROM visits WHERE day >= ? GROUP BY day
-        SQL);
+    $st = $db->prepare(
+        'SELECT day, COUNT(DISTINCT visitor) AS visitors, COUNT(*) AS visits, COUNT(DISTINCT user_id) AS members
+        FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ? GROUP BY day'
+    );
     $st->execute([$since30]);
     foreach ($st->fetchAll() as $r) {
         if (isset($daily[$r['day']])) {
@@ -1070,14 +1079,14 @@ function route_admin_visits(): void
     }
 
     $hours = array_fill(0, 24, 0);
-    $st = $db->prepare('SELECT CAST(substr(at, 12, 2) AS INTEGER) AS hr, COUNT(*) AS n FROM visits WHERE day >= ? GROUP BY hr');
+    $st = $db->prepare('SELECT CAST(substr(at, 12, 2) AS INTEGER) AS hr, COUNT(*) AS n FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ? GROUP BY hr');
     $st->execute([$since30]);
     foreach ($st->fetchAll() as $r) {
         $hours[(int) $r['hr']] = (int) $r['n'];
     }
 
     $devices = array_fill_keys(DEVICES, 0);
-    $st = $db->prepare('SELECT device, COUNT(*) AS n FROM visits WHERE day >= ? GROUP BY device');
+    $st = $db->prepare('SELECT device, COUNT(*) AS n FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ? GROUP BY device');
     $st->execute([$since30]);
     foreach ($st->fetchAll() as $r) {
         if (isset($devices[$r['device']])) {
@@ -1087,12 +1096,12 @@ function route_admin_visits(): void
 
     json_out([
         'totals' => [
-            'today_visitors' => $one('SELECT COUNT(DISTINCT visitor) FROM visits WHERE day = ?', [today()]),
-            'today_visits' => $one('SELECT COUNT(*) FROM visits WHERE day = ?', [today()]),
-            'visitors_7' => $one('SELECT COUNT(DISTINCT visitor) FROM visits WHERE day >= ?', [$since7]),
-            'visitors_30' => $one('SELECT COUNT(DISTINCT visitor) FROM visits WHERE day >= ?', [$since30]),
-            'visits_30' => $one('SELECT COUNT(*) FROM visits WHERE day >= ?', [$since30]),
-            'members_30' => $one('SELECT COUNT(DISTINCT user_id) FROM visits WHERE day >= ? AND user_id IS NOT NULL', [$since30]),
+            'today_visitors' => $one('SELECT COUNT(DISTINCT visitor) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day = ?', [today()]),
+            'today_visits' => $one('SELECT COUNT(*) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day = ?', [today()]),
+            'visitors_7' => $one('SELECT COUNT(DISTINCT visitor) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ?', [$since7]),
+            'visitors_30' => $one('SELECT COUNT(DISTINCT visitor) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ?', [$since30]),
+            'visits_30' => $one('SELECT COUNT(*) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ?', [$since30]),
+            'members_30' => $one('SELECT COUNT(DISTINCT user_id) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ? AND user_id IS NOT NULL', [$since30]),
         ],
         'daily' => array_values($daily),
         'hours' => $hours,
@@ -1112,7 +1121,7 @@ function route_admin_youtube(): void
     };
 
     $daily = last_30_days(['clicks' => 0]);
-    $st = $db->prepare('SELECT day, COUNT(*) AS n FROM youtube_clicks WHERE day >= ? GROUP BY day');
+    $st = $db->prepare('SELECT day, COUNT(*) AS n FROM ' . CLICKS_EXCLUDING_ADMINS . ' WHERE day >= ? GROUP BY day');
     $st->execute([$since30]);
     foreach ($st->fetchAll() as $r) {
         if (isset($daily[$r['day']])) {
@@ -1120,13 +1129,14 @@ function route_admin_youtube(): void
         }
     }
 
-    $st = $db->query(<<<'SQL'
+    $clicks = CLICKS_EXCLUDING_ADMINS;
+    $st = $db->query(<<<SQL
         SELECT c.qt_date, q.title, q.reference, q.youtube_url,
             SUM(c.action = 'play') AS plays,
             SUM(c.action = 'open') AS opens,
             COUNT(DISTINCT c.visitor) AS visitors,
             MAX(c.at) AS last_at
-        FROM youtube_clicks c LEFT JOIN qt_days q ON q.date = c.qt_date
+        FROM {$clicks} AS c LEFT JOIN qt_days q ON q.date = c.qt_date
         GROUP BY c.qt_date
         ORDER BY (plays + opens) DESC, c.qt_date DESC
         LIMIT 100
@@ -1144,11 +1154,11 @@ function route_admin_youtube(): void
 
     json_out([
         'totals' => [
-            'clicks' => $one('SELECT COUNT(*) FROM youtube_clicks'),
-            'plays' => $one("SELECT COUNT(*) FROM youtube_clicks WHERE action = 'play'"),
-            'opens' => $one("SELECT COUNT(*) FROM youtube_clicks WHERE action = 'open'"),
-            'clicks_30' => $one('SELECT COUNT(*) FROM youtube_clicks WHERE day >= ?', [$since30]),
-            'visitors_30' => $one('SELECT COUNT(DISTINCT visitor) FROM youtube_clicks WHERE day >= ?', [$since30]),
+            'clicks' => $one('SELECT COUNT(*) FROM ' . CLICKS_EXCLUDING_ADMINS),
+            'plays' => $one('SELECT COUNT(*) FROM ' . CLICKS_EXCLUDING_ADMINS . " WHERE action = 'play'"),
+            'opens' => $one('SELECT COUNT(*) FROM ' . CLICKS_EXCLUDING_ADMINS . " WHERE action = 'open'"),
+            'clicks_30' => $one('SELECT COUNT(*) FROM ' . CLICKS_EXCLUDING_ADMINS . ' WHERE day >= ?', [$since30]),
+            'visitors_30' => $one('SELECT COUNT(DISTINCT visitor) FROM ' . CLICKS_EXCLUDING_ADMINS . ' WHERE day >= ?', [$since30]),
             'videos' => $one("SELECT COUNT(*) FROM qt_days WHERE youtube_url <> ''"),
         ],
         'daily' => array_values($daily),

@@ -1234,7 +1234,7 @@
           { label: '태블릿', value: v.devices.tablet },
           { label: 'PC', value: v.devices.desktop },
         ]))),
-      h('p', { class: 'muted small' }, '방문은 브라우저당 30분에 한 번만 셉니다. IP 주소는 저장하지 않고, 검색엔진 봇은 제외합니다.'),
+      h('p', { class: 'muted small' }, '방문은 브라우저당 30분에 한 번만 셉니다. IP 주소는 저장하지 않고, 검색엔진 봇과 관리자 계정(관리자가 로그인했던 브라우저 포함)의 방문은 제외합니다.'),
     ];
   }
 
@@ -1268,7 +1268,7 @@
       h('section', { class: 'card' },
         h('div', { class: 'card-head' },
           h('h2', { class: 'card-title' }, '말씀별 클릭'),
-          h('span', { class: 'muted small' }, '"재생"은 페이지 안 재생, "YouTube 열기"는 유튜브로 이동한 횟수예요.')),
+          h('span', { class: 'muted small' }, '"재생"은 페이지 안 재생, "YouTube 열기"는 유튜브로 이동한 횟수예요. 관리자 클릭은 제외돼요.')),
         rows),
     ];
   }
