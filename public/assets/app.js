@@ -9,6 +9,8 @@
   };
   const NOTE_MAX = 2000;
   const PASSAGE_PREVIEW_LINES = 4;
+  const COMMENTARY_PREVIEW_LINES = 5;
+  const MAX_QUESTIONS = 2;
   const SHARED_PREVIEW = 5;
   const SHARE_PREF_KEY = 'bqt_share_default';
 
@@ -28,7 +30,7 @@
     editingId: null,
     busy: false,
     scrollToDay: false,
-    expanded: new Set(), // dates whose passage is fully shown
+    expanded: new Set(), // `p:<date>` passage / `c:<date>` commentary fully shown
     sharedAll: false,
     playing: '', // date whose YouTube player is open
     me: { tab: 'stats', stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
@@ -255,7 +257,12 @@
       openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube' }[hash] || 'overview');
       return;
     }
-    const date = isValidDate(hash) ? hash : state.today;
+    let date = isValidDate(hash) ? hash : state.today;
+    if (!canView(date)) {
+      // Days after today aren't published yet: stay on today instead.
+      date = state.today;
+      history.replaceState(null, '', `#${date}`);
+    }
     const wasPage = state.view !== 'day';
     showPage('day');
     if (date === state.selected && !wasPage) return;
@@ -284,7 +291,13 @@
     if (changed) window.scrollTo(0, 0);
   }
 
+  /** Days after today are hidden until they arrive; admins can open them to prepare content. */
+  function canView(date) {
+    return date <= state.today || !!state.user?.is_admin;
+  }
+
   function go(date, { scroll = false } = {}) {
+    if (!canView(date)) return;
     state.scrollToDay = scroll;
     if (date === state.selected && state.view === 'day') {
       if (state.viewYM !== ymOf(date)) loadMonth(ymOf(date));
@@ -296,6 +309,7 @@
   function reloadCurrent() {
     if (state.view === 'me') { resetUserCaches(); openMe(state.me.tab); }
     else if (state.view === 'admin') { resetUserCaches(); openAdmin(state.admin.tab); }
+    else if (!canView(state.selected)) go(state.today);
     else { refreshMonth(); loadDay(state.selected); }
   }
 
@@ -363,10 +377,12 @@
       const wd = (first + d - 1) % 7;
       const hasQt = month?.qt.has(date);
       const checked = month?.checked.has(date);
+      const viewable = canView(date);
       const cls = ['cal-cell',
         wd === 0 && 'sun', wd === 6 && 'sat',
         date === state.today && 'today',
         date > state.today && 'future',
+        !viewable && 'unreleased',
         checked && 'checked',
         date === state.selected && 'selected',
       ].filter(Boolean).join(' ');
@@ -374,12 +390,14 @@
       if (date === state.today) label += ', 오늘';
       if (checked) label += ', QT 완료';
       else if (hasQt) label += ', 말씀 있음';
+      if (!viewable) label += ', 아직 공개 전';
       grid.append(h('button', {
         class: cls,
         type: 'button',
         'aria-label': label,
         'aria-current': date === state.selected ? 'date' : null,
-        onclick: () => go(date, { scroll: true }),
+        disabled: !viewable,
+        onclick: viewable ? () => go(date, { scroll: true }) : null,
       },
       h('span', { class: 'cal-num' }, d),
       checked ? h('span', { class: 'cal-check' }, icon('check')) : hasQt ? h('span', { class: 'cal-dot' }) : null));
@@ -398,7 +416,13 @@
       h('div', { class: 'cal-head' },
         h('button', { class: 'icon-btn', type: 'button', 'aria-label': '이전 달', onclick: () => loadMonth(addMonths(ym, -1)) }, icon('left')),
         h('h2', { class: 'cal-title', 'aria-live': 'polite' }, `${y}년 ${m}월`),
-        h('button', { class: 'icon-btn', type: 'button', 'aria-label': '다음 달', onclick: () => loadMonth(addMonths(ym, 1)) }, icon('right'))),
+        h('button', {
+          class: 'icon-btn',
+          type: 'button',
+          'aria-label': '다음 달',
+          disabled: !canView(`${addMonths(ym, 1)}-01`),
+          onclick: () => loadMonth(addMonths(ym, 1)),
+        }, icon('right'))),
       grid,
       h('div', { class: 'cal-legend', 'aria-hidden': 'true' },
         h('span', null, h('i', { class: 'cal-dot' }), '말씀 있음'),
@@ -422,7 +446,13 @@
       h('div', { class: 'day-title' },
         h('h1', null, formatDay(date)),
         date === state.today ? h('span', { class: 'badge' }, '오늘') : null),
-      h('button', { class: 'icon-btn', type: 'button', 'aria-label': '다음 날', onclick: () => go(addDays(date, 1)) }, icon('right')),
+      h('button', {
+        class: 'icon-btn',
+        type: 'button',
+        'aria-label': '다음 날',
+        disabled: !canView(addDays(date, 1)),
+        onclick: () => go(addDays(date, 1)),
+      }, icon('right')),
       h('div', { class: 'day-actions' }, checkButton(day, isFuture)));
 
     if (!day) {
@@ -440,7 +470,8 @@
     root.replaceChildren(...[
       head,
       state.user?.is_admin ? h('div', { class: 'admin-bar' },
-        h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, day.qt ? '말씀·해설 편집' : '말씀·해설 등록')) : null,
+        h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, day.qt ? '말씀·해설 편집' : '말씀·해설 등록'),
+        isFuture ? h('span', { class: 'admin-note' }, icon('lock'), `회원에게는 ${formatDay(date)}에 공개돼요`) : null) : null,
       ...qtCards(day),
       notesCard(day, isFuture),
       sharedCard(day),
@@ -486,12 +517,44 @@
         qt.youtube_url ? youtubeBlock(qt.youtube_url, day.date) : null,
         qt.passage ? passageBlock(day) : null));
     }
-    if (qt.commentary) {
-      cards.push(h('section', { class: 'card commentary', 'aria-label': '본문 해설' },
-        h('div', { class: 'card-label' }, '본문 해설'),
-        qt.commentary.split(/\n\s*\n/).map((p) => h('p', null, p.trim()))));
+    if (qt.commentary) cards.push(commentaryCard(day));
+    if (qt.questions?.length) {
+      cards.push(h('section', { class: 'card questions', 'aria-label': '묵상 질문' },
+        h('div', { class: 'card-label' }, '묵상 질문'),
+        h('ol', { class: 'question-list' }, qt.questions.map((q, i) => h('li', null,
+          h('span', { class: 'question-num', 'aria-hidden': 'true' }, `Q${i + 1}`),
+          h('p', null, q))))));
     }
     return cards;
+  }
+
+  /** Commentary shows about five lines until "더보기"; the button appears only if it overflows. */
+  function commentaryCard(day) {
+    const key = `c:${day.date}`;
+    const expanded = state.expanded.has(key);
+    const id = `commentary-${day.date}`;
+    const body = h('div', { class: `commentary-body${expanded ? '' : ' collapsed'}`, id },
+      day.qt.commentary.split(/\n\s*\n/).map((p) => h('p', null, p.trim())));
+    const toggle = h('button', {
+      class: 'more-btn',
+      type: 'button',
+      hidden: !expanded,
+      'aria-expanded': String(expanded),
+      'aria-controls': id,
+      onclick: () => {
+        if (expanded) state.expanded.delete(key); else state.expanded.add(key);
+        renderDay();
+      },
+    }, expanded ? '접기' : '더보기', icon(expanded ? 'up' : 'down'));
+    if (!expanded) {
+      requestAnimationFrame(() => {
+        if (!body.isConnected) return;
+        if (body.scrollHeight > body.clientHeight + 2) toggle.hidden = false;
+        else body.classList.remove('collapsed');
+      });
+    }
+    return h('section', { class: 'card commentary', 'aria-label': '본문 해설' },
+      h('div', { class: 'card-label' }, '본문 해설'), body, toggle);
   }
 
   function parseYouTube(url) {
@@ -537,7 +600,7 @@
     const lines = passageLines(day.qt.passage);
     const marked = new Map((day.highlights || []).map((hl) => [hl.line, hl.text]));
     const collapsible = lines.length > PASSAGE_PREVIEW_LINES;
-    const expanded = !collapsible || state.expanded.has(day.date);
+    const expanded = !collapsible || state.expanded.has(`p:${day.date}`);
     const visible = expanded ? lines : lines.slice(0, PASSAGE_PREVIEW_LINES);
     const canMark = !!state.user;
 
@@ -564,7 +627,7 @@
         'aria-expanded': String(expanded),
         'aria-controls': `passage-${day.date}`,
         onclick: () => {
-          if (expanded) state.expanded.delete(day.date); else state.expanded.add(day.date);
+          if (expanded) state.expanded.delete(`p:${day.date}`); else state.expanded.add(`p:${day.date}`);
           renderDay();
         },
       }, expanded ? '접기' : `더보기 (${lines.length - PASSAGE_PREVIEW_LINES}절 더)`, icon(expanded ? 'up' : 'down')) : null,
@@ -1359,7 +1422,7 @@
   }
 
   function field(label, input, hint) {
-    const id = `f-${input.name}`;
+    const id = input.id || `f-${input.name}`;
     input.id = id;
     return h('div', { class: 'field' }, h('label', { for: id }, label), input, hint ? h('span', { class: 'hint' }, hint) : null);
   }
@@ -1434,7 +1497,11 @@
         '말씀 낭독·찬양 영상 링크를 넣으면 본문 위에 "말씀 듣기"가 표시돼요.'),
       field('말씀 본문', h('textarea', { name: 'passage', class: 'tall', value: qt.passage || '' }),
         `한 줄에 한 절씩, 절 번호로 시작해 주세요. 예: 1 여호와는 나의 목자시니… (${PASSAGE_PREVIEW_LINES}절이 넘으면 '더보기'로 접혀요)`),
-      field('본문 해설', h('textarea', { name: 'commentary', class: 'tall', value: qt.commentary || '' }), '빈 줄로 문단을 나눕니다.'),
+      field('본문 해설', h('textarea', { name: 'commentary', class: 'tall', value: qt.commentary || '' }),
+        `빈 줄로 문단을 나눕니다. ${COMMENTARY_PREVIEW_LINES}줄이 넘으면 '더보기'로 접혀요.`),
+      Array.from({ length: MAX_QUESTIONS }, (_, i) => field(`묵상 질문 ${i + 1} (선택)`,
+        h('textarea', { name: 'question', id: `f-question${i + 1}`, class: 'short', maxlength: 500, value: qt.questions?.[i] || '' }),
+        i === 0 ? `최대 ${MAX_QUESTIONS}개까지 등록할 수 있어요. 해설 아래에 따로 보여요.` : null)),
       err);
 
     const save = h('button', { class: 'btn btn-primary', type: 'submit' }, '저장');
@@ -1471,7 +1538,10 @@
 
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      submitQt('qt_save', { date: day.date, ...Object.fromEntries(new FormData(form)) });
+      const fd = new FormData(form);
+      const questions = fd.getAll('question').map((q) => String(q).trim()).filter(Boolean);
+      fd.delete('question');
+      submitQt('qt_save', { date: day.date, ...Object.fromEntries(fd), questions });
     });
 
     dlg.replaceChildren(h('div', { class: 'dialog-body' },

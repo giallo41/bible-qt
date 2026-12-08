@@ -55,7 +55,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 function migrate(PDO $pdo): void
 {
@@ -75,12 +75,47 @@ function migrate(PDO $pdo): void
         if ($version < 3) {
             migrate_v3($pdo);
         }
+        if ($version < 4) {
+            migrate_v4($pdo);
+        }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         $pdo->exec('ROLLBACK');
         throw $e;
     }
+}
+
+/**
+ * Meditation questions get their own fields (up to two per day). A trailing
+ * "묵상 질문: ..." paragraph in existing commentary is moved into the first one.
+ */
+function migrate_v4(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        ALTER TABLE qt_days ADD COLUMN question1 TEXT NOT NULL DEFAULT '';
+        ALTER TABLE qt_days ADD COLUMN question2 TEXT NOT NULL DEFAULT '';
+        SQL);
+    $update = $pdo->prepare('UPDATE qt_days SET commentary = ?, question1 = ? WHERE date = ?');
+    foreach ($pdo->query('SELECT date, commentary FROM qt_days')->fetchAll() as $row) {
+        $split = split_trailing_question((string) $row['commentary']);
+        if ($split !== null) {
+            $update->execute([$split[0], $split[1], $row['date']]);
+        }
+    }
+}
+
+/** [commentary without its last paragraph, question] when that paragraph starts with "묵상 질문:". */
+function split_trailing_question(string $commentary): ?array
+{
+    $text = rtrim(str_replace("\r\n", "\n", $commentary));
+    $paragraphs = preg_split('/\n\s*\n/', $text);
+    $last = trim((string) end($paragraphs));
+    if (count($paragraphs) < 2 || !preg_match('/^묵상\s*질문\s*[:：]\s*(.+)$/su', $last, $m)) {
+        return null;
+    }
+    array_pop($paragraphs);
+    return [implode("\n\n", $paragraphs), trim($m[1])];
 }
 
 function migrate_v3(PDO $pdo): void

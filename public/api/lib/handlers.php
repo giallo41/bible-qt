@@ -4,6 +4,7 @@ defined('BIBLEQT') or exit;
 
 const NOTE_KINDS = ['meditation', 'thanks'];
 const NOTE_MAX = 2000;
+const MAX_QUESTIONS = 2;
 const LOGIN_MAX_FAILURES = 10;
 const LOGIN_WINDOW_SECONDS = 900;
 
@@ -114,6 +115,12 @@ function date_param(?string $value): string
     return $value;
 }
 
+/** Days after today stay hidden from everyone but admins, who prepare them ahead. */
+function can_view_date(string $date, ?array $u): bool
+{
+    return $date <= today() || ($u !== null && (bool) $u['is_admin']);
+}
+
 function past_or_today(string $date): string
 {
     if ($date > today()) {
@@ -185,9 +192,15 @@ function sign_in(int $uid): void
 
 function find_qt(string $date): ?array
 {
-    $st = db()->prepare('SELECT date, title, reference, passage, commentary, youtube_url, updated_at FROM qt_days WHERE date = ?');
+    $st = db()->prepare('SELECT date, title, reference, passage, commentary, question1, question2, youtube_url, updated_at FROM qt_days WHERE date = ?');
     $st->execute([$date]);
-    return $st->fetch() ?: null;
+    $qt = $st->fetch();
+    if (!$qt) {
+        return null;
+    }
+    $qt['questions'] = array_values(array_filter([$qt['question1'], $qt['question2']], fn ($q) => $q !== ''));
+    unset($qt['question1'], $qt['question2']);
+    return $qt;
 }
 
 function is_checked(int $uid, string $date): bool
@@ -272,13 +285,15 @@ function route_month(): void
     if (!is_string($ym) || !preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $ym)) {
         fail('월이 올바르지 않습니다.');
     }
-    $st = db()->prepare('SELECT date FROM qt_days WHERE date LIKE ? ORDER BY date');
-    $st->execute([$ym . '-%']);
+    $u = current_user();
+    $until = $u !== null && $u['is_admin'] ? '9999-12-31' : today();
+    $st = db()->prepare('SELECT date FROM qt_days WHERE date LIKE ? AND date <= ? ORDER BY date');
+    $st->execute([$ym . '-%', $until]);
     $qtDates = $st->fetchAll(PDO::FETCH_COLUMN);
 
     $checked = [];
     $streak = 0;
-    if ($u = current_user()) {
+    if ($u) {
         $st = db()->prepare('SELECT date FROM checks WHERE user_id = ? AND date LIKE ? ORDER BY date');
         $st->execute([$u['id'], $ym . '-%']);
         $checked = $st->fetchAll(PDO::FETCH_COLUMN);
@@ -295,7 +310,12 @@ function route_month(): void
 
 function route_day(): void
 {
-    json_out(day_payload(date_param($_GET['date'] ?? null), current_user()));
+    $date = date_param($_GET['date'] ?? null);
+    $u = current_user();
+    if (!can_view_date($date, $u)) {
+        fail('아직 공개되지 않은 날짜입니다.', 403);
+    }
+    json_out(day_payload($date, $u));
 }
 
 function route_register(): void
@@ -474,17 +494,34 @@ function route_qt_save(): void
     $reference = text_in('reference', 100, '본문 범위');
     $passage = text_in('passage', 20000, '말씀 본문');
     $commentary = text_in('commentary', 20000, '해설');
+    $questions = input()['questions'] ?? [];
+    if (!is_array($questions)) {
+        fail('묵상 질문이 올바르지 않습니다.');
+    }
+    $questions = array_values(array_filter(array_map(
+        fn ($q) => is_string($q) ? trim(str_replace("\r\n", "\n", $q)) : '',
+        $questions,
+    ), fn ($q) => $q !== ''));
+    if (count($questions) > MAX_QUESTIONS) {
+        fail('묵상 질문은 최대 ' . MAX_QUESTIONS . '개까지 등록할 수 있습니다.');
+    }
+    foreach ($questions as $q) {
+        if (mb_strlen($q) > 500) {
+            fail('묵상 질문은 500자 이내로 입력해 주세요.');
+        }
+    }
     $youtube = normalize_youtube_url(text_in('youtube_url', 500, '유튜브 링크'));
     if ($passage === '' && $commentary === '') {
         fail('말씀 본문 또는 해설을 입력해 주세요.');
     }
     db()->prepare(<<<'SQL'
-        INSERT INTO qt_days (date, title, reference, passage, commentary, youtube_url, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO qt_days (date, title, reference, passage, commentary, question1, question2, youtube_url, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(date) DO UPDATE SET
             title = excluded.title, reference = excluded.reference, passage = excluded.passage,
-            commentary = excluded.commentary, youtube_url = excluded.youtube_url, updated_at = excluded.updated_at
-        SQL)->execute([$date, $title, $reference, $passage, $commentary, $youtube, now()]);
+            commentary = excluded.commentary, question1 = excluded.question1, question2 = excluded.question2,
+            youtube_url = excluded.youtube_url, updated_at = excluded.updated_at
+        SQL)->execute([$date, $title, $reference, $passage, $commentary, $questions[0] ?? '', $questions[1] ?? '', $youtube, now()]);
     json_out(['qt' => find_qt($date)]);
 }
 
@@ -554,7 +591,7 @@ function route_highlight_toggle(): void
     if (!is_int($line) || $line < 0) {
         fail('구절을 선택해 주세요.');
     }
-    $qt = find_qt($date);
+    $qt = can_view_date($date, $u) ? find_qt($date) : null;
     $lines = $qt === null ? [] : passage_lines($qt['passage']);
     if (!isset($lines[$line])) {
         fail('구절을 찾을 수 없습니다.', 404);
