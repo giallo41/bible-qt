@@ -17,6 +17,7 @@ function handle_request(): void
             'my_stats' => 'route_my_stats',
             'my_notes' => 'route_my_notes',
             'my_highlights' => 'route_my_highlights',
+            'my_awards' => 'route_my_awards',
             'admin_stats' => 'route_admin_stats',
             'admin_user' => 'route_admin_user',
         ],
@@ -421,11 +422,14 @@ function route_note_save(): void
     }
     // Writing a meditation or thanks note marks the day as done.
     $wasChecked = is_checked((int) $u['id'], $date);
+    $earned = [];
     if (!$wasChecked) {
+        $before = award_counts((int) $u['id']);
         $db->prepare('INSERT OR IGNORE INTO checks (user_id, date, created_at) VALUES (?, ?, ?)')
             ->execute([$u['id'], $date, now()]);
+        $earned = new_awards($before, award_counts((int) $u['id']));
     }
-    json_out(day_payload($date, $u) + ['newly_checked' => !$wasChecked]);
+    json_out(day_payload($date, $u) + ['newly_checked' => !$wasChecked, 'new_awards' => $earned]);
 }
 
 function route_note_delete(): void
@@ -446,13 +450,16 @@ function route_check(): void
 {
     $u = require_user();
     $date = past_or_today(date_param(input()['date'] ?? null));
+    $earned = [];
     if (!empty(input()['checked'])) {
+        $before = award_counts((int) $u['id']);
         db()->prepare('INSERT OR IGNORE INTO checks (user_id, date, created_at) VALUES (?, ?, ?)')
             ->execute([$u['id'], $date, now()]);
+        $earned = new_awards($before, award_counts((int) $u['id']));
     } else {
         db()->prepare('DELETE FROM checks WHERE user_id = ? AND date = ?')->execute([$u['id'], $date]);
     }
-    json_out(['date' => $date, 'checked' => is_checked((int) $u['id'], $date)]);
+    json_out(['date' => $date, 'checked' => is_checked((int) $u['id'], $date), 'new_awards' => $earned]);
 }
 
 function route_qt_save(): void
@@ -799,4 +806,135 @@ function route_admin_user(): void
     $st->execute([$id]);
     $user = $st->fetch() ?: fail('사용자를 찾을 수 없습니다.', 404);
     json_out(['user' => public_user($user) + ['created_at' => $user['created_at'], 'last_login_at' => $user['last_login_at']]] + user_stats($id));
+}
+
+// ---------- awards ----------
+
+const STREAK_BADGES = [3, 7, 30, 90, 365];
+
+function day_number(string $date): int
+{
+    return intdiv((int) strtotime($date . ' 00:00:00 UTC'), 86400);
+}
+
+function day_from_number(int $n): string
+{
+    return gmdate('Y-m-d', $n * 86400);
+}
+
+/**
+ * Badges are derived from the check calendar, so they always agree with it.
+ * Streak badges repeat: an unbroken run of L days earns floor(L / N) of the N-day badge.
+ * Month/year badges need every day of that calendar month/year checked.
+ */
+function compute_awards(int $uid): array
+{
+    $st = db()->prepare('SELECT date FROM checks WHERE user_id = ? AND date <= ? ORDER BY date');
+    $st->execute([$uid, today()]);
+    $dates = $st->fetchAll(PDO::FETCH_COLUMN);
+
+    // Consecutive runs as [startDayNumber, length].
+    $runs = [];
+    $prev = null;
+    foreach ($dates as $d) {
+        $n = day_number($d);
+        if ($prev !== null && $n === $prev + 1) {
+            $runs[count($runs) - 1][1]++;
+        } else {
+            $runs[] = [$n, 1];
+        }
+        $prev = $n;
+    }
+
+    $current = streak($uid);
+    $streakBadges = [];
+    foreach (STREAK_BADGES as $days) {
+        $count = 0;
+        $first = null;
+        $last = null;
+        foreach ($runs as [$start, $len]) {
+            $times = intdiv($len, $days);
+            if ($times === 0) {
+                continue;
+            }
+            $count += $times;
+            $first ??= $start + $days - 1;
+            $last = $start + $times * $days - 1;
+        }
+        $streakBadges[] = [
+            'days' => $days,
+            'count' => $count,
+            'first_at' => $first === null ? null : day_from_number($first),
+            'last_at' => $last === null ? null : day_from_number($last),
+            // Progress of the current streak toward its next N-day mark.
+            'progress' => $current % $days,
+        ];
+    }
+
+    $perMonth = [];
+    $perYear = [];
+    foreach ($dates as $d) {
+        $perMonth[substr($d, 0, 7)] = ($perMonth[substr($d, 0, 7)] ?? 0) + 1;
+        $perYear[substr($d, 0, 4)] = ($perYear[substr($d, 0, 4)] ?? 0) + 1;
+    }
+    $months = [];
+    foreach ($perMonth as $ym => $n) {
+        if ($n === (int) date('t', strtotime($ym . '-01'))) {
+            $months[] = $ym;
+        }
+    }
+    $years = [];
+    foreach ($perYear as $y => $n) {
+        if ($n === (int) date('z', strtotime($y . '-12-31')) + 1) {
+            $years[] = (string) $y;
+        }
+    }
+    rsort($months);
+    rsort($years);
+
+    $ym = substr(today(), 0, 7);
+    $y = substr(today(), 0, 4);
+    return [
+        'streak' => ['current' => $current, 'longest' => longest_streak($uid)],
+        'streak_badges' => $streakBadges,
+        'months' => $months,
+        'years' => $years,
+        'month_progress' => ['ym' => $ym, 'checked' => $perMonth[$ym] ?? 0, 'days' => (int) date('t')],
+        'year_progress' => ['year' => $y, 'checked' => $perYear[$y] ?? 0, 'days' => (int) date('z', strtotime($y . '-12-31')) + 1],
+    ];
+}
+
+/** Flat badge => count map, used to detect what a single action just earned. */
+function award_counts(int $uid): array
+{
+    $a = compute_awards($uid);
+    $out = [];
+    foreach ($a['streak_badges'] as $b) {
+        $out["streak:{$b['days']}"] = $b['count'];
+    }
+    foreach ($a['months'] as $m) {
+        $out["month:{$m}"] = 1;
+    }
+    foreach ($a['years'] as $y) {
+        $out["year:{$y}"] = 1;
+    }
+    return $out;
+}
+
+function new_awards(array $before, array $after): array
+{
+    $earned = [];
+    foreach ($after as $key => $n) {
+        if ($n > ($before[$key] ?? 0)) {
+            [$type, $value] = explode(':', $key, 2);
+            $earned[] = ['type' => $type, 'value' => $value];
+        }
+    }
+    return $earned;
+}
+
+function route_my_awards(): void
+{
+    $u = require_user();
+    json_out(compute_awards((int) $u['id']));
 }
