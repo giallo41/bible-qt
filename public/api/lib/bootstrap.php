@@ -55,7 +55,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 function migrate(PDO $pdo): void
 {
@@ -81,12 +81,30 @@ function migrate(PDO $pdo): void
         if ($version < 5) {
             migrate_v5($pdo);
         }
+        if ($version < 6) {
+            migrate_v6($pdo);
+        }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         $pdo->exec('ROLLBACK');
         throw $e;
     }
+}
+
+/**
+ * Account management. token_version is bumped on a password change or reset so
+ * every other session of that account is signed out; must_change_password marks
+ * a temporary password issued by an admin. Deleted accounts' ids are retired so a
+ * new signup can never inherit a session cookie that still points at an old id.
+ */
+function migrate_v6(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE retired_user_ids (id INTEGER PRIMARY KEY);
+        SQL);
 }
 
 /** Hearts ("좋아요") on shared notes: one per person per note. */

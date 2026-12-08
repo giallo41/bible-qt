@@ -23,6 +23,7 @@ function handle_request(): void
             'admin_user' => 'route_admin_user',
             'admin_visits' => 'route_admin_visits',
             'admin_youtube' => 'route_admin_youtube',
+            'admin_members' => 'route_admin_members',
         ],
         'POST' => [
             'register' => 'route_register',
@@ -37,6 +38,11 @@ function handle_request(): void
             'highlight_delete' => 'route_highlight_delete',
             'note_unshare' => 'route_note_unshare',
             'note_like' => 'route_note_like',
+            'account_update' => 'route_account_update',
+            'account_password' => 'route_account_password',
+            'admin_member_update' => 'route_admin_member_update',
+            'admin_member_reset_password' => 'route_admin_member_reset_password',
+            'admin_member_delete' => 'route_admin_member_delete',
             'visit' => 'route_visit',
             'track_youtube' => 'route_track_youtube',
         ],
@@ -147,9 +153,14 @@ function current_user(): ?array
     if (!is_int($uid)) {
         return null;
     }
-    $st = db()->prepare('SELECT id, email, name, is_admin FROM users WHERE id = ?');
+    $st = db()->prepare('SELECT id, email, name, is_admin, token_version, must_change_password FROM users WHERE id = ?');
     $st->execute([$uid]);
     $user = $st->fetch() ?: null;
+    // A password change/reset elsewhere bumps token_version: this session is then stale.
+    if ($user !== null && (int) ($_SESSION['tv'] ?? 0) !== (int) $user['token_version']) {
+        $_SESSION = [];
+        $user = null;
+    }
     return $user;
 }
 
@@ -182,11 +193,12 @@ function public_user(?array $u): ?array
     ];
 }
 
-function sign_in(int $uid): void
+function sign_in(int $uid, int $tokenVersion = 0): void
 {
     start_session();
     session_regenerate_id(true);
     $_SESSION['uid'] = $uid;
+    $_SESSION['tv'] = $tokenVersion;
 }
 
 // ---------- data helpers ----------
@@ -283,7 +295,12 @@ function streak(int $uid): int
 
 function route_me(): void
 {
-    json_out(['user' => public_user(current_user()), 'today' => today()]);
+    $u = current_user();
+    json_out([
+        'user' => public_user($u),
+        'today' => today(),
+        'must_change_password' => $u !== null && (bool) $u['must_change_password'],
+    ]);
 }
 
 function route_month(): void
@@ -327,21 +344,13 @@ function route_day(): void
 
 function route_register(): void
 {
-    $name = text_in('name', 30, '이름');
+    $name = name_in();
     $email = strtolower(text_in('email', 254, '이메일'));
     $password = input()['password'] ?? '';
-    if ($name === '') {
-        fail('이름을 입력해 주세요.');
-    }
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         fail('올바른 이메일 주소를 입력해 주세요.');
     }
-    if (!is_string($password) || mb_strlen($password) < 8) {
-        fail('비밀번호는 8자 이상이어야 합니다.');
-    }
-    if (strlen($password) > 200) {
-        fail('비밀번호가 너무 깁니다.');
-    }
+    check_new_password($password);
 
     $db = db();
     $db->exec('BEGIN IMMEDIATE');
@@ -354,9 +363,11 @@ function route_register(): void
         }
         // The very first account becomes the site administrator.
         $isAdmin = (int) $db->query('SELECT COUNT(*) FROM users')->fetchColumn() === 0 ? 1 : 0;
-        $db->prepare('INSERT INTO users (email, name, password_hash, is_admin, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?)')
-            ->execute([$email, $name, password_hash($password, PASSWORD_DEFAULT), $isAdmin, now(), now()]);
-        $uid = (int) $db->lastInsertId();
+        // Never reuse a deleted account's id (see retired_user_ids).
+        $id = 1 + (int) $db->query('SELECT MAX(COALESCE((SELECT MAX(id) FROM users), 0), COALESCE((SELECT MAX(id) FROM retired_user_ids), 0))')->fetchColumn();
+        $db->prepare('INSERT INTO users (id, email, name, password_hash, is_admin, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            ->execute([$id, $email, $name, password_hash($password, PASSWORD_DEFAULT), $isAdmin, now(), now()]);
+        $uid = $id;
         $db->exec('COMMIT');
     } catch (Throwable $e) {
         if ($db->inTransaction()) {
@@ -383,7 +394,7 @@ function route_login(): void
         fail('로그인 시도가 너무 많습니다. 15분 후 다시 시도해 주세요.', 429);
     }
 
-    $st = $db->prepare('SELECT id, email, name, is_admin, password_hash FROM users WHERE email = ?');
+    $st = $db->prepare('SELECT id, email, name, is_admin, password_hash, token_version, must_change_password FROM users WHERE email = ?');
     $st->execute([$email]);
     $u = $st->fetch() ?: null;
     // Verify against a dummy hash when the user doesn't exist to keep timing similar.
@@ -399,8 +410,8 @@ function route_login(): void
         $db->prepare('UPDATE users SET password_hash = ? WHERE id = ?')
             ->execute([password_hash($password, PASSWORD_DEFAULT), $u['id']]);
     }
-    sign_in((int) $u['id']);
-    json_out(['user' => public_user($u)]);
+    sign_in((int) $u['id'], (int) $u['token_version']);
+    json_out(['user' => public_user($u), 'must_change_password' => (bool) $u['must_change_password']]);
 }
 
 function route_logout(): void
@@ -661,6 +672,144 @@ function route_note_unshare(): void
     $st->execute([(int) (input()['id'] ?? 0)]);
     if ($st->rowCount() === 0) {
         fail('공유 중인 기록을 찾을 수 없습니다.', 404);
+    }
+    json_out(['ok' => true]);
+}
+
+// ---------- account ----------
+
+function name_in(): string
+{
+    $name = preg_replace('/\s+/u', ' ', text_in('name', 30, '이름'));
+    if ($name === '') {
+        fail('이름을 입력해 주세요.');
+    }
+    return $name;
+}
+
+function check_new_password(mixed $password): void
+{
+    if (!is_string($password) || mb_strlen($password) < 8) {
+        fail('비밀번호는 8자 이상이어야 합니다.');
+    }
+    if (strlen($password) > 200) {
+        fail('비밀번호가 너무 깁니다.');
+    }
+}
+
+/** Store a new password and sign out every session of the account (but keep this one if given). */
+function set_password(int $uid, string $password, bool $temporary): int
+{
+    db()->prepare('UPDATE users SET password_hash = ?, must_change_password = ?, token_version = token_version + 1 WHERE id = ?')
+        ->execute([password_hash($password, PASSWORD_DEFAULT), $temporary ? 1 : 0, $uid]);
+    $st = db()->prepare('SELECT token_version FROM users WHERE id = ?');
+    $st->execute([$uid]);
+    return (int) $st->fetchColumn();
+}
+
+function route_account_update(): void
+{
+    $u = require_user();
+    $name = name_in();
+    db()->prepare('UPDATE users SET name = ? WHERE id = ?')->execute([$name, $u['id']]);
+    json_out(['user' => public_user(['name' => $name] + $u)]);
+}
+
+function route_account_password(): void
+{
+    $u = require_user();
+    $in = input();
+    $current = $in['current_password'] ?? '';
+    $new = $in['new_password'] ?? '';
+    $st = db()->prepare('SELECT password_hash FROM users WHERE id = ?');
+    $st->execute([$u['id']]);
+    if (!is_string($current) || !password_verify($current, (string) $st->fetchColumn())) {
+        fail('현재 비밀번호가 올바르지 않습니다.');
+    }
+    check_new_password($new);
+    if ($new === $current) {
+        fail('새 비밀번호가 현재 비밀번호와 같아요.');
+    }
+    // Other devices are signed out; this one stays signed in under the new version.
+    sign_in((int) $u['id'], set_password((int) $u['id'], $new, false));
+    json_out(['ok' => true]);
+}
+
+// ---------- member management (admin) ----------
+
+function route_admin_members(): void
+{
+    require_admin();
+    $rows = db()->query(<<<'SQL'
+        SELECT u.id, u.name, u.email, u.is_admin, u.must_change_password, u.created_at, u.last_login_at, u.last_seen_at,
+            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id) AS notes
+        FROM users u
+        ORDER BY u.is_admin DESC, u.created_at DESC
+        SQL)->fetchAll();
+    json_out(['members' => array_map(fn ($r) => [
+        'id' => (int) $r['id'],
+        'is_admin' => (bool) $r['is_admin'],
+        'must_change_password' => (bool) $r['must_change_password'],
+        'notes' => (int) $r['notes'],
+    ] + $r, $rows)]);
+}
+
+/** Another account (never your own: use the account dialog for that). */
+function member_target(array $admin): array
+{
+    $id = (int) (input()['id'] ?? 0);
+    $st = db()->prepare('SELECT id, name, email, is_admin FROM users WHERE id = ?');
+    $st->execute([$id]);
+    $m = $st->fetch() ?: fail('회원을 찾을 수 없습니다.', 404);
+    if ((int) $m['id'] === (int) $admin['id']) {
+        fail('내 계정은 "내 계정" 메뉴에서 변경해 주세요.');
+    }
+    return $m;
+}
+
+function route_admin_member_update(): void
+{
+    $m = member_target(require_admin());
+    $in = input();
+    if (array_key_exists('name', $in)) {
+        db()->prepare('UPDATE users SET name = ? WHERE id = ?')->execute([name_in(), $m['id']]);
+    }
+    if (array_key_exists('is_admin', $in)) {
+        db()->prepare('UPDATE users SET is_admin = ? WHERE id = ?')->execute([empty($in['is_admin']) ? 0 : 1, $m['id']]);
+    }
+    json_out(['ok' => true]);
+}
+
+/** Issue a one-time temporary password; the member must change it after signing in. */
+function route_admin_member_reset_password(): void
+{
+    $m = member_target(require_admin());
+    $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    $temp = '';
+    for ($i = 0; $i < 10; $i++) {
+        $temp .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+    }
+    set_password((int) $m['id'], $temp, true);
+    db()->prepare('DELETE FROM login_failures WHERE email = ?')->execute([strtolower($m['email'])]);
+    json_out(['temp_password' => $temp, 'email' => $m['email']]);
+}
+
+function route_admin_member_delete(): void
+{
+    $m = member_target(require_admin());
+    if ((input()['confirm'] ?? '') !== $m['email']) {
+        fail('확인용 이메일이 일치하지 않습니다.');
+    }
+    // Notes, checks, highlights and hearts cascade; anonymous visit logs keep no link to the account.
+    $db = db();
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $db->prepare('INSERT OR IGNORE INTO retired_user_ids (id) VALUES (?)')->execute([$m['id']]);
+        $db->prepare('DELETE FROM users WHERE id = ?')->execute([$m['id']]);
+        $db->exec('COMMIT');
+    } catch (Throwable $e) {
+        $db->exec('ROLLBACK');
+        throw $e;
     }
     json_out(['ok' => true]);
 }

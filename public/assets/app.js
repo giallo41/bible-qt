@@ -35,7 +35,8 @@
     playing: '', // date whose YouTube player is open
     liking: new Set(), // note ids with a like request in flight
     me: { tab: 'stats', stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
-    admin: { tab: 'overview', stats: null, visits: null, youtube: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
+    admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
+    mustChangePassword: false, // signed in with a temporary password from an admin
   };
 
   function readSharePref() {
@@ -116,6 +117,8 @@
     down: '<path d="M6 9l6 6 6-6"/>',
     up: '<path d="M6 15l6-6 6 6"/>',
     marker: '<path d="M4 20h7M14.5 4.5l5 5L10 19H5v-5z"/>',
+    user: '<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20a7.5 7.5 0 0115 0"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/>',
     heart: '<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0112 7.2a4.3 4.3 0 017.5 2.6C19.5 15.4 12 20 12 20z"/>',
   };
   function icon(name) {
@@ -256,7 +259,7 @@
     }
     if (hash === 'admin' || hash.startsWith('admin/')) {
       showPage('admin');
-      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube' }[hash] || 'overview');
+      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube', 'admin/members': 'members' }[hash] || 'overview');
       return;
     }
     let date = isValidDate(hash) ? hash : state.today;
@@ -332,8 +335,14 @@
         navLink(`#${state.today}`, '오늘 QT', 'day'),
         navLink('#me', '내 기록', 'me'),
         state.user.is_admin ? navLink('#admin', '관리', 'admin') : null),
-      h('span', { class: 'account-name' }, h('strong', null, state.user.name), '님'),
-      h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: logout }, '로그아웃'),
+      h('button', {
+        class: `account-btn${state.mustChangePassword ? ' needs-attention' : ''}`,
+        type: 'button',
+        'aria-label': `내 계정: ${state.user.name}`,
+        title: '내 계정',
+        onclick: () => openAccount(),
+      }, icon('user'), h('span', { class: 'account-name' }, h('strong', null, state.user.name), '님')),
+      h('button', { class: 'btn btn-ghost btn-sm logout-btn', type: 'button', onclick: logout }, '로그아웃'),
     );
   }
 
@@ -350,7 +359,7 @@
 
   function resetUserCaches() {
     state.me = { ...state.me, stats: null, notes: null, highlights: null, awards: null, error: '' };
-    state.admin = { ...state.admin, stats: null, visits: null, youtube: null, error: '' };
+    state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, error: '' };
   }
 
   function afterSignIn(user, message) {
@@ -1221,8 +1230,18 @@
   }
 
   // ---------- admin page ----------
-  const ADMIN_TABS = [['overview', '개요', '#admin'], ['visits', '접속 통계', '#admin/visits'], ['youtube', 'YouTube', '#admin/youtube']];
-  const ADMIN_SOURCES = { overview: ['stats', 'admin_stats'], visits: ['visits', 'admin_visits'], youtube: ['youtube', 'admin_youtube'] };
+  const ADMIN_TABS = [
+    ['overview', '개요', '#admin'],
+    ['visits', '접속 통계', '#admin/visits'],
+    ['youtube', 'YouTube', '#admin/youtube'],
+    ['members', '회원 관리', '#admin/members'],
+  ];
+  const ADMIN_SOURCES = {
+    overview: ['stats', 'admin_stats'],
+    visits: ['visits', 'admin_visits'],
+    youtube: ['youtube', 'admin_youtube'],
+    members: ['members', 'admin_members'],
+  };
 
   async function openAdmin(tab = state.admin.tab) {
     state.admin.tab = tab;
@@ -1246,7 +1265,7 @@
   function adminShell(...content) {
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '관리 메뉴' },
       ADMIN_TABS.map(([k, label, href]) => h('a', { href, class: state.admin.tab === k ? 'active' : null, 'aria-current': state.admin.tab === k ? 'page' : null }, label)));
-    pageShell('관리', '회원 활동 통계 (관리자 계정 제외)', tabs, ...content);
+    pageShell('관리', state.admin.tab === 'members' ? '회원 계정 관리' : '회원 활동 통계 (관리자 계정 제외)', tabs, ...content);
   }
 
   const USER_COLUMNS = [
@@ -1277,6 +1296,7 @@
     if (!data) { adminShell(loadingCard()); return; }
     if (tab === 'visits') { adminShell(...adminVisits(data)); return; }
     if (tab === 'youtube') { adminShell(...adminYouTube(data)); return; }
+    if (tab === 'members') { adminShell(adminMembers(data.members)); return; }
     const s = data;
     const t = s.totals;
     const daily = (key) => s.daily.map((d) => {
@@ -1511,7 +1531,9 @@
           try {
             const data = await api(mode, { body: Object.fromEntries(new FormData(form)) });
             dlg.close();
+            state.mustChangePassword = !!data.must_change_password;
             afterSignIn(data.user, isLogin ? `${data.user.name}님, 환영해요.` : `가입을 환영해요, ${data.user.name}님!`);
+            if (state.mustChangePassword) openAccount();
           } catch (ex) {
             err.textContent = ex.message;
           } finally {
@@ -1530,7 +1552,8 @@
         required: true,
       }), isLogin ? null : '8자 이상'),
       err,
-      submit);
+      submit,
+      isLogin ? h('p', { class: 'muted small form-foot' }, '비밀번호를 잊으셨나요? 관리자에게 임시 비밀번호를 요청해 주세요.') : null);
 
       const tab = (m, label) => h('button', {
         type: 'button',
@@ -1548,6 +1571,219 @@
       requestAnimationFrame(() => form.querySelector('input')?.focus());
     };
     render();
+    if (!dlg.open) dlg.showModal();
+  }
+
+  // ---------- my account ----------
+  function openAccount() {
+    if (!state.user) return;
+    const dlg = $('#account-dialog');
+
+    const nameErr = h('p', { class: 'form-error', role: 'alert' });
+    const nameInput = h('input', { type: 'text', name: 'name', maxlength: 30, required: true, autocomplete: 'nickname', value: state.user.name });
+    const nameSave = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '이름 저장');
+    const nameForm = h('form', {
+      class: 'form account-section',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        nameErr.textContent = '';
+        nameSave.disabled = true;
+        try {
+          const data = await api('account_update', { body: { name: nameInput.value } });
+          state.user = data.user;
+          nameInput.value = data.user.name;
+          renderAccount();
+          if (state.view === 'day') loadDay(state.selected); // shared-note author names
+          toast('이름을 바꿨어요.');
+        } catch (ex) {
+          nameErr.textContent = ex.message;
+        } finally {
+          nameSave.disabled = false;
+        }
+      },
+    },
+    h('h3', { class: 'section-title' }, '이름'),
+    field('표시 이름', nameInput, '나눔을 공유하면 이 이름이 함께 보여요.'),
+    nameErr,
+    h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }), nameSave));
+
+    const pwErr = h('p', { class: 'form-error', role: 'alert' });
+    const pwSave = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '비밀번호 변경');
+    const pwInput = (name, autocomplete) => h('input', { type: 'password', name, id: `acc-${name}`, required: true, autocomplete, minlength: name === 'current_password' ? null : 8 });
+    const pwForm = h('form', {
+      class: 'form account-section',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        pwErr.textContent = '';
+        const fd = Object.fromEntries(new FormData(pwForm));
+        if (fd.new_password !== fd.confirm_password) { pwErr.textContent = '새 비밀번호가 서로 달라요.'; return; }
+        pwSave.disabled = true;
+        try {
+          await api('account_password', { body: { current_password: fd.current_password, new_password: fd.new_password } });
+          state.mustChangePassword = false;
+          pwForm.reset();
+          renderAccount();
+          dlg.close();
+          toast('비밀번호를 바꿨어요. 다른 기기에서는 로그아웃돼요.');
+        } catch (ex) {
+          pwErr.textContent = ex.message;
+        } finally {
+          pwSave.disabled = false;
+        }
+      },
+    },
+    h('h3', { class: 'section-title' }, '비밀번호 변경'),
+    field(state.mustChangePassword ? '임시 비밀번호' : '현재 비밀번호', pwInput('current_password', 'current-password')),
+    field('새 비밀번호', pwInput('new_password', 'new-password'), '8자 이상'),
+    field('새 비밀번호 확인', pwInput('confirm_password', 'new-password')),
+    pwErr,
+    h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }), pwSave));
+
+    dlg.replaceChildren(h('div', { class: 'dialog-body' },
+      h('div', { class: 'dialog-head' },
+        h('div', null, h('h2', null, '내 계정'), h('p', { class: 'muted small' }, state.user.email)),
+        closeButton(dlg)),
+      state.mustChangePassword ? h('div', { class: 'notice', role: 'status' },
+        '관리자가 발급한 임시 비밀번호로 로그인했어요. 새 비밀번호로 바꿔 주세요.') : null,
+      state.mustChangePassword ? null : nameForm,
+      pwForm,
+      h('div', { class: 'account-foot' },
+        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { dlg.close(); logout(); } }, '로그아웃'))));
+    if (!dlg.open) dlg.showModal();
+    requestAnimationFrame(() => (state.mustChangePassword ? $('#acc-current_password') : nameInput).focus());
+  }
+
+  // ---------- member management (admin) ----------
+  function adminMembers(members) {
+    const me = state.user.id;
+    const row = (m) => h('tr', { class: 'row-link', tabindex: '0',
+      onclick: () => openMember(m),
+      onkeydown: (e) => { if (e.key === 'Enter') openMember(m); } },
+    h('td', null, h('div', { class: 'user-cell' },
+      h('strong', null, m.name,
+        m.is_admin ? h('span', { class: 'badge' }, '관리자') : null,
+        m.id === me ? h('span', { class: 'badge badge-muted' }, '나') : null),
+      h('span', { class: 'muted small' }, m.email))),
+    h('td', null, formatDateShort(m.created_at)),
+    h('td', null, formatDateShort(m.last_login_at)),
+    h('td', null, formatDateShort(m.last_seen_at)),
+    h('td', { class: 'num' }, m.notes.toLocaleString()),
+    h('td', null, m.must_change_password ? h('span', { class: 'status-temp' }, '임시 비밀번호') : h('span', { class: 'muted' }, '정상')));
+    return h('section', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', { class: 'card-title' }, `회원 ${members.length.toLocaleString()}명`),
+        h('span', { class: 'muted small' }, '행을 누르면 이름 변경, 비밀번호 초기화, 권한 변경, 계정 삭제를 할 수 있어요.')),
+      h('div', { class: 'table-scroll' }, h('table', { class: 'data-table members-table' },
+        h('thead', null, h('tr', null, ['이름', '가입일', '최근 로그인', '최근 접속', '기록', '상태'].map((t, i) => h('th', { class: i === 4 ? 'num' : null, scope: 'col' }, t)))),
+        h('tbody', null, members.map(row)))));
+  }
+
+  function openMember(m) {
+    const dlg = $('#member-dialog');
+    if (m.id === state.user.id) { openAccount(); return; }
+    const after = (message) => {
+      state.admin.stats = null;
+      openAdmin('members');
+      if (message) toast(message);
+    };
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const run = async (btn, fn) => {
+      err.textContent = '';
+      btn.disabled = true;
+      try { await fn(); } catch (ex) { err.textContent = ex.message; } finally { btn.disabled = false; }
+    };
+
+    // name
+    const nameInput = h('input', { type: 'text', name: 'name', id: 'member-name', maxlength: 30, required: true, value: m.name });
+    const nameSave = h('button', { class: 'btn btn-sm', type: 'submit' }, '이름 저장');
+    const nameForm = h('form', {
+      class: 'form account-section',
+      onsubmit: (e) => {
+        e.preventDefault();
+        run(nameSave, async () => {
+          await api('admin_member_update', { body: { id: m.id, name: nameInput.value } });
+          m.name = nameInput.value.trim();
+          after('이름을 바꿨어요.');
+        });
+      },
+    }, h('h3', { class: 'section-title' }, '이름 변경'), field('표시 이름', nameInput),
+    h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }), nameSave));
+
+    // password reset
+    const resetOut = h('div');
+    const resetBtn = h('button', {
+      class: 'btn btn-sm',
+      type: 'button',
+      onclick: () => {
+        if (!confirm(`${m.name}님의 비밀번호를 초기화할까요? 지금 쓰는 비밀번호로는 더 이상 로그인할 수 없고, 로그인된 기기에서도 로그아웃돼요.`)) return;
+        run(resetBtn, async () => {
+          const data = await api('admin_member_reset_password', { body: { id: m.id } });
+          m.must_change_password = true;
+          const code = h('code', { class: 'temp-pw' }, data.temp_password);
+          resetOut.replaceChildren(h('div', { class: 'notice' },
+            h('p', null, h('strong', null, '임시 비밀번호'), ' — 이 창을 닫으면 다시 볼 수 없어요.'),
+            h('div', { class: 'temp-pw-row' }, code,
+              h('button', {
+                class: 'btn btn-sm',
+                type: 'button',
+                onclick: async () => {
+                  try { await navigator.clipboard.writeText(data.temp_password); toast('복사했어요.'); } catch { getSelection().selectAllChildren(code); }
+                },
+              }, icon('copy'), '복사')),
+            h('p', { class: 'muted small' }, `${data.email} 로 로그인한 뒤 새 비밀번호로 바꾸도록 안내돼요.`)));
+          state.admin.stats = null;
+          openAdmin('members');
+        });
+      },
+    }, '임시 비밀번호 발급');
+    const resetSection = h('div', { class: 'account-section' },
+      h('h3', { class: 'section-title' }, '비밀번호 초기화'),
+      h('p', { class: 'muted small' }, '메일 발송 기능이 없어서, 발급된 임시 비밀번호를 회원에게 직접 전달해 주세요.'),
+      h('div', { class: 'form-actions' }, resetBtn),
+      resetOut);
+
+    // role
+    const roleBtn = h('button', {
+      class: 'btn btn-sm',
+      type: 'button',
+      onclick: () => {
+        const make = !m.is_admin;
+        if (!confirm(make ? `${m.name}님을 관리자로 지정할까요? 말씀 편집과 회원 관리를 모두 할 수 있게 돼요.` : `${m.name}님의 관리자 권한을 해제할까요?`)) return;
+        run(roleBtn, async () => {
+          await api('admin_member_update', { body: { id: m.id, is_admin: make } });
+          m.is_admin = make;
+          after(make ? '관리자로 지정했어요.' : '관리자 권한을 해제했어요.');
+          openMember(m);
+        });
+      },
+    }, m.is_admin ? '관리자 권한 해제' : '관리자로 지정');
+    const roleSection = h('div', { class: 'account-section' },
+      h('h3', { class: 'section-title' }, '권한'),
+      h('p', { class: 'muted small' }, m.is_admin ? '현재 관리자예요.' : '현재 일반 회원이에요.'),
+      h('div', { class: 'form-actions' }, roleBtn));
+
+    // delete
+    const confirmInput = h('input', { type: 'email', id: 'member-delete-confirm', autocomplete: 'off', placeholder: m.email });
+    const delBtn = h('button', { class: 'btn btn-sm btn-danger', type: 'button', disabled: true }, '계정 삭제');
+    confirmInput.addEventListener('input', () => { delBtn.disabled = confirmInput.value.trim() !== m.email; });
+    delBtn.addEventListener('click', () => run(delBtn, async () => {
+      await api('admin_member_delete', { body: { id: m.id, confirm: confirmInput.value.trim() } });
+      dlg.close();
+      after(`${m.name}님의 계정을 삭제했어요.`);
+    }));
+    const delSection = h('div', { class: 'account-section danger-zone' },
+      h('h3', { class: 'section-title' }, '계정 삭제'),
+      h('p', { class: 'muted small' }, `묵상·감사 기록 ${m.notes}개, QT 체크, 하이라이트, 좋아요가 모두 삭제되고 되돌릴 수 없어요. 확인을 위해 이메일을 입력해 주세요.`),
+      field('이메일 확인', confirmInput),
+      h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }), delBtn));
+
+    dlg.replaceChildren(h('div', { class: 'dialog-body' },
+      h('div', { class: 'dialog-head' },
+        h('div', null, h('h2', null, `${m.name}님`), h('p', { class: 'muted small' }, m.email)),
+        closeButton(dlg)),
+      h('p', { class: 'muted small detail-dates' },
+        `가입 ${formatStamp(m.created_at)} · 최근 로그인 ${formatStamp(m.last_login_at)} · 최근 접속 ${formatStamp(m.last_seen_at)}`),
+      err, nameForm, resetSection, roleSection, delSection));
     if (!dlg.open) dlg.showModal();
   }
 
@@ -1638,11 +1874,12 @@
 
   // ---------- boot ----------
   async function init() {
-    ['#auth-dialog', '#qt-dialog', '#user-dialog'].forEach((s) => setupDialog($(s)));
+    ['#auth-dialog', '#qt-dialog', '#user-dialog', '#account-dialog', '#member-dialog'].forEach((s) => setupDialog($(s)));
     try {
       const me = await api('me');
       state.user = me.user;
       state.today = me.today;
+      state.mustChangePassword = !!me.must_change_password;
     } catch {
       const now = new Date();
       state.today = ymd(now.getFullYear(), now.getMonth() + 1, now.getDate());
@@ -1652,6 +1889,7 @@
     route();
     trackVisit();
     scheduleMidnight();
+    if (state.mustChangePassword) openAccount();
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshToday(); });
   }
 

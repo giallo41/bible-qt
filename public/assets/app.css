@@ -486,6 +486,7 @@ textarea:focus, input:focus { outline: none; border-color: var(--primary); box-s
 .nav-link.active { color: var(--primary); background: var(--primary-soft); }
 @media (max-width: 639px) {
   .account-name { display: none; }
+  .account .logout-btn { display: none; }
   .account .btn-ghost { padding: 0 8px; }
 }
 @media (max-width: 479px) {
@@ -870,3 +871,55 @@ th[aria-sort] .sort-btn { color: var(--text); }
 .top-liked-body { min-width: 0; flex: 1; }
 .top-liked-body .note-meta a { color: var(--muted); }
 .top-liked-text { margin-top: 4px; font-size: .92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ================= v7: account & member management ================= */
+.account-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  min-width: 0;
+}
+.account-btn:hover { background: var(--surface-2); color: var(--text); }
+.account-btn .icon { width: 18px; height: 18px; }
+.account-btn.needs-attention { box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--accent); }
+@media (min-width: 640px) { .account-btn .icon { display: none; } }
+
+.account-section { padding-top: 16px; margin-top: 16px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
+.dialog-head + .account-section, .dialog-head + .notice + .account-section, .detail-dates + .form-error + .account-section { border-top: 0; margin-top: 4px; padding-top: 0; }
+.section-title { font-size: .95rem; font-weight: 700; }
+.account-section .form-actions { margin-top: 0; }
+.account-foot { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; }
+.danger-zone .section-title { color: var(--danger); }
+.notice {
+  margin: 4px 0 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  font-size: .88rem;
+  line-height: 1.6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.temp-pw-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.temp-pw {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 1.15rem;
+  letter-spacing: .06em;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  user-select: all;
+}
+.temp-pw-row .btn .icon { width: 15px; height: 15px; margin-right: 4px; }
+.badge-muted { background: var(--surface-2); color: var(--muted); }
+.user-cell strong .badge { margin-left: 6px; }
+.status-temp { color: var(--accent); font-weight: 600; font-size: .85rem; }
+.form-foot { text-align: center; margin-top: 4px; }
