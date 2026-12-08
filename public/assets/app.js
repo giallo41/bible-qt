@@ -1246,11 +1246,11 @@
     const exportBar = hls.length ? h('div', { class: 'export-bar' },
       h('span', { class: 'muted small' }, '하이라이트한 구절 전체를 파일로 받기'),
       h('div', { class: 'export-actions' },
-        h('button', {
+        [['xlsx', '엑셀 (.xlsx)'], ['docx', '워드 (.docx)']].map(([format, label]) => h('button', {
           class: 'btn btn-sm',
           type: 'button',
-          onclick: (e) => downloadFile('export_highlights', {}, e.currentTarget, 'BibleQT_하이라이트.xlsx'),
-        }, icon('download'), '엑셀 (.xlsx)'))) : null;
+          onclick: (e) => downloadFile('export_highlights', { format }, e.currentTarget, `BibleQT_하이라이트.${format}`),
+        }, icon('download'), label)))) : null;
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '내 하이라이트')),
       exportBar,
