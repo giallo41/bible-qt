@@ -20,6 +20,8 @@ function handle_request(): void
             'my_awards' => 'route_my_awards',
             'admin_stats' => 'route_admin_stats',
             'admin_user' => 'route_admin_user',
+            'admin_visits' => 'route_admin_visits',
+            'admin_youtube' => 'route_admin_youtube',
         ],
         'POST' => [
             'register' => 'route_register',
@@ -33,6 +35,8 @@ function handle_request(): void
             'highlight_toggle' => 'route_highlight_toggle',
             'highlight_delete' => 'route_highlight_delete',
             'note_unshare' => 'route_note_unshare',
+            'visit' => 'route_visit',
+            'track_youtube' => 'route_track_youtube',
         ],
     ];
     $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -758,7 +762,8 @@ function route_admin_stats(): void
     }
 
     $users = $db->prepare(<<<'SQL'
-        SELECT u.id, u.name, u.email, u.is_admin, u.created_at, u.last_login_at,
+        SELECT u.id, u.name, u.email, u.is_admin, u.created_at, u.last_login_at, u.last_seen_at,
+            (SELECT COUNT(DISTINCT v.day) FROM visits v WHERE v.user_id = u.id AND v.day >= :since30) AS visit_days_30,
             (SELECT COUNT(*) FROM checks c WHERE c.user_id = u.id) AS checked_days,
             (SELECT COUNT(*) FROM checks c WHERE c.user_id = u.id AND c.date >= :since30) AS checked_30,
             (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.kind = 'meditation') AS meditation,
@@ -774,7 +779,7 @@ function route_admin_stats(): void
         ORDER BY u.created_at DESC
         SQL);
     $users->execute([':since30' => $since30]);
-    $intCols = ['id', 'checked_days', 'checked_30', 'meditation', 'thanks', 'shared', 'highlights'];
+    $intCols = ['id', 'visit_days_30', 'checked_days', 'checked_30', 'meditation', 'thanks', 'shared', 'highlights'];
     $userRows = array_map(function ($r) use ($intCols) {
         foreach ($intCols as $c) {
             $r[$c] = (int) $r[$c];
@@ -802,10 +807,25 @@ function route_admin_user(): void
 {
     require_admin();
     $id = (int) ($_GET['id'] ?? 0);
-    $st = db()->prepare('SELECT id, name, email, is_admin, created_at, last_login_at FROM users WHERE id = ?');
+    $st = db()->prepare('SELECT id, name, email, is_admin, created_at, last_login_at, last_seen_at FROM users WHERE id = ?');
     $st->execute([$id]);
     $user = $st->fetch() ?: fail('사용자를 찾을 수 없습니다.', 404);
-    json_out(['user' => public_user($user) + ['created_at' => $user['created_at'], 'last_login_at' => $user['last_login_at']]] + user_stats($id));
+    $visitMonths = array_fill_keys(recent_months(12), 0);
+    $st = db()->prepare('SELECT substr(day, 1, 7) AS ym, COUNT(DISTINCT day) AS n FROM visits WHERE user_id = ? GROUP BY ym');
+    $st->execute([$id]);
+    foreach ($st->fetchAll() as $r) {
+        if (isset($visitMonths[$r['ym']])) {
+            $visitMonths[$r['ym']] = (int) $r['n'];
+        }
+    }
+    json_out([
+        'user' => public_user($user) + [
+            'created_at' => $user['created_at'],
+            'last_login_at' => $user['last_login_at'],
+            'last_seen_at' => $user['last_seen_at'],
+        ],
+        'visit_months' => array_map(fn ($ym, $n) => ['ym' => $ym, 'days' => $n], array_keys($visitMonths), $visitMonths),
+    ] + user_stats($id));
 }
 
 // ---------- awards ----------
@@ -937,4 +957,201 @@ function route_my_awards(): void
 {
     $u = require_user();
     json_out(compute_awards((int) $u['id']));
+}
+
+// ---------- visit & YouTube tracking ----------
+
+const VISIT_SESSION_MINUTES = 30;
+const DEVICES = ['mobile', 'tablet', 'desktop'];
+
+function is_bot_request(): bool
+{
+    $ua = $_SERVER['HTTP_USER_AGENT'] ?? '';
+    return $ua === '' || preg_match('/bot|crawl|spider|slurp|headless|preview|lighthouse|curl|wget|python|monitor/i', $ua) === 1;
+}
+
+/** Anonymous per-browser id generated client-side (random UUID). No IP is stored. */
+function visitor_in(): string
+{
+    $v = input()['visitor'] ?? '';
+    if (!is_string($v) || !preg_match('/^[A-Za-z0-9-]{16,64}$/', $v)) {
+        fail('잘못된 요청입니다.');
+    }
+    return $v;
+}
+
+function route_visit(): void
+{
+    if (is_bot_request()) {
+        json_out(['ok' => true, 'recorded' => false]);
+    }
+    $visitor = visitor_in();
+    $device = input()['device'] ?? 'desktop';
+    if (!in_array($device, DEVICES, true)) {
+        $device = 'desktop';
+    }
+    $u = current_user();
+    $db = db();
+    if ($u !== null) {
+        $db->prepare('UPDATE users SET last_seen_at = ? WHERE id = ?')->execute([now(), $u['id']]);
+    }
+    // One visit per browser per 30 minutes; a login within that window attaches the user.
+    $st = $db->prepare('SELECT id, user_id FROM visits WHERE visitor = ? AND at >= ? ORDER BY at DESC LIMIT 1');
+    $st->execute([$visitor, date('Y-m-d H:i:s', time() - VISIT_SESSION_MINUTES * 60)]);
+    $recent = $st->fetch();
+    if ($recent) {
+        if ($u !== null && $recent['user_id'] === null) {
+            $db->prepare('UPDATE visits SET user_id = ? WHERE id = ?')->execute([$u['id'], $recent['id']]);
+        }
+        json_out(['ok' => true, 'recorded' => false]);
+    }
+    $db->prepare('INSERT INTO visits (day, at, visitor, user_id, device) VALUES (?, ?, ?, ?, ?)')
+        ->execute([today(), now(), $visitor, $u['id'] ?? null, $device]);
+    json_out(['ok' => true, 'recorded' => true]);
+}
+
+function route_track_youtube(): void
+{
+    if (is_bot_request()) {
+        json_out(['ok' => true, 'recorded' => false]);
+    }
+    $visitor = visitor_in();
+    $qtDate = date_param(input()['date'] ?? null);
+    $action = input()['action'] ?? '';
+    if (!in_array($action, ['play', 'open'], true)) {
+        fail('잘못된 요청입니다.');
+    }
+    $db = db();
+    // Ignore repeat clicks on the same video by the same browser within 10 minutes.
+    $st = $db->prepare('SELECT 1 FROM youtube_clicks WHERE visitor = ? AND qt_date = ? AND action = ? AND at >= ?');
+    $st->execute([$visitor, $qtDate, $action, date('Y-m-d H:i:s', time() - 600)]);
+    if ($st->fetchColumn()) {
+        json_out(['ok' => true, 'recorded' => false]);
+    }
+    $u = current_user();
+    $db->prepare('INSERT INTO youtube_clicks (qt_date, day, at, visitor, user_id, action) VALUES (?, ?, ?, ?, ?, ?)')
+        ->execute([$qtDate, today(), now(), $visitor, $u['id'] ?? null, $action]);
+    json_out(['ok' => true, 'recorded' => true]);
+}
+
+/** Last 30 days as an ordered map day => $template. */
+function last_30_days(array $template): array
+{
+    $out = [];
+    for ($i = 29; $i >= 0; $i--) {
+        $d = date('Y-m-d', strtotime("-{$i} days"));
+        $out[$d] = ['date' => $d] + $template;
+    }
+    return $out;
+}
+
+function route_admin_visits(): void
+{
+    require_admin();
+    $db = db();
+    $since30 = date('Y-m-d', strtotime('-29 days'));
+    $since7 = date('Y-m-d', strtotime('-6 days'));
+    $one = function (string $sql, array $p) use ($db): int {
+        $st = $db->prepare($sql);
+        $st->execute($p);
+        return (int) $st->fetchColumn();
+    };
+
+    $daily = last_30_days(['visitors' => 0, 'visits' => 0, 'members' => 0]);
+    $st = $db->prepare(<<<'SQL'
+        SELECT day, COUNT(DISTINCT visitor) AS visitors, COUNT(*) AS visits, COUNT(DISTINCT user_id) AS members
+        FROM visits WHERE day >= ? GROUP BY day
+        SQL);
+    $st->execute([$since30]);
+    foreach ($st->fetchAll() as $r) {
+        if (isset($daily[$r['day']])) {
+            $daily[$r['day']] = ['date' => $r['day'], 'visitors' => (int) $r['visitors'], 'visits' => (int) $r['visits'], 'members' => (int) $r['members']];
+        }
+    }
+
+    $hours = array_fill(0, 24, 0);
+    $st = $db->prepare('SELECT CAST(substr(at, 12, 2) AS INTEGER) AS hr, COUNT(*) AS n FROM visits WHERE day >= ? GROUP BY hr');
+    $st->execute([$since30]);
+    foreach ($st->fetchAll() as $r) {
+        $hours[(int) $r['hr']] = (int) $r['n'];
+    }
+
+    $devices = array_fill_keys(DEVICES, 0);
+    $st = $db->prepare('SELECT device, COUNT(*) AS n FROM visits WHERE day >= ? GROUP BY device');
+    $st->execute([$since30]);
+    foreach ($st->fetchAll() as $r) {
+        if (isset($devices[$r['device']])) {
+            $devices[$r['device']] = (int) $r['n'];
+        }
+    }
+
+    json_out([
+        'totals' => [
+            'today_visitors' => $one('SELECT COUNT(DISTINCT visitor) FROM visits WHERE day = ?', [today()]),
+            'today_visits' => $one('SELECT COUNT(*) FROM visits WHERE day = ?', [today()]),
+            'visitors_7' => $one('SELECT COUNT(DISTINCT visitor) FROM visits WHERE day >= ?', [$since7]),
+            'visitors_30' => $one('SELECT COUNT(DISTINCT visitor) FROM visits WHERE day >= ?', [$since30]),
+            'visits_30' => $one('SELECT COUNT(*) FROM visits WHERE day >= ?', [$since30]),
+            'members_30' => $one('SELECT COUNT(DISTINCT user_id) FROM visits WHERE day >= ? AND user_id IS NOT NULL', [$since30]),
+        ],
+        'daily' => array_values($daily),
+        'hours' => $hours,
+        'devices' => $devices,
+    ]);
+}
+
+function route_admin_youtube(): void
+{
+    require_admin();
+    $db = db();
+    $since30 = date('Y-m-d', strtotime('-29 days'));
+    $one = function (string $sql, array $p = []) use ($db): int {
+        $st = $db->prepare($sql);
+        $st->execute($p);
+        return (int) $st->fetchColumn();
+    };
+
+    $daily = last_30_days(['clicks' => 0]);
+    $st = $db->prepare('SELECT day, COUNT(*) AS n FROM youtube_clicks WHERE day >= ? GROUP BY day');
+    $st->execute([$since30]);
+    foreach ($st->fetchAll() as $r) {
+        if (isset($daily[$r['day']])) {
+            $daily[$r['day']]['clicks'] = (int) $r['n'];
+        }
+    }
+
+    $st = $db->query(<<<'SQL'
+        SELECT c.qt_date, q.title, q.reference, q.youtube_url,
+            SUM(c.action = 'play') AS plays,
+            SUM(c.action = 'open') AS opens,
+            COUNT(DISTINCT c.visitor) AS visitors,
+            MAX(c.at) AS last_at
+        FROM youtube_clicks c LEFT JOIN qt_days q ON q.date = c.qt_date
+        GROUP BY c.qt_date
+        ORDER BY (plays + opens) DESC, c.qt_date DESC
+        LIMIT 100
+        SQL);
+    $byVideo = array_map(fn ($r) => [
+        'qt_date' => $r['qt_date'],
+        'title' => $r['title'],
+        'reference' => $r['reference'],
+        'youtube_url' => $r['youtube_url'],
+        'plays' => (int) $r['plays'],
+        'opens' => (int) $r['opens'],
+        'visitors' => (int) $r['visitors'],
+        'last_at' => $r['last_at'],
+    ], $st->fetchAll());
+
+    json_out([
+        'totals' => [
+            'clicks' => $one('SELECT COUNT(*) FROM youtube_clicks'),
+            'plays' => $one("SELECT COUNT(*) FROM youtube_clicks WHERE action = 'play'"),
+            'opens' => $one("SELECT COUNT(*) FROM youtube_clicks WHERE action = 'open'"),
+            'clicks_30' => $one('SELECT COUNT(*) FROM youtube_clicks WHERE day >= ?', [$since30]),
+            'visitors_30' => $one('SELECT COUNT(DISTINCT visitor) FROM youtube_clicks WHERE day >= ?', [$since30]),
+            'videos' => $one("SELECT COUNT(*) FROM qt_days WHERE youtube_url <> ''"),
+        ],
+        'daily' => array_values($daily),
+        'videos' => $byVideo,
+    ]);
 }
