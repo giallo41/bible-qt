@@ -33,6 +33,7 @@
     expanded: new Set(), // `p:<date>` passage / `c:<date>` commentary fully shown
     sharedAll: false,
     playing: '', // date whose YouTube player is open
+    liking: new Set(), // note ids with a like request in flight
     me: { tab: 'stats', stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
   };
@@ -115,6 +116,7 @@
     down: '<path d="M6 9l6 6 6-6"/>',
     up: '<path d="M6 15l6-6 6 6"/>',
     marker: '<path d="M4 20h7M14.5 4.5l5 5L10 19H5v-5z"/>',
+    heart: '<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0112 7.2a4.3 4.3 0 017.5 2.6C19.5 15.4 12 20 12 20z"/>',
   };
   function icon(name) {
     const span = document.createElement('span');
@@ -497,7 +499,8 @@
   /** Non-empty passage lines; indexes match the server's highlight `line`. */
   function passageLines(passage) {
     return passage.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
-      const m = l.match(/^(\d{1,3})\s+(.+)$/);
+      // Verse number with or without a separator: "1 본문", "1.본문", "1본문".
+      const m = l.match(/^(\d{1,3})(?:[.:)]\s*|\s+|(?=[^\d\s]))(.+)$/);
       return m ? { verse: m[1], text: m[2] } : { verse: '', text: l };
     });
   }
@@ -606,7 +609,7 @@
 
     const verseEl = (ln, i) => {
       const on = marked.get(i) === ln.text;
-      const content = [ln.verse ? h('span', { class: 'verse-num' }, ln.verse) : null, h('span', { class: 'verse-text' }, ln.text)];
+      const content = [ln.verse ? h('span', { class: 'verse-num' }, `${ln.verse}.`) : null, h('span', { class: 'verse-text' }, ln.text)];
       if (!canMark) return h('p', { class: 'verse' }, content);
       return h('p', {
         class: `verse markable${on ? ' marked' : ''}`,
@@ -730,7 +733,8 @@
       h('span', { class: `kind kind-${note.kind}` }, KINDS[note.kind]?.label ?? note.kind),
       visibilityBadge(note.is_public),
       h('time', { datetime: note.created_at.replace(' ', 'T') }, formatStamp(note.created_at)),
-      note.updated_at !== note.created_at ? h('span', null, '(수정됨)') : null);
+      note.updated_at !== note.created_at ? h('span', null, '(수정됨)') : null,
+      likeCount(note));
 
     if (state.editingId === note.id) {
       let isPublic = note.is_public;
@@ -779,7 +783,8 @@
         h('time', { datetime: n.created_at.replace(' ', 'T') }, formatStamp(n.created_at)),
         state.user?.is_admin ? h('span', { class: 'note-actions' },
           h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => unshareNote(n) }, '공유 해제')) : null),
-      h('p', { class: 'note-body' }, n.body)))));
+      h('p', { class: 'note-body' }, n.body),
+      h('div', { class: 'note-foot' }, likeButton(n))))));
     if (shared.length > SHARED_PREVIEW) {
       card.append(h('button', {
         class: 'more-btn',
@@ -788,6 +793,44 @@
       }, state.sharedAll ? '접기' : `나눔 ${shared.length - SHARED_PREVIEW}개 더 보기`, icon(state.sharedAll ? 'up' : 'down')));
     }
     return card;
+  }
+
+  /** Hearts received on one of my shared notes (read-only). */
+  function likeCount(note) {
+    if (!note.is_public || !note.like_count) return null;
+    return h('span', { class: 'like-static', 'aria-label': `좋아요 ${note.like_count}개` }, icon('heart'), note.like_count);
+  }
+
+  function likeButton(note) {
+    const count = note.like_count || 0;
+    return h('button', {
+      class: 'like-btn',
+      type: 'button',
+      'aria-pressed': String(!!note.liked),
+      'aria-label': `${note.author}님의 나눔에 좋아요${note.liked ? ' 취소' : ''}, 현재 ${count}개`,
+      onclick: () => (state.user ? toggleLike(note) : openAuth('login')),
+    }, icon('heart'), h('span', { class: 'like-num' }, count > 0 ? count : '좋아요'));
+  }
+
+  /** Optimistic: flip the heart at once, then settle on the server's count. */
+  async function toggleLike(note) {
+    if (state.liking.has(note.id)) return;
+    const before = { liked: note.liked, like_count: note.like_count };
+    note.liked = !note.liked;
+    note.like_count = Math.max(0, (note.like_count || 0) + (note.liked ? 1 : -1));
+    state.liking.add(note.id);
+    renderDay();
+    try {
+      const data = await api('note_like', { body: { id: note.id, liked: note.liked } });
+      note.liked = data.liked;
+      note.like_count = data.like_count;
+    } catch (e) {
+      Object.assign(note, before);
+      toast(e.message);
+    } finally {
+      state.liking.delete(note.id);
+      renderDay();
+    }
   }
 
   // ---------- mutations ----------
@@ -1126,7 +1169,8 @@
         h('div', { class: 'note-meta' },
           h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
           visibilityBadge(n.is_public),
-          h('time', null, formatStamp(n.created_at))),
+          h('time', null, formatStamp(n.created_at)),
+          likeCount(n)),
         h('p', { class: 'note-body' }, n.body))))
       : h('p', { class: 'muted empty-pad' }, '아직 작성한 기록이 없어요. 오늘의 말씀을 읽고 첫 묵상을 남겨 보세요.');
     return h('section', { class: 'card' },
@@ -1145,7 +1189,7 @@
           h('span', { class: 'note-actions' },
             h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => deleteHighlight(hl) }, '삭제'))),
         h('blockquote', { class: 'hl-quote' },
-          hl.verse ? h('span', { class: 'verse-num' }, hl.verse) : null, hl.text))))
+          hl.verse ? h('span', { class: 'verse-num' }, `${hl.verse}.`) : null, hl.text))))
       : h('p', { class: 'muted empty-pad' }, '아직 하이라이트가 없어요. 말씀 본문에서 마음에 닿는 구절을 눌러 보세요.');
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '내 하이라이트')),
@@ -1217,6 +1261,8 @@
     { key: 'thanks', label: '감사', num: true },
     { key: 'shared', label: '공유', num: true },
     { key: 'highlights', label: '하이라이트', num: true },
+    { key: 'likes_received', label: '받은 좋아요', num: true },
+    { key: 'likes_given', label: '누른 좋아요', num: true },
   ];
 
   function renderAdmin() {
@@ -1245,11 +1291,30 @@
         ['묵상·감사 기록', t.notes, `공유 ${t.shared.toLocaleString()}`],
         ['QT 완료 체크', t.checks],
         ['하이라이트', t.highlights],
+        ['좋아요', t.likes, `최근 7일 ${t.likes_7.toLocaleString()}`],
       ]),
       h('div', { class: 'chart-grid-2' },
         h('div', { class: 'card' }, barChart({ title: '일별 활동 사용자 (최근 30일)', unit: '명', data: daily('active_users'), labelEvery: 7 })),
         h('div', { class: 'card' }, barChart({ title: '일별 작성된 기록 (최근 30일)', unit: '개', data: daily('notes'), labelEvery: 7 }))),
+      topLikedCard(s.top_liked || []),
       usersTable(s.users));
+  }
+
+  function topLikedCard(notes) {
+    return h('section', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', { class: 'card-title' }, '좋아요를 많이 받은 나눔'),
+        h('span', { class: 'muted small' }, '회원이 누른 좋아요만, 공유 중인 글만 집계해요.')),
+      notes.length === 0
+        ? h('p', { class: 'muted' }, '아직 좋아요를 받은 나눔이 없어요.')
+        : h('ol', { class: 'top-liked' }, notes.map((n) => h('li', null,
+          h('span', { class: 'like-static top-liked-count', 'aria-label': `좋아요 ${n.likes}개` }, icon('heart'), n.likes),
+          h('div', { class: 'top-liked-body' },
+            h('div', { class: 'note-meta' },
+              h('span', { class: 'author' }, n.author),
+              h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
+              h('a', { href: `#${n.date}` }, formatFullDay(n.date))),
+            h('p', { class: 'top-liked-text' }, n.body))))));
   }
 
   const dailySeries = (daily, key) => daily.map((d) => {
@@ -1550,6 +1615,27 @@
     dlg.showModal();
   }
 
+  // ---------- day rollover ----------
+  // A new day is released at 00:00 KST. An open tab learns the new date from the
+  // server at that moment (and whenever it comes back to the foreground).
+  async function refreshToday() {
+    try {
+      const me = await api('me');
+      if (me.today === state.today) return;
+      state.today = me.today;
+      renderAccount();
+      renderCalendar();
+      renderDay();
+      refreshMonth();
+    } catch { /* offline: try again on the next wake-up */ }
+  }
+
+  function scheduleMidnight() {
+    const KST = 9 * 3600e3; // Korea has no daylight saving time
+    const untilMidnight = 86400e3 - ((Date.now() + KST) % 86400e3);
+    setTimeout(() => { refreshToday(); scheduleMidnight(); }, untilMidnight + 1500);
+  }
+
   // ---------- boot ----------
   async function init() {
     ['#auth-dialog', '#qt-dialog', '#user-dialog'].forEach((s) => setupDialog($(s)));
@@ -1565,6 +1651,8 @@
     window.addEventListener('hashchange', route);
     route();
     trackVisit();
+    scheduleMidnight();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshToday(); });
   }
 
   init();

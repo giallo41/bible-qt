@@ -36,6 +36,7 @@ function handle_request(): void
             'highlight_toggle' => 'route_highlight_toggle',
             'highlight_delete' => 'route_highlight_delete',
             'note_unshare' => 'route_note_unshare',
+            'note_like' => 'route_note_like',
             'visit' => 'route_visit',
             'track_youtube' => 'route_track_youtube',
         ],
@@ -217,22 +218,28 @@ function day_payload(string $date, ?array $u): array
     $highlights = [];
     $uid = $u === null ? 0 : (int) $u['id'];
     if ($u !== null) {
-        $st = db()->prepare('SELECT id, kind, body, is_public, created_at, updated_at FROM notes WHERE user_id = ? AND date = ? ORDER BY created_at DESC, id DESC');
+        $st = db()->prepare('SELECT n.id, n.kind, n.body, n.is_public, n.created_at, n.updated_at, (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count FROM notes n WHERE n.user_id = ? AND n.date = ? ORDER BY n.created_at DESC, n.id DESC');
         $st->execute([$uid, $date]);
-        $notes = array_map(fn ($n) => ['id' => (int) $n['id'], 'is_public' => (bool) $n['is_public']] + $n, $st->fetchAll());
+        $notes = array_map(fn ($n) => ['id' => (int) $n['id'], 'is_public' => (bool) $n['is_public'], 'like_count' => (int) $n['like_count']] + $n, $st->fetchAll());
         $checked = is_checked($uid, $date);
         $highlights = day_highlights($uid, $date);
     }
     // Notes other people chose to share for this date (readable by everyone).
     $st = db()->prepare(<<<'SQL'
-        SELECT n.id, n.kind, n.body, n.created_at, n.updated_at, u.name AS author
+        SELECT n.id, n.kind, n.body, n.created_at, n.updated_at, u.name AS author,
+            (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count,
+            EXISTS (SELECT 1 FROM note_likes l WHERE l.note_id = n.id AND l.user_id = ?) AS liked
         FROM notes n JOIN users u ON u.id = n.user_id
         WHERE n.date = ? AND n.is_public = 1 AND n.user_id <> ?
         ORDER BY n.created_at DESC, n.id DESC
         LIMIT 100
         SQL);
-    $st->execute([$date, $uid]);
-    $shared = array_map(fn ($n) => ['id' => (int) $n['id']] + $n, $st->fetchAll());
+    $st->execute([$uid, $date, $uid]);
+    $shared = array_map(fn ($n) => [
+        'id' => (int) $n['id'],
+        'like_count' => (int) $n['like_count'],
+        'liked' => (bool) $n['liked'],
+    ] + $n, $st->fetchAll());
     return [
         'date' => $date,
         'qt' => find_qt($date),
@@ -596,7 +603,8 @@ function route_highlight_toggle(): void
     if (!isset($lines[$line])) {
         fail('구절을 찾을 수 없습니다.', 404);
     }
-    $verse = preg_match('/^(\d{1,3})\s+(.+)$/u', $lines[$line], $m) === 1 ? $m[1] : '';
+    // Verse number with or without a separator: "1 본문", "1.본문", "1본문".
+    $verse = preg_match('/^(\d{1,3})(?:[.:)]\s*|\s+|(?=[^\d\s]))(.+)$/u', $lines[$line], $m) === 1 ? $m[1] : '';
     $text = $verse === '' ? $lines[$line] : $m[2];
     $db = db();
     $st = $db->prepare('SELECT text FROM highlights WHERE user_id = ? AND date = ? AND line = ?');
@@ -655,6 +663,36 @@ function route_note_unshare(): void
         fail('공유 중인 기록을 찾을 수 없습니다.', 404);
     }
     json_out(['ok' => true]);
+}
+
+// ---------- likes ----------
+
+/** Heart (or un-heart) someone else's shared note. */
+function route_note_like(): void
+{
+    $u = require_user();
+    $id = (int) (input()['id'] ?? 0);
+    $st = db()->prepare('SELECT user_id FROM notes WHERE id = ? AND is_public = 1');
+    $st->execute([$id]);
+    $owner = $st->fetchColumn();
+    if ($owner === false) {
+        fail('공유 중인 기록을 찾을 수 없습니다.', 404);
+    }
+    if ((int) $owner === (int) $u['id']) {
+        fail('내 기록에는 좋아요를 누를 수 없어요.');
+    }
+    if (!empty(input()['liked'])) {
+        db()->prepare('INSERT OR IGNORE INTO note_likes (note_id, user_id, created_at) VALUES (?, ?, ?)')
+            ->execute([$id, $u['id'], now()]);
+    } else {
+        db()->prepare('DELETE FROM note_likes WHERE note_id = ? AND user_id = ?')->execute([$id, $u['id']]);
+    }
+    $st = db()->prepare('SELECT COUNT(*) FROM note_likes WHERE note_id = ?');
+    $st->execute([$id]);
+    $count = (int) $st->fetchColumn();
+    $st = db()->prepare('SELECT 1 FROM note_likes WHERE note_id = ? AND user_id = ?');
+    $st->execute([$id, $u['id']]);
+    json_out(['id' => $id, 'like_count' => $count, 'liked' => (bool) $st->fetchColumn()]);
 }
 
 // ---------- statistics ----------
@@ -738,7 +776,8 @@ function route_my_notes(): void
     $offset = max(0, (int) ($_GET['offset'] ?? 0));
     $limit = 20;
     $sql = <<<'SQL'
-        SELECT n.id, n.date, n.kind, n.body, n.is_public, n.created_at, n.updated_at, q.title, q.reference
+        SELECT n.id, n.date, n.kind, n.body, n.is_public, n.created_at, n.updated_at, q.title, q.reference,
+            (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count
         FROM notes n LEFT JOIN qt_days q ON q.date = n.date
         WHERE n.user_id = ?
         SQL;
@@ -753,7 +792,11 @@ function route_my_notes(): void
     $st->execute($params);
     $rows = $st->fetchAll();
     json_out([
-        'notes' => array_map(fn ($n) => ['id' => (int) $n['id'], 'is_public' => (bool) $n['is_public']] + $n, array_slice($rows, 0, $limit)),
+        'notes' => array_map(fn ($n) => [
+            'id' => (int) $n['id'],
+            'is_public' => (bool) $n['is_public'],
+            'like_count' => (int) $n['like_count'],
+        ] + $n, array_slice($rows, 0, $limit)),
         'has_more' => count($rows) > $limit,
     ]);
 }
@@ -772,11 +815,15 @@ function route_admin_stats(): void
 
     // The overview covers members only: admin accounts (and their activity) are left out.
     $members = '(SELECT id FROM users WHERE is_admin = 0)';
-    // Who did anything (note, check, highlight) on which day, by the time they did it.
+    // Hearts given by members on notes that are still shared (what readers can see).
+    $memberLikes = "(SELECT l.* FROM note_likes l JOIN notes n ON n.id = l.note_id
+        WHERE n.is_public = 1 AND l.user_id IN {$members})";
+    // Who did anything (note, check, highlight, heart) on which day, by the time they did it.
     $activity = <<<SQL
         SELECT user_id, substr(created_at, 1, 10) AS day, 'note' AS what FROM notes WHERE user_id IN {$members}
         UNION ALL SELECT user_id, substr(created_at, 1, 10), 'check' FROM checks WHERE user_id IN {$members}
         UNION ALL SELECT user_id, substr(created_at, 1, 10), 'highlight' FROM highlights WHERE user_id IN {$members}
+        UNION ALL SELECT user_id, substr(created_at, 1, 10), 'like' FROM note_likes WHERE user_id IN {$members}
         SQL;
 
     $daily = [];
@@ -800,7 +847,7 @@ function route_admin_stats(): void
         }
     }
 
-    $users = $db->prepare(<<<'SQL'
+    $users = $db->prepare(<<<SQL
         SELECT u.id, u.name, u.email, u.is_admin, u.created_at, u.last_login_at, u.last_seen_at,
             (SELECT COUNT(DISTINCT v.day) FROM visits v WHERE v.user_id = u.id AND v.day >= :since30) AS visit_days_30,
             (SELECT COUNT(*) FROM checks c WHERE c.user_id = u.id) AS checked_days,
@@ -809,17 +856,21 @@ function route_admin_stats(): void
             (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.kind = 'thanks') AS thanks,
             (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.is_public = 1) AS shared,
             (SELECT COUNT(*) FROM highlights h WHERE h.user_id = u.id) AS highlights,
+            (SELECT COUNT(*) FROM {$memberLikes} l JOIN notes n ON n.id = l.note_id WHERE n.user_id = u.id) AS likes_received,
+            (SELECT COUNT(*) FROM {$memberLikes} l WHERE l.user_id = u.id) AS likes_given,
             NULLIF(MAX(
                 COALESCE((SELECT MAX(created_at) FROM notes WHERE user_id = u.id), ''),
                 COALESCE((SELECT MAX(created_at) FROM checks WHERE user_id = u.id), ''),
-                COALESCE((SELECT MAX(created_at) FROM highlights WHERE user_id = u.id), '')
+                COALESCE((SELECT MAX(created_at) FROM highlights WHERE user_id = u.id), ''),
+                COALESCE((SELECT MAX(created_at) FROM note_likes WHERE user_id = u.id), '')
             ), '') AS last_active_at
         FROM users u
         WHERE u.is_admin = 0
         ORDER BY u.created_at DESC
         SQL);
     $users->execute([':since30' => $since30]);
-    $intCols = ['id', 'visit_days_30', 'checked_days', 'checked_30', 'meditation', 'thanks', 'shared', 'highlights'];
+    $intCols = ['id', 'visit_days_30', 'checked_days', 'checked_30', 'meditation', 'thanks', 'shared', 'highlights',
+        'likes_received', 'likes_given'];
     $userRows = array_map(function ($r) use ($intCols) {
         foreach ($intCols as $c) {
             $r[$c] = (int) $r[$c];
@@ -838,10 +889,34 @@ function route_admin_stats(): void
             'shared' => $one("SELECT COUNT(*) FROM notes WHERE is_public = 1 AND user_id IN {$members}"),
             'checks' => $one("SELECT COUNT(*) FROM checks WHERE user_id IN {$members}"),
             'highlights' => $one("SELECT COUNT(*) FROM highlights WHERE user_id IN {$members}"),
+            'likes' => $one("SELECT COUNT(*) FROM {$memberLikes}"),
+            'likes_7' => $one("SELECT COUNT(*) FROM {$memberLikes} WHERE substr(created_at, 1, 10) >= ?", [$since7]),
         ],
         'daily' => array_values($daily),
+        'top_liked' => top_liked_notes($memberLikes, $members),
         'users' => $userRows,
     ]);
+}
+
+/** Members' shared notes with the most hearts from members. */
+function top_liked_notes(string $memberLikes, string $members, int $limit = 5): array
+{
+    $st = db()->prepare(<<<SQL
+        SELECT n.id, n.date, n.kind, n.body, u.name AS author, COUNT(*) AS likes
+        FROM {$memberLikes} l
+        JOIN notes n ON n.id = l.note_id
+        JOIN users u ON u.id = n.user_id
+        WHERE n.user_id IN {$members}
+        GROUP BY n.id
+        ORDER BY likes DESC, n.created_at DESC
+        LIMIT {$limit}
+        SQL);
+    $st->execute();
+    return array_map(fn ($r) => [
+        'id' => (int) $r['id'],
+        'likes' => (int) $r['likes'],
+        'body' => mb_substr($r['body'], 0, 120),
+    ] + $r, $st->fetchAll());
 }
 
 function route_admin_user(): void

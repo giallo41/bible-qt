@@ -14,6 +14,7 @@
   --sun: #c0493d;
   --sat: #3d6fb4;
   --hl: #f7e08f;
+  --heart: #d0475e;
   --shadow: 0 1px 2px rgba(60, 45, 25, .05), 0 4px 16px rgba(60, 45, 25, .06);
   --radius: 16px;
   --sans: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", "Segoe UI", sans-serif;
@@ -38,6 +39,7 @@
     --sun: #e0786b;
     --sat: #7fa6e0;
     --hl: rgba(217, 174, 98, .38);
+    --heart: #ec8293;
     --shadow: none;
   }
 }
@@ -324,11 +326,11 @@ h1, h2, h3, p { margin: 0; }
 .passage p + p { margin-top: 6px; }
 .verse-num {
   font-family: var(--sans);
-  font-size: .7em;
+  font-size: .82em;
   font-weight: 700;
   color: var(--primary);
-  vertical-align: .35em;
-  margin-right: 5px;
+  font-variant-numeric: tabular-nums;
+  margin-right: 6px;
 }
 .commentary p { line-height: 1.85; white-space: pre-line; }
 .commentary p + p { margin-top: 14px; }
@@ -827,3 +829,44 @@ th[aria-sort] .sort-btn { color: var(--text); }
 .admin-note { order: -1; margin-right: auto; display: inline-flex; align-items: center; gap: 6px; font-size: .82rem; color: var(--muted); }
 .admin-note .icon { width: 14px; height: 14px; }
 .field textarea.short { min-height: 72px; }
+
+/* ================= v6: likes on shared notes ================= */
+.note-foot { display: flex; margin-top: 8px; }
+.like-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: .82rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition: color .15s, border-color .15s, background .15s;
+}
+.like-btn .icon { width: 17px; height: 17px; }
+.like-btn:hover { color: var(--heart); border-color: color-mix(in srgb, var(--heart) 45%, var(--line)); }
+.like-btn[aria-pressed="true"] {
+  color: var(--heart);
+  border-color: color-mix(in srgb, var(--heart) 40%, transparent);
+  background: color-mix(in srgb, var(--heart) 9%, transparent);
+}
+.like-btn[aria-pressed="true"] .icon path { fill: currentColor; }
+.like-btn[aria-pressed="true"] .icon { animation: like-pop .28s ease-out; }
+@keyframes like-pop { 50% { transform: scale(1.25); } }
+@media (prefers-reduced-motion: reduce) { .like-btn[aria-pressed="true"] .icon { animation: none; } }
+.like-static { display: inline-flex; align-items: center; gap: 3px; color: var(--heart); font-weight: 600; }
+.like-static .icon { width: 13px; height: 13px; }
+.like-static .icon path { fill: currentColor; }
+
+.top-liked { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.top-liked li { display: flex; gap: 14px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--line); }
+.top-liked li:first-child { border-top: 0; padding-top: 2px; }
+.top-liked-count { min-width: 42px; font-size: .95rem; font-variant-numeric: tabular-nums; padding-top: 1px; }
+.top-liked-count .icon { width: 15px; height: 15px; }
+.top-liked-body { min-width: 0; flex: 1; }
+.top-liked-body .note-meta a { color: var(--muted); }
+.top-liked-text { margin-top: 4px; font-size: .92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
