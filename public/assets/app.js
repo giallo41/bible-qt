@@ -33,6 +33,7 @@
     expanded: new Set(), // `p:<date>` passage / `c:<date>` commentary fully shown
     sharedAll: false,
     playing: '', // date whose YouTube player is open
+    liking: new Set(), // note ids with a like request in flight
     me: { tab: 'stats', stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
   };
@@ -115,6 +116,7 @@
     down: '<path d="M6 9l6 6 6-6"/>',
     up: '<path d="M6 15l6-6 6 6"/>',
     marker: '<path d="M4 20h7M14.5 4.5l5 5L10 19H5v-5z"/>',
+    heart: '<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0112 7.2a4.3 4.3 0 017.5 2.6C19.5 15.4 12 20 12 20z"/>',
   };
   function icon(name) {
     const span = document.createElement('span');
@@ -731,7 +733,8 @@
       h('span', { class: `kind kind-${note.kind}` }, KINDS[note.kind]?.label ?? note.kind),
       visibilityBadge(note.is_public),
       h('time', { datetime: note.created_at.replace(' ', 'T') }, formatStamp(note.created_at)),
-      note.updated_at !== note.created_at ? h('span', null, '(수정됨)') : null);
+      note.updated_at !== note.created_at ? h('span', null, '(수정됨)') : null,
+      likeCount(note));
 
     if (state.editingId === note.id) {
       let isPublic = note.is_public;
@@ -780,7 +783,8 @@
         h('time', { datetime: n.created_at.replace(' ', 'T') }, formatStamp(n.created_at)),
         state.user?.is_admin ? h('span', { class: 'note-actions' },
           h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => unshareNote(n) }, '공유 해제')) : null),
-      h('p', { class: 'note-body' }, n.body)))));
+      h('p', { class: 'note-body' }, n.body),
+      h('div', { class: 'note-foot' }, likeButton(n))))));
     if (shared.length > SHARED_PREVIEW) {
       card.append(h('button', {
         class: 'more-btn',
@@ -789,6 +793,44 @@
       }, state.sharedAll ? '접기' : `나눔 ${shared.length - SHARED_PREVIEW}개 더 보기`, icon(state.sharedAll ? 'up' : 'down')));
     }
     return card;
+  }
+
+  /** Hearts received on one of my shared notes (read-only). */
+  function likeCount(note) {
+    if (!note.is_public || !note.like_count) return null;
+    return h('span', { class: 'like-static', 'aria-label': `좋아요 ${note.like_count}개` }, icon('heart'), note.like_count);
+  }
+
+  function likeButton(note) {
+    const count = note.like_count || 0;
+    return h('button', {
+      class: 'like-btn',
+      type: 'button',
+      'aria-pressed': String(!!note.liked),
+      'aria-label': `${note.author}님의 나눔에 좋아요${note.liked ? ' 취소' : ''}, 현재 ${count}개`,
+      onclick: () => (state.user ? toggleLike(note) : openAuth('login')),
+    }, icon('heart'), h('span', { class: 'like-num' }, count > 0 ? count : '좋아요'));
+  }
+
+  /** Optimistic: flip the heart at once, then settle on the server's count. */
+  async function toggleLike(note) {
+    if (state.liking.has(note.id)) return;
+    const before = { liked: note.liked, like_count: note.like_count };
+    note.liked = !note.liked;
+    note.like_count = Math.max(0, (note.like_count || 0) + (note.liked ? 1 : -1));
+    state.liking.add(note.id);
+    renderDay();
+    try {
+      const data = await api('note_like', { body: { id: note.id, liked: note.liked } });
+      note.liked = data.liked;
+      note.like_count = data.like_count;
+    } catch (e) {
+      Object.assign(note, before);
+      toast(e.message);
+    } finally {
+      state.liking.delete(note.id);
+      renderDay();
+    }
   }
 
   // ---------- mutations ----------
@@ -1127,7 +1169,8 @@
         h('div', { class: 'note-meta' },
           h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
           visibilityBadge(n.is_public),
-          h('time', null, formatStamp(n.created_at))),
+          h('time', null, formatStamp(n.created_at)),
+          likeCount(n)),
         h('p', { class: 'note-body' }, n.body))))
       : h('p', { class: 'muted empty-pad' }, '아직 작성한 기록이 없어요. 오늘의 말씀을 읽고 첫 묵상을 남겨 보세요.');
     return h('section', { class: 'card' },

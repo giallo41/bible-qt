@@ -36,6 +36,7 @@ function handle_request(): void
             'highlight_toggle' => 'route_highlight_toggle',
             'highlight_delete' => 'route_highlight_delete',
             'note_unshare' => 'route_note_unshare',
+            'note_like' => 'route_note_like',
             'visit' => 'route_visit',
             'track_youtube' => 'route_track_youtube',
         ],
@@ -217,22 +218,28 @@ function day_payload(string $date, ?array $u): array
     $highlights = [];
     $uid = $u === null ? 0 : (int) $u['id'];
     if ($u !== null) {
-        $st = db()->prepare('SELECT id, kind, body, is_public, created_at, updated_at FROM notes WHERE user_id = ? AND date = ? ORDER BY created_at DESC, id DESC');
+        $st = db()->prepare('SELECT n.id, n.kind, n.body, n.is_public, n.created_at, n.updated_at, (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count FROM notes n WHERE n.user_id = ? AND n.date = ? ORDER BY n.created_at DESC, n.id DESC');
         $st->execute([$uid, $date]);
-        $notes = array_map(fn ($n) => ['id' => (int) $n['id'], 'is_public' => (bool) $n['is_public']] + $n, $st->fetchAll());
+        $notes = array_map(fn ($n) => ['id' => (int) $n['id'], 'is_public' => (bool) $n['is_public'], 'like_count' => (int) $n['like_count']] + $n, $st->fetchAll());
         $checked = is_checked($uid, $date);
         $highlights = day_highlights($uid, $date);
     }
     // Notes other people chose to share for this date (readable by everyone).
     $st = db()->prepare(<<<'SQL'
-        SELECT n.id, n.kind, n.body, n.created_at, n.updated_at, u.name AS author
+        SELECT n.id, n.kind, n.body, n.created_at, n.updated_at, u.name AS author,
+            (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count,
+            EXISTS (SELECT 1 FROM note_likes l WHERE l.note_id = n.id AND l.user_id = ?) AS liked
         FROM notes n JOIN users u ON u.id = n.user_id
         WHERE n.date = ? AND n.is_public = 1 AND n.user_id <> ?
         ORDER BY n.created_at DESC, n.id DESC
         LIMIT 100
         SQL);
-    $st->execute([$date, $uid]);
-    $shared = array_map(fn ($n) => ['id' => (int) $n['id']] + $n, $st->fetchAll());
+    $st->execute([$uid, $date, $uid]);
+    $shared = array_map(fn ($n) => [
+        'id' => (int) $n['id'],
+        'like_count' => (int) $n['like_count'],
+        'liked' => (bool) $n['liked'],
+    ] + $n, $st->fetchAll());
     return [
         'date' => $date,
         'qt' => find_qt($date),
@@ -658,6 +665,36 @@ function route_note_unshare(): void
     json_out(['ok' => true]);
 }
 
+// ---------- likes ----------
+
+/** Heart (or un-heart) someone else's shared note. */
+function route_note_like(): void
+{
+    $u = require_user();
+    $id = (int) (input()['id'] ?? 0);
+    $st = db()->prepare('SELECT user_id FROM notes WHERE id = ? AND is_public = 1');
+    $st->execute([$id]);
+    $owner = $st->fetchColumn();
+    if ($owner === false) {
+        fail('공유 중인 기록을 찾을 수 없습니다.', 404);
+    }
+    if ((int) $owner === (int) $u['id']) {
+        fail('내 기록에는 좋아요를 누를 수 없어요.');
+    }
+    if (!empty(input()['liked'])) {
+        db()->prepare('INSERT OR IGNORE INTO note_likes (note_id, user_id, created_at) VALUES (?, ?, ?)')
+            ->execute([$id, $u['id'], now()]);
+    } else {
+        db()->prepare('DELETE FROM note_likes WHERE note_id = ? AND user_id = ?')->execute([$id, $u['id']]);
+    }
+    $st = db()->prepare('SELECT COUNT(*) FROM note_likes WHERE note_id = ?');
+    $st->execute([$id]);
+    $count = (int) $st->fetchColumn();
+    $st = db()->prepare('SELECT 1 FROM note_likes WHERE note_id = ? AND user_id = ?');
+    $st->execute([$id, $u['id']]);
+    json_out(['id' => $id, 'like_count' => $count, 'liked' => (bool) $st->fetchColumn()]);
+}
+
 // ---------- statistics ----------
 
 function longest_streak(int $uid): int
@@ -739,7 +776,8 @@ function route_my_notes(): void
     $offset = max(0, (int) ($_GET['offset'] ?? 0));
     $limit = 20;
     $sql = <<<'SQL'
-        SELECT n.id, n.date, n.kind, n.body, n.is_public, n.created_at, n.updated_at, q.title, q.reference
+        SELECT n.id, n.date, n.kind, n.body, n.is_public, n.created_at, n.updated_at, q.title, q.reference,
+            (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count
         FROM notes n LEFT JOIN qt_days q ON q.date = n.date
         WHERE n.user_id = ?
         SQL;
@@ -754,7 +792,11 @@ function route_my_notes(): void
     $st->execute($params);
     $rows = $st->fetchAll();
     json_out([
-        'notes' => array_map(fn ($n) => ['id' => (int) $n['id'], 'is_public' => (bool) $n['is_public']] + $n, array_slice($rows, 0, $limit)),
+        'notes' => array_map(fn ($n) => [
+            'id' => (int) $n['id'],
+            'is_public' => (bool) $n['is_public'],
+            'like_count' => (int) $n['like_count'],
+        ] + $n, array_slice($rows, 0, $limit)),
         'has_more' => count($rows) > $limit,
     ]);
 }

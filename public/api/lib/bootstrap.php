@@ -55,7 +55,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 function migrate(PDO $pdo): void
 {
@@ -78,12 +78,29 @@ function migrate(PDO $pdo): void
         if ($version < 4) {
             migrate_v4($pdo);
         }
+        if ($version < 5) {
+            migrate_v5($pdo);
+        }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         $pdo->exec('ROLLBACK');
         throw $e;
     }
+}
+
+/** Hearts ("좋아요") on shared notes: one per person per note. */
+function migrate_v5(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE note_likes (
+            note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (note_id, user_id)
+        );
+        CREATE INDEX note_likes_user ON note_likes(user_id);
+        SQL);
 }
 
 /**
