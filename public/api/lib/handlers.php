@@ -14,6 +14,11 @@ function handle_request(): void
             'me' => 'route_me',
             'month' => 'route_month',
             'day' => 'route_day',
+            'my_stats' => 'route_my_stats',
+            'my_notes' => 'route_my_notes',
+            'my_highlights' => 'route_my_highlights',
+            'admin_stats' => 'route_admin_stats',
+            'admin_user' => 'route_admin_user',
         ],
         'POST' => [
             'register' => 'route_register',
@@ -24,6 +29,9 @@ function handle_request(): void
             'check' => 'route_check',
             'qt_save' => 'route_qt_save',
             'qt_delete' => 'route_qt_delete',
+            'highlight_toggle' => 'route_highlight_toggle',
+            'highlight_delete' => 'route_highlight_delete',
+            'note_unshare' => 'route_note_unshare',
         ],
     ];
     $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -172,7 +180,7 @@ function sign_in(int $uid): void
 
 function find_qt(string $date): ?array
 {
-    $st = db()->prepare('SELECT date, title, reference, passage, commentary, updated_at FROM qt_days WHERE date = ?');
+    $st = db()->prepare('SELECT date, title, reference, passage, commentary, youtube_url, updated_at FROM qt_days WHERE date = ?');
     $st->execute([$date]);
     return $st->fetch() ?: null;
 }
@@ -188,13 +196,41 @@ function day_payload(string $date, ?array $u): array
 {
     $notes = [];
     $checked = false;
+    $highlights = [];
+    $uid = $u === null ? 0 : (int) $u['id'];
     if ($u !== null) {
-        $st = db()->prepare('SELECT id, kind, body, created_at, updated_at FROM notes WHERE user_id = ? AND date = ? ORDER BY created_at DESC, id DESC');
-        $st->execute([$u['id'], $date]);
-        $notes = array_map(fn ($n) => ['id' => (int) $n['id']] + $n, $st->fetchAll());
-        $checked = is_checked((int) $u['id'], $date);
+        $st = db()->prepare('SELECT id, kind, body, is_public, created_at, updated_at FROM notes WHERE user_id = ? AND date = ? ORDER BY created_at DESC, id DESC');
+        $st->execute([$uid, $date]);
+        $notes = array_map(fn ($n) => ['id' => (int) $n['id'], 'is_public' => (bool) $n['is_public']] + $n, $st->fetchAll());
+        $checked = is_checked($uid, $date);
+        $highlights = day_highlights($uid, $date);
     }
-    return ['date' => $date, 'qt' => find_qt($date), 'notes' => $notes, 'checked' => $checked];
+    // Notes other people chose to share for this date (readable by everyone).
+    $st = db()->prepare(<<<'SQL'
+        SELECT n.id, n.kind, n.body, n.created_at, n.updated_at, u.name AS author
+        FROM notes n JOIN users u ON u.id = n.user_id
+        WHERE n.date = ? AND n.is_public = 1 AND n.user_id <> ?
+        ORDER BY n.created_at DESC, n.id DESC
+        LIMIT 100
+        SQL);
+    $st->execute([$date, $uid]);
+    $shared = array_map(fn ($n) => ['id' => (int) $n['id']] + $n, $st->fetchAll());
+    return [
+        'date' => $date,
+        'qt' => find_qt($date),
+        'notes' => $notes,
+        'checked' => $checked,
+        'highlights' => $highlights,
+        'shared' => $shared,
+    ];
+}
+
+/** Highlighted passage lines (0-based index of non-empty lines) for one day. */
+function day_highlights(int $uid, string $date): array
+{
+    $st = db()->prepare('SELECT line, text FROM highlights WHERE user_id = ? AND date = ? ORDER BY line');
+    $st->execute([$uid, $date]);
+    return array_map(fn ($h) => ['line' => (int) $h['line'], 'text' => $h['text']], $st->fetchAll());
 }
 
 /** Consecutive checked days ending today (or yesterday, if today isn't done yet). */
@@ -286,8 +322,8 @@ function route_register(): void
         }
         // The very first account becomes the site administrator.
         $isAdmin = (int) $db->query('SELECT COUNT(*) FROM users')->fetchColumn() === 0 ? 1 : 0;
-        $db->prepare('INSERT INTO users (email, name, password_hash, is_admin, created_at) VALUES (?, ?, ?, ?, ?)')
-            ->execute([$email, $name, password_hash($password, PASSWORD_DEFAULT), $isAdmin, now()]);
+        $db->prepare('INSERT INTO users (email, name, password_hash, is_admin, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?)')
+            ->execute([$email, $name, password_hash($password, PASSWORD_DEFAULT), $isAdmin, now(), now()]);
         $uid = (int) $db->lastInsertId();
         $db->exec('COMMIT');
     } catch (Throwable $e) {
@@ -326,6 +362,7 @@ function route_login(): void
         fail('이메일 또는 비밀번호가 올바르지 않습니다.', 401);
     }
     $db->prepare('DELETE FROM login_failures WHERE email = ?')->execute([$email]);
+    $db->prepare('UPDATE users SET last_login_at = ? WHERE id = ?')->execute([now(), $u['id']]);
     if (password_needs_rehash($u['password_hash'], PASSWORD_DEFAULT)) {
         $db->prepare('UPDATE users SET password_hash = ? WHERE id = ?')
             ->execute([password_hash($password, PASSWORD_DEFAULT), $u['id']]);
@@ -364,6 +401,7 @@ function route_note_save(): void
     if ($body === '') {
         fail('내용을 입력해 주세요.');
     }
+    $isPublic = !empty($in['is_public']) ? 1 : 0;
     $db = db();
     $id = isset($in['id']) ? (int) $in['id'] : 0;
     if ($id > 0) {
@@ -373,13 +411,13 @@ function route_note_save(): void
         if ($date === false) {
             fail('기록을 찾을 수 없습니다.', 404);
         }
-        $db->prepare('UPDATE notes SET kind = ?, body = ?, updated_at = ? WHERE id = ? AND user_id = ?')
-            ->execute([$kind, $body, now(), $id, $u['id']]);
+        $db->prepare('UPDATE notes SET kind = ?, body = ?, is_public = ?, updated_at = ? WHERE id = ? AND user_id = ?')
+            ->execute([$kind, $body, $isPublic, now(), $id, $u['id']]);
     } else {
         $date = past_or_today(date_param($in['date'] ?? null));
         $t = now();
-        $db->prepare('INSERT INTO notes (user_id, date, kind, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
-            ->execute([$u['id'], $date, $kind, $body, $t, $t]);
+        $db->prepare('INSERT INTO notes (user_id, date, kind, body, is_public, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            ->execute([$u['id'], $date, $kind, $body, $isPublic, $t, $t]);
     }
     // Writing a meditation or thanks note marks the day as done.
     $wasChecked = is_checked((int) $u['id'], $date);
@@ -425,16 +463,17 @@ function route_qt_save(): void
     $reference = text_in('reference', 100, '본문 범위');
     $passage = text_in('passage', 20000, '말씀 본문');
     $commentary = text_in('commentary', 20000, '해설');
+    $youtube = normalize_youtube_url(text_in('youtube_url', 500, '유튜브 링크'));
     if ($passage === '' && $commentary === '') {
         fail('말씀 본문 또는 해설을 입력해 주세요.');
     }
     db()->prepare(<<<'SQL'
-        INSERT INTO qt_days (date, title, reference, passage, commentary, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO qt_days (date, title, reference, passage, commentary, youtube_url, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(date) DO UPDATE SET
             title = excluded.title, reference = excluded.reference, passage = excluded.passage,
-            commentary = excluded.commentary, updated_at = excluded.updated_at
-        SQL)->execute([$date, $title, $reference, $passage, $commentary, now()]);
+            commentary = excluded.commentary, youtube_url = excluded.youtube_url, updated_at = excluded.updated_at
+        SQL)->execute([$date, $title, $reference, $passage, $commentary, $youtube, now()]);
     json_out(['qt' => find_qt($date)]);
 }
 
@@ -444,4 +483,320 @@ function route_qt_delete(): void
     $date = date_param(input()['date'] ?? null);
     db()->prepare('DELETE FROM qt_days WHERE date = ?')->execute([$date]);
     json_out(['qt' => null]);
+}
+
+// ---------- YouTube ----------
+
+/**
+ * Accepts watch / youtu.be / embed / shorts / live links and returns a canonical
+ * https://www.youtube.com/watch?v=ID[&t=Ns] URL ('' when empty).
+ */
+function normalize_youtube_url(string $url): string
+{
+    if ($url === '') {
+        return '';
+    }
+    if (!preg_match('~^https?://~i', $url)) {
+        $url = 'https://' . $url;
+    }
+    $parts = parse_url($url);
+    $host = strtolower($parts['host'] ?? '');
+    $path = $parts['path'] ?? '';
+    parse_str($parts['query'] ?? '', $query);
+    $id = null;
+    if ($host === 'youtu.be') {
+        $id = explode('/', trim($path, '/'))[0] ?? null;
+    } elseif (preg_match('/(^|\.)youtube(-nocookie)?\.com$/', $host)) {
+        if ($path === '/watch') {
+            $id = $query['v'] ?? null;
+        } elseif (preg_match('~^/(embed|shorts|live|v)/([^/?#]+)~', $path, $m)) {
+            $id = $m[2];
+        }
+    }
+    if (!is_string($id) || !preg_match('/^[A-Za-z0-9_-]{11}$/', $id)) {
+        fail('유튜브 영상 링크를 확인해 주세요. (예: https://youtu.be/영상ID)');
+    }
+    $t = $query['t'] ?? $query['start'] ?? '';
+    $seconds = 0;
+    if (is_string($t) && preg_match('/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/', $t, $m) && $t !== '') {
+        $seconds = (int) ($m[1] ?? 0) * 3600 + (int) ($m[2] ?? 0) * 60 + (int) ($m[3] ?? 0);
+    }
+    return 'https://www.youtube.com/watch?v=' . $id . ($seconds > 0 ? "&t={$seconds}s" : '');
+}
+
+// ---------- highlights ----------
+
+/** Non-empty passage lines, matching how the client numbers them. */
+function passage_lines(string $passage): array
+{
+    return array_values(array_filter(
+        array_map('trim', explode("\n", $passage)),
+        fn ($l) => $l !== ''
+    ));
+}
+
+function route_highlight_toggle(): void
+{
+    $u = require_user();
+    $date = date_param(input()['date'] ?? null);
+    $line = input()['line'] ?? null;
+    if (!is_int($line) || $line < 0) {
+        fail('구절을 선택해 주세요.');
+    }
+    $qt = find_qt($date);
+    $lines = $qt === null ? [] : passage_lines($qt['passage']);
+    if (!isset($lines[$line])) {
+        fail('구절을 찾을 수 없습니다.', 404);
+    }
+    $verse = preg_match('/^(\d{1,3})\s+(.+)$/u', $lines[$line], $m) === 1 ? $m[1] : '';
+    $text = $verse === '' ? $lines[$line] : $m[2];
+    $db = db();
+    $st = $db->prepare('SELECT text FROM highlights WHERE user_id = ? AND date = ? AND line = ?');
+    $st->execute([$u['id'], $date, $line]);
+    $existing = $st->fetchColumn();
+    // Same verse text -> toggle off. Missing, or stale after the passage was edited -> (re)highlight.
+    $added = $existing !== $text;
+    if ($added) {
+        $db->prepare('INSERT OR REPLACE INTO highlights (user_id, date, line, verse, text, reference, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            ->execute([$u['id'], $date, $line, $verse, $text, $qt['reference'], now()]);
+    } else {
+        $db->prepare('DELETE FROM highlights WHERE user_id = ? AND date = ? AND line = ?')->execute([$u['id'], $date, $line]);
+    }
+    json_out(['date' => $date, 'added' => $added, 'highlights' => day_highlights((int) $u['id'], $date)]);
+}
+
+function route_highlight_delete(): void
+{
+    $u = require_user();
+    $st = db()->prepare('DELETE FROM highlights WHERE id = ? AND user_id = ?');
+    $st->execute([(int) (input()['id'] ?? 0), $u['id']]);
+    if ($st->rowCount() === 0) {
+        fail('하이라이트를 찾을 수 없습니다.', 404);
+    }
+    json_out(['ok' => true]);
+}
+
+function route_my_highlights(): void
+{
+    $u = require_user();
+    $offset = max(0, (int) ($_GET['offset'] ?? 0));
+    $limit = 30;
+    $st = db()->prepare(<<<'SQL'
+        SELECT h.id, h.date, h.line, h.verse, h.text, h.reference, h.created_at, q.title
+        FROM highlights h LEFT JOIN qt_days q ON q.date = h.date
+        WHERE h.user_id = ?
+        ORDER BY h.date DESC, h.line ASC
+        LIMIT ? OFFSET ?
+        SQL);
+    $st->execute([$u['id'], $limit + 1, $offset]);
+    $rows = $st->fetchAll();
+    json_out([
+        'highlights' => array_map(fn ($h) => ['id' => (int) $h['id'], 'line' => (int) $h['line']] + $h, array_slice($rows, 0, $limit)),
+        'has_more' => count($rows) > $limit,
+    ]);
+}
+
+// ---------- moderation ----------
+
+function route_note_unshare(): void
+{
+    require_admin();
+    $st = db()->prepare('UPDATE notes SET is_public = 0 WHERE id = ? AND is_public = 1');
+    $st->execute([(int) (input()['id'] ?? 0)]);
+    if ($st->rowCount() === 0) {
+        fail('공유 중인 기록을 찾을 수 없습니다.', 404);
+    }
+    json_out(['ok' => true]);
+}
+
+// ---------- statistics ----------
+
+function longest_streak(int $uid): int
+{
+    $st = db()->prepare('SELECT date FROM checks WHERE user_id = ? ORDER BY date');
+    $st->execute([$uid]);
+    $best = 0;
+    $run = 0;
+    $prev = null;
+    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $d) {
+        $run = ($prev !== null && date('Y-m-d', strtotime($prev . ' +1 day')) === $d) ? $run + 1 : 1;
+        $best = max($best, $run);
+        $prev = $d;
+    }
+    return $best;
+}
+
+/** Last $n months as YYYY-MM, oldest first. */
+function recent_months(int $n): array
+{
+    $first = new DateTimeImmutable('first day of this month');
+    $out = [];
+    for ($i = $n - 1; $i >= 0; $i--) {
+        $out[] = $first->modify("-{$i} months")->format('Y-m');
+    }
+    return $out;
+}
+
+/** Activity summary for one user. Counts only - never note contents. */
+function user_stats(int $uid): array
+{
+    $db = db();
+    $count = function (string $sql) use ($db, $uid): int {
+        $st = $db->prepare($sql);
+        $st->execute([$uid]);
+        return (int) $st->fetchColumn();
+    };
+    $months = recent_months(12);
+    $monthly = array_fill_keys($months, ['checked' => 0, 'notes' => 0]);
+    $st = $db->prepare('SELECT substr(date, 1, 7) AS ym, COUNT(*) AS n FROM checks WHERE user_id = ? AND date >= ? GROUP BY ym');
+    $st->execute([$uid, $months[0] . '-01']);
+    foreach ($st->fetchAll() as $r) {
+        if (isset($monthly[$r['ym']])) {
+            $monthly[$r['ym']]['checked'] = (int) $r['n'];
+        }
+    }
+    $st = $db->prepare('SELECT substr(date, 1, 7) AS ym, COUNT(*) AS n FROM notes WHERE user_id = ? AND date >= ? GROUP BY ym');
+    $st->execute([$uid, $months[0] . '-01']);
+    foreach ($st->fetchAll() as $r) {
+        if (isset($monthly[$r['ym']])) {
+            $monthly[$r['ym']]['notes'] = (int) $r['n'];
+        }
+    }
+    return [
+        'totals' => [
+            'checked_days' => $count('SELECT COUNT(*) FROM checks WHERE user_id = ?'),
+            'notes' => $count('SELECT COUNT(*) FROM notes WHERE user_id = ?'),
+            'meditation' => $count("SELECT COUNT(*) FROM notes WHERE user_id = ? AND kind = 'meditation'"),
+            'thanks' => $count("SELECT COUNT(*) FROM notes WHERE user_id = ? AND kind = 'thanks'"),
+            'shared' => $count('SELECT COUNT(*) FROM notes WHERE user_id = ? AND is_public = 1'),
+            'highlights' => $count('SELECT COUNT(*) FROM highlights WHERE user_id = ?'),
+        ],
+        'streak' => streak($uid),
+        'longest_streak' => longest_streak($uid),
+        'monthly' => array_map(fn ($ym) => ['ym' => $ym] + $monthly[$ym], $months),
+    ];
+}
+
+function route_my_stats(): void
+{
+    $u = require_user();
+    json_out(user_stats((int) $u['id']));
+}
+
+function route_my_notes(): void
+{
+    $u = require_user();
+    $kind = $_GET['kind'] ?? '';
+    $offset = max(0, (int) ($_GET['offset'] ?? 0));
+    $limit = 20;
+    $sql = <<<'SQL'
+        SELECT n.id, n.date, n.kind, n.body, n.is_public, n.created_at, n.updated_at, q.title, q.reference
+        FROM notes n LEFT JOIN qt_days q ON q.date = n.date
+        WHERE n.user_id = ?
+        SQL;
+    $params = [$u['id']];
+    if (in_array($kind, NOTE_KINDS, true)) {
+        $sql .= ' AND n.kind = ?';
+        $params[] = $kind;
+    }
+    $sql .= ' ORDER BY n.date DESC, n.created_at DESC, n.id DESC LIMIT ? OFFSET ?';
+    array_push($params, $limit + 1, $offset);
+    $st = db()->prepare($sql);
+    $st->execute($params);
+    $rows = $st->fetchAll();
+    json_out([
+        'notes' => array_map(fn ($n) => ['id' => (int) $n['id'], 'is_public' => (bool) $n['is_public']] + $n, array_slice($rows, 0, $limit)),
+        'has_more' => count($rows) > $limit,
+    ]);
+}
+
+function route_admin_stats(): void
+{
+    require_admin();
+    $db = db();
+    $since30 = date('Y-m-d', strtotime('-29 days'));
+    $since7 = date('Y-m-d', strtotime('-6 days'));
+    $one = fn (string $sql, array $p = []) => (function () use ($db, $sql, $p) {
+        $st = $db->prepare($sql);
+        $st->execute($p);
+        return (int) $st->fetchColumn();
+    })();
+
+    // Who did anything (note, check, highlight) on which day, by the time they did it.
+    $activity = <<<'SQL'
+        SELECT user_id, substr(created_at, 1, 10) AS day, 'note' AS what FROM notes
+        UNION ALL SELECT user_id, substr(created_at, 1, 10), 'check' FROM checks
+        UNION ALL SELECT user_id, substr(created_at, 1, 10), 'highlight' FROM highlights
+        SQL;
+
+    $daily = [];
+    for ($i = 29; $i >= 0; $i--) {
+        $d = date('Y-m-d', strtotime("-{$i} days"));
+        $daily[$d] = ['date' => $d, 'active_users' => 0, 'notes' => 0, 'signups' => 0];
+    }
+    $st = $db->prepare("SELECT day, COUNT(DISTINCT user_id) AS users, SUM(what = 'note') AS notes FROM ({$activity}) WHERE day >= ? GROUP BY day");
+    $st->execute([$since30]);
+    foreach ($st->fetchAll() as $r) {
+        if (isset($daily[$r['day']])) {
+            $daily[$r['day']]['active_users'] = (int) $r['users'];
+            $daily[$r['day']]['notes'] = (int) $r['notes'];
+        }
+    }
+    $st = $db->prepare('SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM users WHERE created_at >= ? GROUP BY day');
+    $st->execute([$since30]);
+    foreach ($st->fetchAll() as $r) {
+        if (isset($daily[$r['day']])) {
+            $daily[$r['day']]['signups'] = (int) $r['n'];
+        }
+    }
+
+    $users = $db->prepare(<<<'SQL'
+        SELECT u.id, u.name, u.email, u.is_admin, u.created_at, u.last_login_at,
+            (SELECT COUNT(*) FROM checks c WHERE c.user_id = u.id) AS checked_days,
+            (SELECT COUNT(*) FROM checks c WHERE c.user_id = u.id AND c.date >= :since30) AS checked_30,
+            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.kind = 'meditation') AS meditation,
+            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.kind = 'thanks') AS thanks,
+            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.is_public = 1) AS shared,
+            (SELECT COUNT(*) FROM highlights h WHERE h.user_id = u.id) AS highlights,
+            NULLIF(MAX(
+                COALESCE((SELECT MAX(created_at) FROM notes WHERE user_id = u.id), ''),
+                COALESCE((SELECT MAX(created_at) FROM checks WHERE user_id = u.id), ''),
+                COALESCE((SELECT MAX(created_at) FROM highlights WHERE user_id = u.id), '')
+            ), '') AS last_active_at
+        FROM users u
+        ORDER BY u.created_at DESC
+        SQL);
+    $users->execute([':since30' => $since30]);
+    $intCols = ['id', 'checked_days', 'checked_30', 'meditation', 'thanks', 'shared', 'highlights'];
+    $userRows = array_map(function ($r) use ($intCols) {
+        foreach ($intCols as $c) {
+            $r[$c] = (int) $r[$c];
+        }
+        $r['is_admin'] = (bool) $r['is_admin'];
+        return $r;
+    }, $users->fetchAll());
+
+    json_out([
+        'totals' => [
+            'users' => $one('SELECT COUNT(*) FROM users'),
+            'active_7' => $one("SELECT COUNT(DISTINCT user_id) FROM ({$activity}) WHERE day >= ?", [$since7]),
+            'active_30' => $one("SELECT COUNT(DISTINCT user_id) FROM ({$activity}) WHERE day >= ?", [$since30]),
+            'notes' => $one('SELECT COUNT(*) FROM notes'),
+            'shared' => $one('SELECT COUNT(*) FROM notes WHERE is_public = 1'),
+            'checks' => $one('SELECT COUNT(*) FROM checks'),
+            'highlights' => $one('SELECT COUNT(*) FROM highlights'),
+        ],
+        'daily' => array_values($daily),
+        'users' => $userRows,
+    ]);
+}
+
+function route_admin_user(): void
+{
+    require_admin();
+    $id = (int) ($_GET['id'] ?? 0);
+    $st = db()->prepare('SELECT id, name, email, is_admin, created_at, last_login_at FROM users WHERE id = ?');
+    $st->execute([$id]);
+    $user = $st->fetch() ?: fail('사용자를 찾을 수 없습니다.', 404);
+    json_out(['user' => public_user($user) + ['created_at' => $user['created_at'], 'last_login_at' => $user['last_login_at']]] + user_stats($id));
 }

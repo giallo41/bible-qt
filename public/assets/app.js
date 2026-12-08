@@ -8,22 +8,39 @@
     thanks: { label: '감사', placeholder: '오늘 감사한 일을 적어 보세요.' },
   };
   const NOTE_MAX = 2000;
+  const PASSAGE_PREVIEW_LINES = 4;
+  const SHARED_PREVIEW = 5;
+  const SHARE_PREF_KEY = 'bqt_share_default';
 
   const state = {
     user: null,
     today: '',
+    view: 'day', // 'day' | 'me' | 'admin'
     selected: '',
     viewYM: '',
     month: null, // { ym, qt:Set, checked:Set, completed, streak }
-    day: null, // { date, qt, notes, checked } | { error }
+    day: null, // day payload | { error }
     daySeq: 0,
     monthSeq: 0,
     kind: 'meditation',
     draft: '',
+    share: readSharePref(),
     editingId: null,
     busy: false,
     scrollToDay: false,
+    expanded: new Set(), // dates whose passage is fully shown
+    sharedAll: false,
+    playing: '', // date whose YouTube player is open
+    me: { tab: 'stats', stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, error: '' },
+    admin: { stats: null, error: '', sort: { key: 'last_active_at', dir: -1 } },
   };
+
+  function readSharePref() {
+    try { return localStorage.getItem(SHARE_PREF_KEY) === '1'; } catch { return false; }
+  }
+  function writeSharePref(v) {
+    try { localStorage.setItem(SHARE_PREF_KEY, v ? '1' : '0'); } catch { /* private mode */ }
+  }
 
   // ---------- DOM helpers ----------
   const $ = (sel) => document.querySelector(sel);
@@ -36,6 +53,7 @@
         if (k === 'class') el.className = v;
         else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
         else if (k === 'value') el.value = v;
+        else if (k === 'checked') el.checked = true;
         else el.setAttribute(k, v === true ? '' : String(v));
       }
     }
@@ -51,10 +69,16 @@
     right: '<path d="M9 6l6 6-6 6"/>',
     check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
     close: '<path d="M6 6l12 12M18 6L6 18"/>',
+    play: '<path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
+    lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
+    users: '<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0111 0M16 5.2a3 3 0 010 5.6M18 19a5 5 0 00-2.2-4.2"/>',
+    down: '<path d="M6 9l6 6 6-6"/>',
+    up: '<path d="M6 15l6-6 6 6"/>',
+    marker: '<path d="M4 20h7M14.5 4.5l5 5L10 19H5v-5z"/>',
   };
   function icon(name) {
     const span = document.createElement('span');
-    span.innerHTML = `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+    span.innerHTML = `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
     return span.firstChild;
   }
 
@@ -67,7 +91,7 @@
     toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
   }
 
-  // ---------- date helpers (all calendar math in UTC to avoid DST/timezone drift) ----------
+  // ---------- date helpers (UTC math avoids DST/timezone drift) ----------
   const pad = (n) => String(n).padStart(2, '0');
   const ymd = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
   const parts = (s) => s.split('-').map(Number);
@@ -91,11 +115,21 @@
     const [, m, d] = parts(s);
     return `${m}월 ${d}일 (${WEEKDAYS[weekday(s)]})`;
   }
+  function formatFullDay(s) {
+    const [y, m, d] = parts(s);
+    return `${y}. ${m}. ${d}. (${WEEKDAYS[weekday(s)]})`;
+  }
   function formatStamp(stamp) {
     // "YYYY-MM-DD HH:MM:SS" (KST, from server)
+    if (!stamp) return '-';
     const [date, time = ''] = stamp.split(' ');
     const [, m, d] = parts(date);
     return `${m}.${d} ${time.slice(0, 5)}`;
+  }
+  function formatDateShort(stamp) {
+    if (!stamp) return '-';
+    const [y, m, d] = parts(stamp.slice(0, 10));
+    return `${String(y).slice(2)}.${pad(m)}.${pad(d)}`;
   }
 
   // ---------- API ----------
@@ -164,19 +198,37 @@
     renderDay();
   }
 
-  function refreshMonth() {
-    loadMonth(state.viewYM);
-  }
+  const refreshMonth = () => loadMonth(state.viewYM);
 
   // ---------- routing ----------
+  // #YYYY-MM-DD  -> day view
+  // #me, #me/notes, #me/highlights -> personal records
+  // #admin -> admin statistics
   function route() {
-    let date = decodeURIComponent(location.hash.slice(1));
-    if (!isValidDate(date)) date = state.today;
-    if (date === state.selected) return;
-    state.selected = date;
-    state.editingId = null;
-    state.draft = '';
-    if (state.viewYM !== ymOf(date)) loadMonth(ymOf(date));
+    const hash = decodeURIComponent(location.hash.slice(1));
+    if (hash === 'me' || hash.startsWith('me/')) {
+      const tab = { 'me/notes': 'notes', 'me/highlights': 'highlights' }[hash] || 'stats';
+      showPage('me');
+      openMe(tab);
+      return;
+    }
+    if (hash === 'admin') {
+      showPage('admin');
+      openAdmin();
+      return;
+    }
+    const date = isValidDate(hash) ? hash : state.today;
+    const wasPage = state.view !== 'day';
+    showPage('day');
+    if (date === state.selected && !wasPage) return;
+    if (date !== state.selected) {
+      state.selected = date;
+      state.editingId = null;
+      state.draft = '';
+      state.sharedAll = false;
+      state.playing = '';
+    }
+    if (state.viewYM !== ymOf(date) || wasPage) loadMonth(ymOf(date));
     else renderCalendar();
     loadDay(date);
     if (state.scrollToDay && window.matchMedia('(max-width: 959px)').matches) {
@@ -186,25 +238,47 @@
     state.scrollToDay = false;
   }
 
+  function showPage(view) {
+    const changed = state.view !== view;
+    state.view = view;
+    document.body.dataset.view = view;
+    renderAccount();
+    if (changed) window.scrollTo(0, 0);
+  }
+
   function go(date, { scroll = false } = {}) {
     state.scrollToDay = scroll;
-    if (date === state.selected) {
+    if (date === state.selected && state.view === 'day') {
       if (state.viewYM !== ymOf(date)) loadMonth(ymOf(date));
       return;
     }
     location.hash = date;
   }
 
-  // ---------- account ----------
+  function reloadCurrent() {
+    if (state.view === 'me') { resetUserCaches(); openMe(state.me.tab); }
+    else if (state.view === 'admin') { resetUserCaches(); openAdmin(); }
+    else { refreshMonth(); loadDay(state.selected); }
+  }
+
+  // ---------- account / navigation ----------
   function renderAccount() {
     const el = $('#account');
     if (!state.user) {
       el.replaceChildren(h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => openAuth('login') }, '로그인'));
       return;
     }
+    const navLink = (href, label, view) => h('a', {
+      class: `nav-link${state.view === view ? ' active' : ''}`,
+      href,
+      'aria-current': state.view === view ? 'page' : null,
+    }, label);
     el.replaceChildren(
+      h('nav', { class: 'nav', 'aria-label': '메뉴' },
+        navLink(`#${state.today}`, '오늘 QT', 'day'),
+        navLink('#me', '내 기록', 'me'),
+        state.user.is_admin ? navLink('#admin', '관리', 'admin') : null),
       h('span', { class: 'account-name' }, h('strong', null, state.user.name), '님'),
-      state.user.is_admin ? h('span', { class: 'badge' }, '관리자') : null,
       h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: logout }, '로그아웃'),
     );
   }
@@ -214,17 +288,22 @@
       await api('logout', { body: {} });
     } catch { /* ignore */ }
     state.user = null;
-    renderAccount();
-    refreshMonth();
-    loadDay(state.selected);
+    resetUserCaches();
     toast('로그아웃했어요.');
+    if (state.view !== 'day') location.hash = state.selected || state.today;
+    else { renderAccount(); reloadCurrent(); }
+  }
+
+  function resetUserCaches() {
+    state.me = { ...state.me, stats: null, notes: null, highlights: null, error: '' };
+    state.admin = { ...state.admin, stats: null, error: '' };
   }
 
   function afterSignIn(user, message) {
+    resetUserCaches();
     state.user = user;
     renderAccount();
-    refreshMonth();
-    loadDay(state.selected);
+    reloadCurrent();
     toast(message);
   }
 
@@ -293,6 +372,7 @@
 
   // ---------- day view ----------
   function renderDay() {
+    if (state.view !== 'day') return;
     const date = state.selected;
     const day = state.day;
     const root = $('#day');
@@ -322,8 +402,9 @@
       head,
       state.user?.is_admin ? h('div', { class: 'admin-bar' },
         h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, day.qt ? '말씀·해설 편집' : '말씀·해설 등록')) : null,
-      ...qtCards(day.qt),
+      ...qtCards(day),
       notesCard(day, isFuture),
+      sharedCard(day),
     ].filter(Boolean));
   }
 
@@ -343,18 +424,28 @@
     }, h('span', { class: 'box' }, icon('check')), checked ? 'QT 완료' : 'QT 완료 체크');
   }
 
-  function qtCards(qt) {
+  /** Non-empty passage lines; indexes match the server's highlight `line`. */
+  function passageLines(passage) {
+    return passage.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+      const m = l.match(/^(\d{1,3})\s+(.+)$/);
+      return m ? { verse: m[1], text: m[2] } : { verse: '', text: l };
+    });
+  }
+
+  function qtCards(day) {
+    const qt = day.qt;
     if (!qt) {
       return [h('section', { class: 'card empty-state' },
         h('p', null, '이 날의 말씀이 아직 등록되지 않았어요.'))];
     }
     const cards = [];
-    if (qt.title || qt.reference || qt.passage) {
+    if (qt.title || qt.reference || qt.passage || qt.youtube_url) {
       cards.push(h('section', { class: 'card', 'aria-label': '말씀 본문' },
         h('div', { class: 'card-label' }, '말씀'),
         qt.title ? h('h2', { class: 'qt-title' }, qt.title) : null,
         qt.reference ? h('p', { class: 'qt-ref' }, qt.reference) : null,
-        qt.passage ? h('div', { class: 'passage' }, qt.passage.split('\n').filter((l) => l.trim()).map(verseLine)) : null));
+        qt.youtube_url ? youtubeBlock(qt.youtube_url, day.date) : null,
+        qt.passage ? passageBlock(day) : null));
     }
     if (qt.commentary) {
       cards.push(h('section', { class: 'card commentary', 'aria-label': '본문 해설' },
@@ -364,9 +455,82 @@
     return cards;
   }
 
-  function verseLine(line) {
-    const m = line.trim().match(/^(\d{1,3})\s+(.+)$/);
-    return m ? h('p', null, h('span', { class: 'verse-num' }, m[1]), m[2]) : h('p', null, line.trim());
+  function parseYouTube(url) {
+    try {
+      const u = new URL(url);
+      const id = u.searchParams.get('v');
+      if (!id || !/^[A-Za-z0-9_-]{11}$/.test(id)) return null;
+      const start = parseInt(u.searchParams.get('t') || '0', 10) || 0;
+      return { id, start };
+    } catch {
+      return null;
+    }
+  }
+
+  function youtubeBlock(url, date) {
+    const yt = parseYouTube(url);
+    if (!yt) return null;
+    if (state.playing === date) {
+      const src = `https://www.youtube-nocookie.com/embed/${yt.id}?autoplay=1&rel=0&playsinline=1${yt.start ? `&start=${yt.start}` : ''}`;
+      return h('div', { class: 'yt-player' },
+        h('iframe', {
+          src,
+          title: '말씀 듣기 (YouTube)',
+          allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
+          allowfullscreen: true,
+          referrerpolicy: 'strict-origin-when-cross-origin',
+        }));
+    }
+    return h('div', { class: 'yt-row' },
+      h('button', {
+        class: 'yt-launch',
+        type: 'button',
+        onclick: () => { state.playing = date; renderDay(); },
+      },
+      h('span', { class: 'yt-thumb' },
+        h('img', { src: `https://i.ytimg.com/vi/${yt.id}/mqdefault.jpg`, alt: '', loading: 'lazy' }),
+        h('span', { class: 'yt-play' }, icon('play'))),
+      h('span', { class: 'yt-text' }, h('strong', null, '말씀 듣기'), h('span', null, 'YouTube 영상으로 들어요'))),
+      h('a', { class: 'yt-ext', href: url, target: '_blank', rel: 'noopener' }, 'YouTube에서 열기'));
+  }
+
+  function passageBlock(day) {
+    const lines = passageLines(day.qt.passage);
+    const marked = new Map((day.highlights || []).map((hl) => [hl.line, hl.text]));
+    const collapsible = lines.length > PASSAGE_PREVIEW_LINES;
+    const expanded = !collapsible || state.expanded.has(day.date);
+    const visible = expanded ? lines : lines.slice(0, PASSAGE_PREVIEW_LINES);
+    const canMark = !!state.user;
+
+    const verseEl = (ln, i) => {
+      const on = marked.get(i) === ln.text;
+      const content = [ln.verse ? h('span', { class: 'verse-num' }, ln.verse) : null, h('span', { class: 'verse-text' }, ln.text)];
+      if (!canMark) return h('p', { class: 'verse' }, content);
+      return h('p', {
+        class: `verse markable${on ? ' marked' : ''}`,
+        role: 'button',
+        tabindex: '0',
+        'aria-pressed': String(on),
+        'aria-label': `${ln.verse ? `${ln.verse}절 ` : ''}${on ? '하이라이트 해제' : '하이라이트'}`,
+        onclick: () => toggleHighlight(day.date, i),
+        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleHighlight(day.date, i); } },
+      }, content);
+    };
+
+    return h('div', { class: 'passage-wrap' },
+      h('div', { class: `passage${expanded ? '' : ' collapsed'}`, id: `passage-${day.date}` }, visible.map(verseEl)),
+      collapsible ? h('button', {
+        class: 'more-btn',
+        type: 'button',
+        'aria-expanded': String(expanded),
+        'aria-controls': `passage-${day.date}`,
+        onclick: () => {
+          if (expanded) state.expanded.delete(day.date); else state.expanded.add(day.date);
+          renderDay();
+        },
+      }, expanded ? '접기' : `더보기 (${lines.length - PASSAGE_PREVIEW_LINES}절 더)`, icon(expanded ? 'up' : 'down')) : null,
+      h('p', { class: 'passage-hint' }, icon('marker'),
+        canMark ? '마음에 닿는 구절을 누르면 하이라이트로 모아 둘 수 있어요.' : '로그인하면 구절을 하이라이트해 모아 볼 수 있어요.'));
   }
 
   function notesCard(day, isFuture) {
@@ -389,12 +553,18 @@
     if (day.notes.length) {
       card.append(h('ul', { class: 'note-list' }, day.notes.map(noteItem)));
     } else if (!isFuture) {
-      card.append(h('p', { class: 'muted', style: 'margin-top:14px;font-size:.9rem' }, '기록을 남기면 이 날짜가 자동으로 QT 완료로 체크돼요.'));
+      card.append(h('p', { class: 'muted small-gap' }, '기록을 남기면 이 날짜가 자동으로 QT 완료로 체크돼요.'));
     }
     return card;
   }
 
-  function counterText(len) { return `${len.toLocaleString()} / ${NOTE_MAX.toLocaleString()}`; }
+  const counterText = (len) => `${len.toLocaleString()} / ${NOTE_MAX.toLocaleString()}`;
+
+  function shareSwitch(checked, onChange) {
+    const input = h('input', { type: 'checkbox', class: 'switch-input', checked, onchange: (e) => onChange(e.target.checked) });
+    return h('label', { class: 'switch' }, input, h('span', { class: 'switch-track', 'aria-hidden': 'true' }),
+      h('span', { class: 'switch-label' }, '다른 사람과 공유'));
+  }
 
   function noteForm(day) {
     const ta = h('textarea', {
@@ -407,6 +577,15 @@
     });
     const counter = h('span', { class: 'counter' }, counterText(state.draft.length));
     const submit = h('button', { class: 'btn btn-primary', type: 'submit', disabled: !state.draft.trim() || state.busy }, '기록하기');
+    const form = h('form', {
+      class: 'note-form',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const body = ta.value.trim();
+        if (!body || state.busy) return;
+        await saveNote({ date: day.date, kind: state.kind, body, is_public: state.share }, () => { state.draft = ''; });
+      },
+    });
     ta.addEventListener('input', () => {
       state.draft = ta.value;
       counter.textContent = counterText(ta.value.length);
@@ -423,25 +602,36 @@
         onclick: () => { state.kind = k; renderDay(); $('#note-input')?.focus(); },
       }, v.label)));
 
-    const form = h('form', {
-      class: 'note-form',
-      onsubmit: async (e) => {
-        e.preventDefault();
-        const body = ta.value.trim();
-        if (!body || state.busy) return;
-        await saveNote({ date: day.date, kind: state.kind, body }, () => { state.draft = ''; });
-      },
-    }, seg, ta, h('div', { class: 'form-row' }, counter, submit));
+    const shareHint = h('span', { class: 'share-hint' },
+      state.share ? '이 날짜를 보는 모든 사람에게 이름과 함께 보여요.' : '나만 볼 수 있어요.');
+    form.append(seg, ta,
+      h('div', { class: 'form-row' },
+        h('div', { class: 'share-row' },
+          shareSwitch(state.share, (v) => {
+            state.share = v;
+            writeSharePref(v);
+            shareHint.textContent = v ? '이 날짜를 보는 모든 사람에게 이름과 함께 보여요.' : '나만 볼 수 있어요.';
+          }),
+          shareHint),
+        h('div', { class: 'submit-row' }, counter, submit)));
     return form;
+  }
+
+  function visibilityBadge(isPublic) {
+    return isPublic
+      ? h('span', { class: 'vis vis-public' }, icon('users'), '공유 중')
+      : h('span', { class: 'vis' }, icon('lock'), '나만 보기');
   }
 
   function noteItem(note) {
     const meta = h('div', { class: 'note-meta' },
       h('span', { class: `kind kind-${note.kind}` }, KINDS[note.kind]?.label ?? note.kind),
+      visibilityBadge(note.is_public),
       h('time', { datetime: note.created_at.replace(' ', 'T') }, formatStamp(note.created_at)),
       note.updated_at !== note.created_at ? h('span', null, '(수정됨)') : null);
 
     if (state.editingId === note.id) {
+      let isPublic = note.is_public;
       const ta = h('textarea', { 'aria-label': '기록 수정', maxlength: NOTE_MAX, rows: 4, value: note.body });
       const save = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '저장');
       ta.addEventListener('input', () => { save.disabled = !ta.value.trim(); });
@@ -451,11 +641,13 @@
           e.preventDefault();
           const body = ta.value.trim();
           if (!body || state.busy) return;
-          await saveNote({ id: note.id, kind: note.kind, body }, () => { state.editingId = null; });
+          await saveNote({ id: note.id, kind: note.kind, body, is_public: isPublic }, () => { state.editingId = null; });
         },
       }, ta, h('div', { class: 'form-row' },
-        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { state.editingId = null; renderDay(); } }, '취소'),
-        save));
+        shareSwitch(isPublic, (v) => { isPublic = v; }),
+        h('div', { class: 'submit-row' },
+          h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { state.editingId = null; renderDay(); } }, '취소'),
+          save)));
       requestAnimationFrame(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); });
       return h('li', { class: 'note-item' }, meta, form);
     }
@@ -466,6 +658,36 @@
     return h('li', { class: 'note-item' }, meta, h('p', { class: 'note-body' }, note.body));
   }
 
+  function sharedCard(day) {
+    const shared = day.shared || [];
+    const card = h('section', { class: 'card', 'aria-label': '함께 나누는 묵상과 감사' },
+      h('div', { class: 'card-head' },
+        h('h2', { class: 'card-title' }, '함께 나누는 묵상 · 감사'),
+        shared.length ? h('span', { class: 'count-pill' }, `${shared.length}개`) : null));
+    if (!shared.length) {
+      card.append(h('p', { class: 'muted' },
+        state.user ? '아직 공유된 나눔이 없어요. 기록할 때 "다른 사람과 공유"를 켜면 이곳에 보여요.' : '아직 공유된 나눔이 없어요.'));
+      return card;
+    }
+    const list = state.sharedAll ? shared : shared.slice(0, SHARED_PREVIEW);
+    card.append(h('ul', { class: 'note-list shared-list' }, list.map((n) => h('li', { class: 'note-item' },
+      h('div', { class: 'note-meta' },
+        h('span', { class: 'author' }, n.author),
+        h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
+        h('time', { datetime: n.created_at.replace(' ', 'T') }, formatStamp(n.created_at)),
+        state.user?.is_admin ? h('span', { class: 'note-actions' },
+          h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => unshareNote(n) }, '공유 해제')) : null),
+      h('p', { class: 'note-body' }, n.body)))));
+    if (shared.length > SHARED_PREVIEW) {
+      card.append(h('button', {
+        class: 'more-btn',
+        type: 'button',
+        onclick: () => { state.sharedAll = !state.sharedAll; renderDay(); },
+      }, state.sharedAll ? '접기' : `나눔 ${shared.length - SHARED_PREVIEW}개 더 보기`, icon(state.sharedAll ? 'up' : 'down')));
+    }
+    return card;
+  }
+
   // ---------- mutations ----------
   async function withBusy(fn) {
     if (state.busy) return;
@@ -474,7 +696,7 @@
       await fn();
     } catch (e) {
       toast(e.message);
-      if (e.status === 401) { loadDay(state.selected); refreshMonth(); }
+      if (e.status === 401) reloadCurrent();
     } finally {
       state.busy = false;
     }
@@ -501,6 +723,16 @@
     });
   }
 
+  function unshareNote(note) {
+    if (!confirm(`${note.author}님의 나눔을 공유 해제할까요? 작성자에게는 '나만 보기'로 남습니다.`)) return;
+    return withBusy(async () => {
+      await api('note_unshare', { body: { id: note.id } });
+      if (state.day?.shared) state.day.shared = state.day.shared.filter((n) => n.id !== note.id);
+      renderDay();
+      toast('공유를 해제했어요.');
+    });
+  }
+
   function toggleCheck(checked) {
     const date = state.selected;
     return withBusy(async () => {
@@ -510,6 +742,373 @@
       refreshMonth();
       toast(data.checked ? 'QT 완료로 체크했어요.' : '체크를 해제했어요.');
     });
+  }
+
+  function toggleHighlight(date, line) {
+    return withBusy(async () => {
+      const data = await api('highlight_toggle', { body: { date, line } });
+      if (state.day && state.day.date === data.date) state.day.highlights = data.highlights;
+      state.me.highlights = null; // invalidate collection
+      renderDay();
+      toast(data.added ? '하이라이트에 담았어요.' : '하이라이트를 해제했어요.');
+    });
+  }
+
+  // ---------- charts ----------
+  // Single-series column chart: thin columns with rounded data-ends on a shared
+  // baseline, recessive grid, hover/focus tooltip, and a table view.
+  function niceMax(v) {
+    if (v <= 4) return 4;
+    const p = 10 ** Math.floor(Math.log10(v));
+    for (const f of [1, 2, 2.5, 5, 10]) if (f * p >= v) return f * p;
+    return 10 * p;
+  }
+
+  function barChart({ title, unit, data, labelEvery = 1 }) {
+    const max = niceMax(Math.max(0, ...data.map((d) => d.value)));
+    const ticks = [max, max / 2, 0];
+    const tip = h('div', { class: 'chart-tip', role: 'status' });
+    const plot = h('div', { class: 'chart-plot' },
+      ticks.map((t) => h('div', { class: 'chart-grid', style: `bottom:${(t / max) * 100}%` }, h('span', null, t.toLocaleString()))));
+    const cols = h('div', { class: 'chart-cols' });
+    const last = data.length - 1;
+    const peak = data.reduce((best, d, i) => (d.value > data[best].value ? i : best), 0);
+    data.forEach((d, i) => {
+      const showTip = () => {
+        tip.replaceChildren(h('strong', null, d.full), ` ${d.value.toLocaleString()}${unit}`);
+        tip.style.left = `${((i + 0.5) / data.length) * 100}%`;
+        tip.classList.add('show');
+      };
+      const col = h('div', {
+        class: 'chart-col',
+        tabindex: '0',
+        'aria-label': `${d.full} ${d.value}${unit}`,
+        onmouseenter: showTip,
+        onfocus: showTip,
+        onmouseleave: () => tip.classList.remove('show'),
+        onblur: () => tip.classList.remove('show'),
+      },
+      // Direct label only on the latest and peak values.
+      (i === last || i === peak) && d.value > 0 ? h('span', { class: 'chart-val', style: `bottom:calc(${(d.value / max) * 100}% + 4px)` }, d.value) : null,
+      h('div', { class: `chart-bar${d.value === 0 ? ' zero' : ''}`, style: `height:${(d.value / max) * 100}%` }));
+      cols.append(col);
+    });
+    plot.append(cols, tip);
+    const axis = h('div', { class: 'chart-axis', 'aria-hidden': 'true' },
+      // Anchor ticks on the latest point so the last label never collides.
+      data.map((d, i) => h('span', null, (last - i) % labelEvery === 0 ? d.label : '')));
+    const table = h('details', { class: 'chart-table' },
+      h('summary', null, '표로 보기'),
+      h('div', { class: 'table-scroll' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, '기간'), h('th', null, title))),
+        h('tbody', null, data.map((d) => h('tr', null, h('td', null, d.full), h('td', null, `${d.value.toLocaleString()}${unit}`)))))));
+    return h('figure', { class: 'chart' },
+      h('figcaption', { class: 'chart-title' }, title),
+      plot, axis, table);
+  }
+
+  function statTiles(items) {
+    return h('div', { class: 'tiles' }, items.map(([label, value, sub]) => h('div', { class: 'tile' },
+      h('span', { class: 'tile-label' }, label),
+      h('strong', { class: 'tile-value' }, typeof value === 'number' ? value.toLocaleString() : value),
+      sub ? h('span', { class: 'tile-sub' }, sub) : null)));
+  }
+
+  function monthlyCharts(monthly) {
+    const data = (key) => monthly.map((m) => {
+      const [y, mo] = parts(m.ym);
+      return { label: `${mo}월`, full: `${y}년 ${mo}월`, value: m[key] };
+    });
+    return h('div', { class: 'chart-grid-2' },
+      h('div', { class: 'card' }, barChart({ title: '월별 QT 완료일', unit: '일', data: data('checked') })),
+      h('div', { class: 'card' }, barChart({ title: '월별 묵상·감사 기록', unit: '개', data: data('notes') })));
+  }
+
+  // ---------- "내 기록" page ----------
+  function pageShell(title, subtitle, ...content) {
+    $('#page').replaceChildren(h('div', { class: 'page-head' },
+      h('h1', null, title), subtitle ? h('p', { class: 'muted' }, subtitle) : null), ...content);
+  }
+
+  function requireLoginPage(title) {
+    pageShell(title, null, h('section', { class: 'card locked' },
+      h('p', null, '로그인하면 나의 QT 기록과 하이라이트를 모아 볼 수 있어요.'),
+      h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openAuth('login') }, '로그인 / 회원가입')));
+  }
+
+  async function openMe(tab) {
+    state.me.tab = tab;
+    if (!state.user) { requireLoginPage('내 기록'); return; }
+    renderMe();
+    try {
+      if (tab === 'stats' && !state.me.stats) state.me.stats = await api('my_stats');
+      if (tab === 'notes' && !state.me.notes) await loadMyNotes(true);
+      if (tab === 'highlights' && !state.me.highlights) await loadMyHighlights(true);
+      state.me.error = '';
+    } catch (e) {
+      state.me.error = e.message;
+    }
+    if (state.view === 'me' && state.me.tab === tab) renderMe();
+  }
+
+  async function loadMyNotes(reset) {
+    const offset = reset ? 0 : state.me.notes.length;
+    const params = { offset };
+    if (state.me.notesKind) params.kind = state.me.notesKind;
+    const data = await api('my_notes', { params });
+    state.me.notes = reset ? data.notes : [...state.me.notes, ...data.notes];
+    state.me.notesMore = data.has_more;
+  }
+
+  async function loadMyHighlights(reset) {
+    const offset = reset ? 0 : state.me.highlights.length;
+    const data = await api('my_highlights', { params: { offset } });
+    state.me.highlights = reset ? data.highlights : [...state.me.highlights, ...data.highlights];
+    state.me.hlMore = data.has_more;
+  }
+
+  function renderMe() {
+    if (state.view !== 'me' || !state.user) return;
+    const tab = state.me.tab;
+    const tabs = h('nav', { class: 'page-tabs', 'aria-label': '내 기록 메뉴' },
+      [['stats', '통계', '#me'], ['notes', '묵상·감사 기록', '#me/notes'], ['highlights', '하이라이트', '#me/highlights']]
+        .map(([k, label, href]) => h('a', { href, class: tab === k ? 'active' : null, 'aria-current': tab === k ? 'page' : null }, label)));
+
+    let body;
+    if (state.me.error) {
+      body = h('section', { class: 'card empty-state' }, h('p', null, state.me.error),
+        h('button', { class: 'btn', type: 'button', onclick: () => openMe(tab) }, '다시 시도'));
+    } else if (tab === 'stats') {
+      body = state.me.stats ? meStats(state.me.stats) : loadingCard();
+    } else if (tab === 'notes') {
+      body = state.me.notes ? meNotes() : loadingCard();
+    } else {
+      body = state.me.highlights ? meHighlights() : loadingCard();
+    }
+    pageShell('내 기록', `${state.user.name}님의 QT 여정`, tabs, body);
+  }
+
+  const loadingCard = () => h('section', { class: 'card', 'aria-busy': 'true' },
+    h('div', { class: 'skeleton lg' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton short' }));
+
+  function meStats(s) {
+    const t = s.totals;
+    return h('div', { class: 'stack' },
+      statTiles([
+        ['QT 완료', `${t.checked_days.toLocaleString()}일`],
+        ['현재 연속', `${s.streak}일`, s.streak ? '오늘도 이어가요' : null],
+        ['최장 연속', `${s.longest_streak}일`],
+        ['묵상', t.meditation],
+        ['감사', t.thanks],
+        ['공유한 나눔', t.shared],
+        ['하이라이트', t.highlights],
+      ]),
+      monthlyCharts(s.monthly));
+  }
+
+  function meNotes() {
+    const filter = h('div', { class: 'seg', role: 'group', 'aria-label': '종류 필터' },
+      [['', '전체'], ['meditation', '묵상'], ['thanks', '감사']].map(([k, label]) => h('button', {
+        type: 'button',
+        'aria-pressed': String(state.me.notesKind === k),
+        onclick: async () => {
+          state.me.notesKind = k;
+          state.me.notes = null;
+          renderMe();
+          try { await loadMyNotes(true); } catch (e) { toast(e.message); state.me.notes = []; }
+          renderMe();
+        },
+      }, label)));
+    const notes = state.me.notes;
+    const list = notes.length
+      ? h('ul', { class: 'history' }, notes.map((n) => h('li', { class: 'history-item' },
+        h('div', { class: 'history-head' },
+          h('a', { class: 'history-date', href: `#${n.date}` }, formatFullDay(n.date)),
+          n.reference ? h('span', { class: 'muted' }, n.reference) : null),
+        h('div', { class: 'note-meta' },
+          h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
+          visibilityBadge(n.is_public),
+          h('time', null, formatStamp(n.created_at))),
+        h('p', { class: 'note-body' }, n.body))))
+      : h('p', { class: 'muted empty-pad' }, '아직 작성한 기록이 없어요. 오늘의 말씀을 읽고 첫 묵상을 남겨 보세요.');
+    return h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '묵상·감사 기록'), filter),
+      list,
+      state.me.notesMore ? moreButton(async () => { await loadMyNotes(false); renderMe(); }) : null);
+  }
+
+  function meHighlights() {
+    const hls = state.me.highlights;
+    const list = hls.length
+      ? h('ul', { class: 'history' }, hls.map((hl) => h('li', { class: 'history-item' },
+        h('div', { class: 'history-head' },
+          h('a', { class: 'history-date', href: `#${hl.date}` }, formatFullDay(hl.date)),
+          h('span', { class: 'muted' }, [hl.reference, hl.title].filter(Boolean).join(' · ')),
+          h('span', { class: 'note-actions' },
+            h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => deleteHighlight(hl) }, '삭제'))),
+        h('blockquote', { class: 'hl-quote' },
+          hl.verse ? h('span', { class: 'verse-num' }, hl.verse) : null, hl.text))))
+      : h('p', { class: 'muted empty-pad' }, '아직 하이라이트가 없어요. 말씀 본문에서 마음에 닿는 구절을 눌러 보세요.');
+    return h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '내 하이라이트')),
+      list,
+      state.me.hlMore ? moreButton(async () => { await loadMyHighlights(false); renderMe(); }) : null);
+  }
+
+  function moreButton(load) {
+    const btn = h('button', {
+      class: 'btn btn-block more-list',
+      type: 'button',
+      onclick: async () => {
+        btn.disabled = true;
+        try { await load(); } catch (e) { toast(e.message); btn.disabled = false; }
+      },
+    }, '더 보기');
+    return btn;
+  }
+
+  function deleteHighlight(hl) {
+    if (!confirm('이 하이라이트를 삭제할까요?')) return;
+    return withBusy(async () => {
+      await api('highlight_delete', { body: { id: hl.id } });
+      state.me.highlights = state.me.highlights.filter((x) => x.id !== hl.id);
+      if (state.day?.date === hl.date) state.day.highlights = state.day.highlights.filter((x) => x.line !== hl.line);
+      renderMe();
+      toast('삭제했어요.');
+    });
+  }
+
+  // ---------- admin page ----------
+  async function openAdmin() {
+    if (!state.user) { requireLoginPage('관리'); return; }
+    if (!state.user.is_admin) {
+      pageShell('관리', null, h('section', { class: 'card empty-state' }, h('p', null, '관리자만 볼 수 있는 페이지예요.')));
+      return;
+    }
+    renderAdmin();
+    try {
+      state.admin.stats = await api('admin_stats');
+      state.admin.error = '';
+    } catch (e) {
+      state.admin.error = e.message;
+    }
+    renderAdmin();
+  }
+
+  const USER_COLUMNS = [
+    { key: 'name', label: '이름' },
+    { key: 'created_at', label: '가입일', fmt: formatDateShort },
+    { key: 'last_active_at', label: '최근 활동', fmt: formatDateShort },
+    { key: 'checked_days', label: 'QT 완료', num: true },
+    { key: 'checked_30', label: '30일 완료', num: true },
+    { key: 'meditation', label: '묵상', num: true },
+    { key: 'thanks', label: '감사', num: true },
+    { key: 'shared', label: '공유', num: true },
+    { key: 'highlights', label: '하이라이트', num: true },
+  ];
+
+  function renderAdmin() {
+    if (state.view !== 'admin' || !state.user?.is_admin) return;
+    const s = state.admin.stats;
+    if (state.admin.error) {
+      pageShell('관리', null, h('section', { class: 'card empty-state' }, h('p', null, state.admin.error),
+        h('button', { class: 'btn', type: 'button', onclick: openAdmin }, '다시 시도')));
+      return;
+    }
+    if (!s) { pageShell('관리', '사용자와 활동 통계', loadingCard()); return; }
+    const t = s.totals;
+    const daily = (key) => s.daily.map((d) => {
+      const [, m, dd] = parts(d.date);
+      return { label: `${m}/${dd}`, full: formatDay(d.date), value: d[key] };
+    });
+    pageShell('관리', '사용자와 활동 통계',
+      statTiles([
+        ['가입자', `${t.users.toLocaleString()}명`],
+        ['최근 7일 활동', `${t.active_7.toLocaleString()}명`],
+        ['최근 30일 활동', `${t.active_30.toLocaleString()}명`],
+        ['묵상·감사 기록', t.notes, `공유 ${t.shared.toLocaleString()}`],
+        ['QT 완료 체크', t.checks],
+        ['하이라이트', t.highlights],
+      ]),
+      h('div', { class: 'chart-grid-2' },
+        h('div', { class: 'card' }, barChart({ title: '일별 활동 사용자 (최근 30일)', unit: '명', data: daily('active_users'), labelEvery: 7 })),
+        h('div', { class: 'card' }, barChart({ title: '일별 작성된 기록 (최근 30일)', unit: '개', data: daily('notes'), labelEvery: 7 }))),
+      usersTable(s.users));
+  }
+
+  function usersTable(users) {
+    const { key, dir } = state.admin.sort;
+    const col = USER_COLUMNS.find((c) => c.key === key);
+    const sorted = [...users].sort((a, b) => {
+      const av = a[key] ?? '';
+      const bv = b[key] ?? '';
+      const cmp = col?.num ? av - bv : String(av).localeCompare(String(bv), 'ko');
+      return cmp * dir;
+    });
+    const th = (c) => h('th', {
+      scope: 'col',
+      class: c.num ? 'num' : null,
+      'aria-sort': c.key === key ? (dir > 0 ? 'ascending' : 'descending') : null,
+    }, h('button', {
+      type: 'button',
+      class: 'sort-btn',
+      onclick: () => {
+        state.admin.sort = { key: c.key, dir: c.key === key ? -dir : (c.num ? -1 : 1) };
+        renderAdmin();
+      },
+    }, c.label, c.key === key ? icon(dir > 0 ? 'up' : 'down') : null));
+    return h('section', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', { class: 'card-title' }, '사용자별 활동'),
+        h('span', { class: 'muted small' }, '행을 누르면 월별 활동을 볼 수 있어요. 비공개 기록 내용은 표시되지 않아요.')),
+      h('div', { class: 'table-scroll' }, h('table', { class: 'data-table' },
+        h('thead', null, h('tr', null, USER_COLUMNS.map(th))),
+        h('tbody', null, sorted.map((u) => h('tr', {
+          tabindex: '0',
+          class: 'row-link',
+          onclick: () => openUserDetail(u),
+          onkeydown: (e) => { if (e.key === 'Enter') openUserDetail(u); },
+        }, USER_COLUMNS.map((c) => {
+          if (c.key === 'name') {
+            return h('td', null, h('div', { class: 'user-cell' },
+              h('strong', null, u.name, u.is_admin ? h('span', { class: 'badge' }, '관리자') : null),
+              h('span', { class: 'muted small' }, u.email)));
+          }
+          const v = u[c.key];
+          return h('td', { class: c.num ? 'num' : null }, c.fmt ? c.fmt(v) : (v ?? 0).toLocaleString());
+        })))))));
+  }
+
+  async function openUserDetail(u) {
+    const dlg = $('#user-dialog');
+    const body = h('div', { class: 'dialog-body' },
+      h('div', { class: 'dialog-head' }, h('h2', null, `${u.name}님의 활동`), closeButton(dlg)),
+      loadingCard());
+    dlg.replaceChildren(body);
+    if (!dlg.open) dlg.showModal();
+    try {
+      const s = await api('admin_user', { params: { id: u.id } });
+      const t = s.totals;
+      body.replaceChildren(
+        h('div', { class: 'dialog-head' },
+          h('div', null, h('h2', null, `${s.user.name}님의 활동`), h('p', { class: 'muted small' }, s.user.email)),
+          closeButton(dlg)),
+        h('p', { class: 'muted small detail-dates' },
+          `가입 ${formatStamp(s.user.created_at)} · 최근 로그인 ${formatStamp(s.user.last_login_at)}`),
+        h('div', { class: 'stack' },
+          statTiles([
+            ['QT 완료', `${t.checked_days}일`],
+            ['현재 연속', `${s.streak}일`],
+            ['최장 연속', `${s.longest_streak}일`],
+            ['묵상', t.meditation],
+            ['감사', t.thanks],
+            ['공유', t.shared],
+            ['하이라이트', t.highlights],
+          ]),
+          monthlyCharts(s.monthly)));
+    } catch (e) {
+      body.append(h('p', { class: 'form-error' }, e.message));
+    }
   }
 
   // ---------- dialogs ----------
@@ -550,7 +1149,8 @@
           }
         },
       },
-      isLogin ? null : field('이름', h('input', { type: 'text', name: 'name', autocomplete: 'nickname', maxlength: 30, required: true })),
+      isLogin ? null : field('이름', h('input', { type: 'text', name: 'name', autocomplete: 'nickname', maxlength: 30, required: true }),
+        '나눔을 공유하면 이 이름이 함께 보여요.'),
       field('이메일', h('input', { type: 'email', name: 'email', autocomplete: 'email', inputmode: 'email', required: true })),
       field('비밀번호', h('input', {
         type: 'password',
@@ -588,7 +1188,10 @@
     const form = h('form', { class: 'form' },
       field('제목', h('input', { type: 'text', name: 'title', maxlength: 100, value: qt.title || '' })),
       field('본문 범위', h('input', { type: 'text', name: 'reference', maxlength: 100, value: qt.reference || '', placeholder: '예: 시편 23:1-6 (개역한글)' })),
-      field('말씀 본문', h('textarea', { name: 'passage', class: 'tall', value: qt.passage || '' }), '한 줄에 한 절씩, 절 번호로 시작해 주세요. 예: 1 여호와는 나의 목자시니…'),
+      field('유튜브 링크 (선택)', h('input', { type: 'url', name: 'youtube_url', maxlength: 500, value: qt.youtube_url || '', placeholder: 'https://youtu.be/...', inputmode: 'url' }),
+        '말씀 낭독·찬양 영상 링크를 넣으면 본문 위에 "말씀 듣기"가 표시돼요.'),
+      field('말씀 본문', h('textarea', { name: 'passage', class: 'tall', value: qt.passage || '' }),
+        `한 줄에 한 절씩, 절 번호로 시작해 주세요. 예: 1 여호와는 나의 목자시니… (${PASSAGE_PREVIEW_LINES}절이 넘으면 '더보기'로 접혀요)`),
       field('본문 해설', h('textarea', { name: 'commentary', class: 'tall', value: qt.commentary || '' }), '빈 줄로 문단을 나눕니다.'),
       err);
 
@@ -612,6 +1215,7 @@
       try {
         const data = await api(route, { body });
         if (state.day && state.day.date === day.date) state.day.qt = data.qt;
+        state.playing = '';
         dlg.close();
         renderDay();
         refreshMonth();
@@ -636,8 +1240,7 @@
 
   // ---------- boot ----------
   async function init() {
-    setupDialog($('#auth-dialog'));
-    setupDialog($('#qt-dialog'));
+    ['#auth-dialog', '#qt-dialog', '#user-dialog'].forEach((s) => setupDialog($(s)));
     try {
       const me = await api('me');
       state.user = me.user;

@@ -55,65 +55,95 @@ function db(): PDO
     return $pdo;
 }
 
+const SCHEMA_VERSION = 2;
+
 function migrate(PDO $pdo): void
 {
-    $version = (int) $pdo->query('PRAGMA user_version')->fetchColumn();
-    if ($version >= 1) {
+    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= SCHEMA_VERSION) {
         return;
     }
     $pdo->exec('BEGIN IMMEDIATE');
     try {
-        // Re-check inside the lock in case another request migrated first.
-        if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= 1) {
-            $pdo->exec('COMMIT');
-            return;
+        // Re-read inside the lock in case another request migrated first.
+        $version = (int) $pdo->query('PRAGMA user_version')->fetchColumn();
+        if ($version < 1) {
+            migrate_v1($pdo);
         }
-        $pdo->exec(<<<'SQL'
-            CREATE TABLE users (
-                id INTEGER PRIMARY KEY,
-                email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                name TEXT NOT NULL,
-                password_hash TEXT NOT NULL,
-                is_admin INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-            CREATE TABLE qt_days (
-                date TEXT PRIMARY KEY,
-                title TEXT NOT NULL DEFAULT '',
-                reference TEXT NOT NULL DEFAULT '',
-                passage TEXT NOT NULL DEFAULT '',
-                commentary TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL
-            );
-            CREATE TABLE notes (
-                id INTEGER PRIMARY KEY,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                date TEXT NOT NULL,
-                kind TEXT NOT NULL CHECK (kind IN ('meditation', 'thanks')),
-                body TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX notes_user_date ON notes(user_id, date);
-            CREATE TABLE checks (
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                date TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, date)
-            );
-            CREATE TABLE login_failures (
-                email TEXT NOT NULL,
-                at INTEGER NOT NULL
-            );
-            CREATE INDEX login_failures_email ON login_failures(email, at);
-            SQL);
-        seed_sample_qt($pdo);
-        $pdo->exec('PRAGMA user_version = 1');
+        if ($version < 2) {
+            migrate_v2($pdo);
+        }
+        $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         $pdo->exec('ROLLBACK');
         throw $e;
     }
+}
+
+function migrate_v2(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        ALTER TABLE qt_days ADD COLUMN youtube_url TEXT NOT NULL DEFAULT '';
+        ALTER TABLE notes ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN last_login_at TEXT;
+        CREATE INDEX notes_public_date ON notes(date, is_public);
+        CREATE TABLE highlights (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            date TEXT NOT NULL,
+            line INTEGER NOT NULL,
+            verse TEXT NOT NULL DEFAULT '',
+            text TEXT NOT NULL,
+            reference TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE (user_id, date, line)
+        );
+        CREATE INDEX highlights_user ON highlights(user_id, created_at);
+        SQL);
+}
+
+function migrate_v1(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY,
+            email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            is_admin INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE qt_days (
+            date TEXT PRIMARY KEY,
+            title TEXT NOT NULL DEFAULT '',
+            reference TEXT NOT NULL DEFAULT '',
+            passage TEXT NOT NULL DEFAULT '',
+            commentary TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE notes (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            date TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('meditation', 'thanks')),
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX notes_user_date ON notes(user_id, date);
+        CREATE TABLE checks (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            date TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, date)
+        );
+        CREATE TABLE login_failures (
+            email TEXT NOT NULL,
+            at INTEGER NOT NULL
+        );
+        CREATE INDEX login_failures_email ON login_failures(email, at);
+        SQL);
+    seed_sample_qt($pdo);
 }
 
 /** A few sample days so the site is not empty on first launch. Editable by an admin. */
