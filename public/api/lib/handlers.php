@@ -815,11 +815,15 @@ function route_admin_stats(): void
 
     // The overview covers members only: admin accounts (and their activity) are left out.
     $members = '(SELECT id FROM users WHERE is_admin = 0)';
-    // Who did anything (note, check, highlight) on which day, by the time they did it.
+    // Hearts given by members on notes that are still shared (what readers can see).
+    $memberLikes = "(SELECT l.* FROM note_likes l JOIN notes n ON n.id = l.note_id
+        WHERE n.is_public = 1 AND l.user_id IN {$members})";
+    // Who did anything (note, check, highlight, heart) on which day, by the time they did it.
     $activity = <<<SQL
         SELECT user_id, substr(created_at, 1, 10) AS day, 'note' AS what FROM notes WHERE user_id IN {$members}
         UNION ALL SELECT user_id, substr(created_at, 1, 10), 'check' FROM checks WHERE user_id IN {$members}
         UNION ALL SELECT user_id, substr(created_at, 1, 10), 'highlight' FROM highlights WHERE user_id IN {$members}
+        UNION ALL SELECT user_id, substr(created_at, 1, 10), 'like' FROM note_likes WHERE user_id IN {$members}
         SQL;
 
     $daily = [];
@@ -843,7 +847,7 @@ function route_admin_stats(): void
         }
     }
 
-    $users = $db->prepare(<<<'SQL'
+    $users = $db->prepare(<<<SQL
         SELECT u.id, u.name, u.email, u.is_admin, u.created_at, u.last_login_at, u.last_seen_at,
             (SELECT COUNT(DISTINCT v.day) FROM visits v WHERE v.user_id = u.id AND v.day >= :since30) AS visit_days_30,
             (SELECT COUNT(*) FROM checks c WHERE c.user_id = u.id) AS checked_days,
@@ -852,17 +856,21 @@ function route_admin_stats(): void
             (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.kind = 'thanks') AS thanks,
             (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.is_public = 1) AS shared,
             (SELECT COUNT(*) FROM highlights h WHERE h.user_id = u.id) AS highlights,
+            (SELECT COUNT(*) FROM {$memberLikes} l JOIN notes n ON n.id = l.note_id WHERE n.user_id = u.id) AS likes_received,
+            (SELECT COUNT(*) FROM {$memberLikes} l WHERE l.user_id = u.id) AS likes_given,
             NULLIF(MAX(
                 COALESCE((SELECT MAX(created_at) FROM notes WHERE user_id = u.id), ''),
                 COALESCE((SELECT MAX(created_at) FROM checks WHERE user_id = u.id), ''),
-                COALESCE((SELECT MAX(created_at) FROM highlights WHERE user_id = u.id), '')
+                COALESCE((SELECT MAX(created_at) FROM highlights WHERE user_id = u.id), ''),
+                COALESCE((SELECT MAX(created_at) FROM note_likes WHERE user_id = u.id), '')
             ), '') AS last_active_at
         FROM users u
         WHERE u.is_admin = 0
         ORDER BY u.created_at DESC
         SQL);
     $users->execute([':since30' => $since30]);
-    $intCols = ['id', 'visit_days_30', 'checked_days', 'checked_30', 'meditation', 'thanks', 'shared', 'highlights'];
+    $intCols = ['id', 'visit_days_30', 'checked_days', 'checked_30', 'meditation', 'thanks', 'shared', 'highlights',
+        'likes_received', 'likes_given'];
     $userRows = array_map(function ($r) use ($intCols) {
         foreach ($intCols as $c) {
             $r[$c] = (int) $r[$c];
@@ -881,10 +889,34 @@ function route_admin_stats(): void
             'shared' => $one("SELECT COUNT(*) FROM notes WHERE is_public = 1 AND user_id IN {$members}"),
             'checks' => $one("SELECT COUNT(*) FROM checks WHERE user_id IN {$members}"),
             'highlights' => $one("SELECT COUNT(*) FROM highlights WHERE user_id IN {$members}"),
+            'likes' => $one("SELECT COUNT(*) FROM {$memberLikes}"),
+            'likes_7' => $one("SELECT COUNT(*) FROM {$memberLikes} WHERE substr(created_at, 1, 10) >= ?", [$since7]),
         ],
         'daily' => array_values($daily),
+        'top_liked' => top_liked_notes($memberLikes, $members),
         'users' => $userRows,
     ]);
+}
+
+/** Members' shared notes with the most hearts from members. */
+function top_liked_notes(string $memberLikes, string $members, int $limit = 5): array
+{
+    $st = db()->prepare(<<<SQL
+        SELECT n.id, n.date, n.kind, n.body, u.name AS author, COUNT(*) AS likes
+        FROM {$memberLikes} l
+        JOIN notes n ON n.id = l.note_id
+        JOIN users u ON u.id = n.user_id
+        WHERE n.user_id IN {$members}
+        GROUP BY n.id
+        ORDER BY likes DESC, n.created_at DESC
+        LIMIT {$limit}
+        SQL);
+    $st->execute();
+    return array_map(fn ($r) => [
+        'id' => (int) $r['id'],
+        'likes' => (int) $r['likes'],
+        'body' => mb_substr($r['body'], 0, 120),
+    ] + $r, $st->fetchAll());
 }
 
 function route_admin_user(): void

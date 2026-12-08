@@ -1261,6 +1261,8 @@
     { key: 'thanks', label: '감사', num: true },
     { key: 'shared', label: '공유', num: true },
     { key: 'highlights', label: '하이라이트', num: true },
+    { key: 'likes_received', label: '받은 좋아요', num: true },
+    { key: 'likes_given', label: '누른 좋아요', num: true },
   ];
 
   function renderAdmin() {
@@ -1289,11 +1291,30 @@
         ['묵상·감사 기록', t.notes, `공유 ${t.shared.toLocaleString()}`],
         ['QT 완료 체크', t.checks],
         ['하이라이트', t.highlights],
+        ['좋아요', t.likes, `최근 7일 ${t.likes_7.toLocaleString()}`],
       ]),
       h('div', { class: 'chart-grid-2' },
         h('div', { class: 'card' }, barChart({ title: '일별 활동 사용자 (최근 30일)', unit: '명', data: daily('active_users'), labelEvery: 7 })),
         h('div', { class: 'card' }, barChart({ title: '일별 작성된 기록 (최근 30일)', unit: '개', data: daily('notes'), labelEvery: 7 }))),
+      topLikedCard(s.top_liked || []),
       usersTable(s.users));
+  }
+
+  function topLikedCard(notes) {
+    return h('section', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', { class: 'card-title' }, '좋아요를 많이 받은 나눔'),
+        h('span', { class: 'muted small' }, '회원이 누른 좋아요만, 공유 중인 글만 집계해요.')),
+      notes.length === 0
+        ? h('p', { class: 'muted' }, '아직 좋아요를 받은 나눔이 없어요.')
+        : h('ol', { class: 'top-liked' }, notes.map((n) => h('li', null,
+          h('span', { class: 'like-static top-liked-count', 'aria-label': `좋아요 ${n.likes}개` }, icon('heart'), n.likes),
+          h('div', { class: 'top-liked-body' },
+            h('div', { class: 'note-meta' },
+              h('span', { class: 'author' }, n.author),
+              h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
+              h('a', { href: `#${n.date}` }, formatFullDay(n.date))),
+            h('p', { class: 'top-liked-text' }, n.body))))));
   }
 
   const dailySeries = (daily, key) => daily.map((d) => {
@@ -1594,6 +1615,27 @@
     dlg.showModal();
   }
 
+  // ---------- day rollover ----------
+  // A new day is released at 00:00 KST. An open tab learns the new date from the
+  // server at that moment (and whenever it comes back to the foreground).
+  async function refreshToday() {
+    try {
+      const me = await api('me');
+      if (me.today === state.today) return;
+      state.today = me.today;
+      renderAccount();
+      renderCalendar();
+      renderDay();
+      refreshMonth();
+    } catch { /* offline: try again on the next wake-up */ }
+  }
+
+  function scheduleMidnight() {
+    const KST = 9 * 3600e3; // Korea has no daylight saving time
+    const untilMidnight = 86400e3 - ((Date.now() + KST) % 86400e3);
+    setTimeout(() => { refreshToday(); scheduleMidnight(); }, untilMidnight + 1500);
+  }
+
   // ---------- boot ----------
   async function init() {
     ['#auth-dialog', '#qt-dialog', '#user-dialog'].forEach((s) => setupDialog($(s)));
@@ -1609,6 +1651,8 @@
     window.addEventListener('hashchange', route);
     route();
     trackVisit();
+    scheduleMidnight();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshToday(); });
   }
 
   init();

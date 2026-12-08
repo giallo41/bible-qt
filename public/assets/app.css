@@ -861,3 +861,12 @@ th[aria-sort] .sort-btn { color: var(--text); }
 .like-static { display: inline-flex; align-items: center; gap: 3px; color: var(--heart); font-weight: 600; }
 .like-static .icon { width: 13px; height: 13px; }
 .like-static .icon path { fill: currentColor; }
+
+.top-liked { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.top-liked li { display: flex; gap: 14px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--line); }
+.top-liked li:first-child { border-top: 0; padding-top: 2px; }
+.top-liked-count { min-width: 42px; font-size: .95rem; font-variant-numeric: tabular-nums; padding-top: 1px; }
+.top-liked-count .icon { width: 15px; height: 15px; }
+.top-liked-body { min-width: 0; flex: 1; }
+.top-liked-body .note-meta a { color: var(--muted); }
+.top-liked-text { margin-top: 4px; font-size: .92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
