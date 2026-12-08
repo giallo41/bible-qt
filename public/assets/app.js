@@ -31,7 +31,7 @@
     expanded: new Set(), // dates whose passage is fully shown
     sharedAll: false,
     playing: '', // date whose YouTube player is open
-    me: { tab: 'stats', stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, error: '' },
+    me: { tab: 'stats', stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { stats: null, error: '', sort: { key: 'last_active_at', dir: -1 } },
   };
 
@@ -207,7 +207,7 @@
   function route() {
     const hash = decodeURIComponent(location.hash.slice(1));
     if (hash === 'me' || hash.startsWith('me/')) {
-      const tab = { 'me/notes': 'notes', 'me/highlights': 'highlights' }[hash] || 'stats';
+      const tab = { 'me/notes': 'notes', 'me/highlights': 'highlights', 'me/awards': 'awards' }[hash] || 'stats';
       showPage('me');
       openMe(tab);
       return;
@@ -295,7 +295,7 @@
   }
 
   function resetUserCaches() {
-    state.me = { ...state.me, stats: null, notes: null, highlights: null, error: '' };
+    state.me = { ...state.me, stats: null, notes: null, highlights: null, awards: null, error: '' };
     state.admin = { ...state.admin, stats: null, error: '' };
   }
 
@@ -689,6 +689,27 @@
   }
 
   // ---------- mutations ----------
+  /** Personal stats/awards depend on notes and checks; drop them after any change. */
+  function invalidateMe() {
+    state.me.stats = null;
+    state.me.notes = null;
+    state.me.awards = null;
+  }
+
+  const AWARD_NAMES = {
+    streak: (v) => `${v}일 연속 QT`,
+    month: (v) => { const [y, m] = parts(v); return `${y}년 ${m}월 개근`; },
+    year: (v) => `${v}년 개근`,
+  };
+
+  /** Returns true when a badge toast was shown. */
+  function announceAwards(list) {
+    if (!list?.length) return false;
+    const names = list.map((a) => AWARD_NAMES[a.type]?.(a.value) ?? a.value);
+    toast(`축하해요! '${names.join("', '")}' 배지를 받았어요.`);
+    return true;
+  }
+
   async function withBusy(fn) {
     if (state.busy) return;
     state.busy = true;
@@ -706,10 +727,13 @@
     return withBusy(async () => {
       const data = await api('note_save', { body: payload });
       onSuccess();
+      invalidateMe();
       if (data.date === state.selected) state.day = data;
       renderDay();
       refreshMonth();
-      toast(data.newly_checked ? '기록했어요. QT 완료로 체크되었어요.' : payload.id ? '수정했어요.' : '기록했어요.');
+      if (!announceAwards(data.new_awards)) {
+        toast(data.newly_checked ? '기록했어요. QT 완료로 체크되었어요.' : payload.id ? '수정했어요.' : '기록했어요.');
+      }
     });
   }
 
@@ -717,6 +741,7 @@
     if (!confirm('이 기록을 삭제할까요?')) return;
     return withBusy(async () => {
       const data = await api('note_delete', { body: { id: note.id } });
+      invalidateMe();
       if (data.date === state.selected) state.day = data;
       renderDay();
       toast('삭제했어요.');
@@ -737,10 +762,11 @@
     const date = state.selected;
     return withBusy(async () => {
       const data = await api('check', { body: { date, checked } });
+      invalidateMe();
       if (state.day && state.day.date === data.date) state.day.checked = data.checked;
       renderDay();
       refreshMonth();
-      toast(data.checked ? 'QT 완료로 체크했어요.' : '체크를 해제했어요.');
+      if (!announceAwards(data.new_awards)) toast(data.checked ? 'QT 완료로 체크했어요.' : '체크를 해제했어요.');
     });
   }
 
@@ -749,6 +775,7 @@
       const data = await api('highlight_toggle', { body: { date, line } });
       if (state.day && state.day.date === data.date) state.day.highlights = data.highlights;
       state.me.highlights = null; // invalidate collection
+      state.me.stats = null;
       renderDay();
       toast(data.added ? '하이라이트에 담았어요.' : '하이라이트를 해제했어요.');
     });
@@ -844,6 +871,7 @@
       if (tab === 'stats' && !state.me.stats) state.me.stats = await api('my_stats');
       if (tab === 'notes' && !state.me.notes) await loadMyNotes(true);
       if (tab === 'highlights' && !state.me.highlights) await loadMyHighlights(true);
+      if (tab === 'awards' && !state.me.awards) state.me.awards = await api('my_awards');
       state.me.error = '';
     } catch (e) {
       state.me.error = e.message;
@@ -871,7 +899,7 @@
     if (state.view !== 'me' || !state.user) return;
     const tab = state.me.tab;
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '내 기록 메뉴' },
-      [['stats', '통계', '#me'], ['notes', '묵상·감사 기록', '#me/notes'], ['highlights', '하이라이트', '#me/highlights']]
+      [['stats', '통계', '#me'], ['awards', 'Awards', '#me/awards'], ['notes', '묵상·감사 기록', '#me/notes'], ['highlights', '하이라이트', '#me/highlights']]
         .map(([k, label, href]) => h('a', { href, class: tab === k ? 'active' : null, 'aria-current': tab === k ? 'page' : null }, label)));
 
     let body;
@@ -880,6 +908,8 @@
         h('button', { class: 'btn', type: 'button', onclick: () => openMe(tab) }, '다시 시도'));
     } else if (tab === 'stats') {
       body = state.me.stats ? meStats(state.me.stats) : loadingCard();
+    } else if (tab === 'awards') {
+      body = state.me.awards ? meAwards(state.me.awards) : loadingCard();
     } else if (tab === 'notes') {
       body = state.me.notes ? meNotes() : loadingCard();
     } else {
@@ -904,6 +934,71 @@
         ['하이라이트', t.highlights],
       ]),
       monthlyCharts(s.monthly));
+  }
+
+  // ---------- awards ----------
+  const STREAK_TIERS = { 3: 'bronze', 7: 'silver', 30: 'gold', 90: 'jade', 365: 'royal' };
+
+  function medal(tier, main, sub, { locked = false, size = '' } = {}) {
+    return h('span', { class: `medal medal-${tier}${locked ? ' is-locked' : ''}${size ? ` medal-${size}` : ''}`, 'aria-hidden': 'true' },
+      h('span', { class: 'medal-main' }, main), sub ? h('span', { class: 'medal-sub' }, sub) : null);
+  }
+
+  function progressBar(value, max, label) {
+    const pct = max ? Math.min(100, Math.round((value / max) * 100)) : 0;
+    return h('div', { class: 'award-progress' },
+      h('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': max, 'aria-valuenow': value, 'aria-label': label },
+        h('span', { style: `width:${pct}%` })),
+      h('span', { class: 'award-progress-text' }, label));
+  }
+
+  function meAwards(a) {
+    const streakCards = a.streak_badges.map((b) => {
+      const earned = b.count > 0;
+      const left = b.days - b.progress;
+      return h('li', { class: `award${earned ? '' : ' is-locked'}` },
+        medal(STREAK_TIERS[b.days], b.days, '일', { locked: !earned }),
+        h('div', { class: 'award-body' },
+          h('strong', { class: 'award-name' }, `${b.days}일 연속 QT`),
+          h('span', { class: 'award-count' }, earned ? `× ${b.count.toLocaleString()}회 달성` : '아직 달성 전'),
+          earned ? h('span', { class: 'award-meta' }, `최근 ${formatFullDay(b.last_at)}`) : null,
+          progressBar(b.progress, b.days, a.streak.current ? `다음 달성까지 ${left}일` : `${b.days}일 연속하면 달성`)));
+    });
+
+    const mp = a.month_progress;
+    const [mpY, mpM] = parts(mp.ym);
+    const yp = a.year_progress;
+    const monthChips = a.months.length
+      ? h('ul', { class: 'chip-medals' }, a.months.map((ym) => {
+        const [y, m] = parts(ym);
+        return h('li', null, medal('month', `${m}월`, String(y), { size: 'sm' }), h('span', null, `${y}년 ${m}월`));
+      }))
+      : h('p', { class: 'muted small' }, '아직 개근한 달이 없어요. 한 달 동안 매일 QT를 완료하면 받을 수 있어요.');
+    const yearChips = a.years.length
+      ? h('ul', { class: 'chip-medals' }, a.years.map((y) => h('li', null, medal('year', y, '개근', { size: 'sm' }), h('span', null, `${y}년`))))
+      : h('p', { class: 'muted small' }, '1년 365일 모두 QT를 완료하면 받을 수 있어요.');
+
+    const earnedTotal = a.streak_badges.reduce((n, b) => n + b.count, 0) + a.months.length + a.years.length;
+    return h('div', { class: 'stack' },
+      statTiles([
+        ['받은 배지', `${earnedTotal.toLocaleString()}개`],
+        ['현재 연속', `${a.streak.current}일`],
+        ['최장 연속', `${a.streak.longest}일`],
+        ['개근한 달', `${a.months.length}개월`],
+      ]),
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h2', { class: 'card-title' }, '연속 QT 배지'),
+          h('span', { class: 'muted small' }, '연속한 날수만큼 반복해서 받아요. 예: 9일 연속이면 3일 배지 3회')),
+        h('ul', { class: 'award-grid' }, streakCards)),
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '월 개근 배지'), h('span', { class: 'count-pill' }, `${a.months.length}개`)),
+        progressBar(mp.checked, mp.days, `${mpY}년 ${mpM}월 진행 ${mp.checked} / ${mp.days}일`),
+        monthChips),
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '연 개근 배지'), h('span', { class: 'count-pill' }, `${a.years.length}개`)),
+        progressBar(yp.checked, yp.days, `${yp.year}년 진행 ${yp.checked} / ${yp.days}일`),
+        yearChips));
   }
 
   function meNotes() {
