@@ -118,6 +118,7 @@
     up: '<path d="M6 15l6-6 6 6"/>',
     marker: '<path d="M4 20h7M14.5 4.5l5 5L10 19H5v-5z"/>',
     user: '<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20a7.5 7.5 0 0115 0"/>',
+    download: '<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/>',
     heart: '<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0112 7.2a4.3 4.3 0 017.5 2.6C19.5 15.4 12 20 12 20z"/>',
   };
@@ -1182,10 +1183,46 @@
           likeCount(n)),
         h('p', { class: 'note-body' }, n.body))))
       : h('p', { class: 'muted empty-pad' }, '아직 작성한 기록이 없어요. 오늘의 말씀을 읽고 첫 묵상을 남겨 보세요.');
+    const kindLabel = { meditation: '묵상', thanks: '감사' }[state.me.notesKind] || '묵상·감사';
+    const exportBar = notes.length ? h('div', { class: 'export-bar' },
+      h('span', { class: 'muted small' }, `${kindLabel} 기록 전체를 파일로 받기`),
+      h('div', { class: 'export-actions' },
+        h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => downloadNotes('xlsx', e.currentTarget) }, icon('download'), '엑셀 (.xlsx)'),
+        h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => downloadNotes('docx', e.currentTarget) }, icon('download'), '워드 (.docx)'))) : null;
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '묵상·감사 기록'), filter),
+      exportBar,
       list,
       state.me.notesMore ? moreButton(async () => { await loadMyNotes(false); renderMe(); }) : null);
+  }
+
+  /** Download all my notes (current kind filter) as an Excel or Word file. */
+  async function downloadNotes(format, btn) {
+    btn.disabled = true;
+    try {
+      const params = new URLSearchParams({ r: 'export_notes', format });
+      if (state.me.notesKind) params.set('kind', state.me.notesKind);
+      const res = await fetch(`${API_URL}?${params}`, { credentials: 'same-origin' });
+      if (!res.ok) {
+        let message = '파일을 만들지 못했어요.';
+        try { message = (await res.json()).error || message; } catch { /* not JSON */ }
+        throw new Error(message);
+      }
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const match = disposition.match(/filename\*=UTF-8''([^;]+)/);
+      const name = match ? decodeURIComponent(match[1]) : `BibleQT_기록.${format}`;
+      const url = URL.createObjectURL(await res.blob());
+      const a = h('a', { href: url, download: name, hidden: true });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast('파일을 내려받았어요.');
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   function meHighlights() {
