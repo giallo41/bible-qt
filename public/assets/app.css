@@ -1050,3 +1050,23 @@ th[aria-sort] .sort-btn { color: var(--text); }
 .sent-box strong { word-break: break-all; }
 .sent-box ul { margin: 10px 0 0; padding-left: 1.2em; color: var(--muted); font-size: .85rem; }
 .sent-box li + li { margin-top: 4px; }
+
+/* ================= v12: commentary images ================= */
+.md-figure { margin: 14px 0; text-align: center; }
+.md-figure:first-child { margin-top: 0; }
+.md-img-link { display: inline-block; max-width: 100%; line-height: 0; border-radius: 12px; }
+.md img { display: block; max-width: 100%; width: auto; height: auto; max-height: min(70vh, 560px); border-radius: 12px; background: var(--surface-2); }
+.md p img { max-height: 240px; }
+.md p .md-img-link { display: inline-block; vertical-align: middle; margin: 4px 0; }
+.md-figure figcaption { margin-top: 6px; font-size: .82rem; color: var(--muted); text-align: center; }
+.md-img-broken {
+  display: inline-block;
+  padding: 8px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: .85rem;
+}
+.md-status { font-size: .78rem; color: var(--primary); font-weight: 600; }
+.md-status:empty { display: none; }
+textarea.drop-target { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); background: var(--primary-soft); }

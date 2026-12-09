@@ -184,7 +184,9 @@
     url.searchParams.set('r', route);
     if (params) for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     const opts = { method: body ? 'POST' : 'GET', credentials: 'same-origin', headers: { 'X-Requested-With': 'fetch' } };
-    if (body) {
+    if (body instanceof FormData) {
+      opts.body = body; // multipart upload; the browser sets the boundary
+    } else if (body) {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
@@ -546,15 +548,39 @@
   // ever parsed, so a commentary can't inject markup. Supported:
   //   # 큰 제목  ## 제목  ### 작은 제목   **굵게**  *기울임*  ==형광펜==  ~~취소선~~
   //   - 목록   1. 번호 목록   > 인용   --- 구분선   [글자](https://…)   \* 기호 그대로
-  const MD_INLINE = /\\([\\*=~_[\]()#>`-])|\*\*(.+?)\*\*|==(.+?)==|~~(.+?)~~|\*(?=\S)(.+?)\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  //   ![설명](https://…/그림.jpg) 또는 올린 이미지(uploads/…), 한 줄에 이미지 주소만 붙여도 이미지
+  const MD_INLINE = /\\([\\*=~_[\]()#>`!-])|!\[([^\]\n]*)\]\(([^\s)]+)\)|\*\*(.+?)\*\*|==(.+?)==|~~(.+?)~~|\*(?=\S)(.+?)\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  const MD_UPLOAD = /^uploads\/\d{4}\/\d{2}\/[a-f0-9]{16,40}\.(?:jpg|png|gif|webp)$/;
+  const MD_IMAGE_URL = /^https:\/\/[^\s<>"']+\.(?:jpe?g|png|gif|webp|avif|bmp)(?:[?#][^\s<>"']*)?$/i;
+  const MD_IMAGE_LINE = /^\s*(?:!\[([^\]\n]*)\]\(([^\s)]+)\)|(https:\/\/\S+))\s*$/;
+
+  /** Only our own uploads and https images; anything else stays text. */
+  function mdImageSrc(url) {
+    if (MD_UPLOAD.test(url)) return url;
+    try {
+      const u = new URL(url);
+      return u.protocol === 'https:' ? u.href : null;
+    } catch { return null; }
+  }
+
+  function mdImage(src, alt) {
+    const img = h('img', { src, alt: alt || '해설 이미지', decoding: 'async', referrerpolicy: 'no-referrer' });
+    const link = h('a', { href: src, target: '_blank', rel: 'noopener noreferrer', class: 'md-img-link', title: '원본 보기' }, img);
+    img.addEventListener('error', () => {
+      link.replaceWith(h('a', { href: src, target: '_blank', rel: 'noopener noreferrer', class: 'md-img-broken' }, '이미지를 불러올 수 없어요 (링크 열기)'));
+    }, { once: true });
+    return link;
+  }
 
   function mdInline(text) {
     const out = [];
     let last = 0;
     for (const m of text.matchAll(MD_INLINE)) {
       if (m.index > last) out.push(text.slice(last, m.index));
-      const [, esc, bold, mark, strike, em, linkText, href] = m;
+      const [, esc, imgAlt, imgUrl, bold, mark, strike, em, linkText, href] = m;
+      const imgSrc = imgUrl !== undefined ? mdImageSrc(imgUrl) : null;
       if (esc !== undefined) out.push(esc);
+      else if (imgUrl !== undefined) out.push(imgSrc ? mdImage(imgSrc, imgAlt) : m[0]);
       else if (bold !== undefined) out.push(h('strong', null, mdInline(bold)));
       else if (mark !== undefined) out.push(h('mark', null, mdInline(mark)));
       else if (strike !== undefined) out.push(h('s', null, mdInline(strike)));
@@ -586,6 +612,15 @@
       const line = lines[i];
       let m;
       if (!line.trim()) { flush(); continue; }
+      if ((m = line.match(MD_IMAGE_LINE))) {
+        const [, alt, url, bare] = m;
+        const src = bare ? (MD_IMAGE_URL.test(bare) ? bare : null) : mdImageSrc(url);
+        if (src) {
+          flush();
+          out.push(h('figure', { class: 'md-figure' }, mdImage(src, alt), alt ? h('figcaption', null, alt) : null));
+          continue;
+        }
+      }
       if ((m = line.match(/^(#{1,3})\s+(.+?)\s*#*\s*$/))) {
         flush();
         out.push(h(`h${m[1].length + 2}`, { class: `md-h${m[1].length}` }, mdInline(m[2])));
@@ -633,10 +668,19 @@
       },
     }, expanded ? '접기' : '더보기', icon(expanded ? 'up' : 'down'));
     if (!expanded) {
-      requestAnimationFrame(() => {
+      const measure = () => {
         if (!body.isConnected) return;
         if (body.scrollHeight > body.clientHeight + 2) toggle.hidden = false;
         else body.classList.remove('collapsed');
+      };
+      requestAnimationFrame(() => {
+        // Images change the height once loaded: decide after they settle (or fail).
+        const pending = [...body.querySelectorAll('img')].filter((i) => !i.complete);
+        if (!pending.length || body.scrollHeight > body.clientHeight + 2) { measure(); return; }
+        Promise.all(pending.map((i) => new Promise((r) => {
+          i.addEventListener('load', r, { once: true });
+          i.addEventListener('error', r, { once: true });
+        }))).then(() => requestAnimationFrame(measure));
       });
     }
     return h('section', { class: 'card commentary', 'aria-label': '본문 해설' },
@@ -2222,6 +2266,7 @@
     { label: '목록', title: '목록 (- )', line: '- ' },
     { label: '번호', title: '번호 목록 (1. )', line: 'n' },
     { label: '인용', title: '인용 (> )', line: '> ' },
+    { label: '이미지', title: '이미지 올리기 (붙여넣기·끌어다 놓기도 돼요)', image: true, cls: 'md-tool-img' },
   ];
 
   function commentaryField(value) {
@@ -2238,7 +2283,50 @@
     };
     previewBtn.onclick = () => showPreview(preview.hidden);
 
+    // Images: pick, paste or drop -> upload -> "![](uploads/…)" on its own line at the cursor.
+    const status = h('span', { class: 'md-status', role: 'status' });
+    const picker = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/gif,image/webp', multiple: true, hidden: true });
+    const insertBlock = (text) => {
+      const { selectionStart: a, selectionEnd: b, value: v } = ta;
+      const before = a > 0 && v[a - 1] !== '\n' ? '\n' : '';
+      const after = v[b] === '\n' ? '' : '\n';
+      ta.setRangeText(before + text + after, a, b, 'end');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const uploadImages = async (files) => {
+      const images = [...files].filter((f) => /^image\/(jpeg|png|gif|webp)$/.test(f.type));
+      if (!images.length) { toast('JPG, PNG, GIF, WebP 이미지만 올릴 수 있어요.'); return; }
+      for (const [i, file] of images.entries()) {
+        if (file.size > 15 * 1024 * 1024) { toast(`${file.name}: 15MB 이하로 올려 주세요.`); continue; }
+        status.textContent = `이미지 올리는 중… ${images.length > 1 ? `(${i + 1}/${images.length})` : ''}`;
+        const fd = new FormData();
+        fd.append('image', file);
+        try {
+          const data = await api('qt_image_upload', { body: fd });
+          insertBlock(`![](${data.url})`);
+        } catch (ex) {
+          toast(ex.message);
+        }
+      }
+      status.textContent = '';
+    };
+    picker.addEventListener('change', () => { if (picker.files.length) uploadImages(picker.files); picker.value = ''; });
+    ta.addEventListener('paste', (e) => {
+      const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
+      if (files.length) { e.preventDefault(); uploadImages(files); }
+    });
+    ta.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); ta.classList.add('drop-target'); } });
+    ta.addEventListener('dragleave', () => ta.classList.remove('drop-target'));
+    ta.addEventListener('drop', (e) => {
+      ta.classList.remove('drop-target');
+      if (!e.dataTransfer.files.length) return;
+      e.preventDefault();
+      ta.focus();
+      uploadImages(e.dataTransfer.files);
+    });
+
     const apply = (tool) => {
+      if (tool.image) { picker.click(); return; }
       const { selectionStart: a, selectionEnd: b, value: v } = ta;
       ta.focus();
       if (tool.wrap) {
@@ -2268,14 +2356,17 @@
         onmousedown: (e) => e.preventDefault(), // keep the textarea selection
         onclick: () => apply(t),
       }, t.cls === 'md-tool-mark' ? h('span', null, t.label) : t.label)),
+      picker,
       h('span', { class: 'spacer' }),
+      status,
       previewBtn);
 
     const wrap = h('div', { class: 'field' },
       h('label', { for: 'f-commentary' }, '본문 해설'),
       h('div', { class: 'md-editor' }, toolbar, ta, preview),
       h('span', { class: 'hint' },
-        `빈 줄로 문단을 나눕니다. 마크다운 사용 가능: # 큰 제목, ## 소제목, **굵게**, ==형광펜==, *기울임*, - 목록, 1. 번호, > 인용. ${COMMENTARY_PREVIEW_LINES}줄이 넘으면 '더보기'로 접혀요.`));
+        `빈 줄로 문단을 나눕니다. 마크다운 사용 가능: # 큰 제목, ## 소제목, **굵게**, ==형광펜==, *기울임*, - 목록, 1. 번호, > 인용. `
+        + `이미지는 [이미지] 버튼·붙여넣기·끌어다 놓기로 올리거나, 이미지 주소(https://…jpg 등)를 한 줄에 붙여 넣으세요. ${COMMENTARY_PREVIEW_LINES}줄이 넘으면 '더보기'로 접혀요.`));
     // Draft restore / revert refills the textarea: return to edit mode.
     queueMicrotask(() => ta.form?.addEventListener('md-refresh', () => showPreview(false)));
     return wrap;
