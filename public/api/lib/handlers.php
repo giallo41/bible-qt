@@ -30,6 +30,7 @@ function handle_request(): void
         'POST' => [
             'register' => 'route_register',
             'login' => 'route_login',
+            'password_forgot' => 'route_password_forgot',
             'logout' => 'route_logout',
             'note_save' => 'route_note_save',
             'note_delete' => 'route_note_delete',
@@ -394,19 +395,34 @@ function route_login(): void
         fail('로그인 시도가 너무 많습니다. 15분 후 다시 시도해 주세요.', 429);
     }
 
-    $st = $db->prepare('SELECT id, email, name, is_admin, password_hash, token_version, must_change_password FROM users WHERE email = ?');
+    $st = $db->prepare('SELECT id, email, name, is_admin, password_hash, token_version, must_change_password,
+        temp_password_hash, temp_password_expires FROM users WHERE email = ?');
     $st->execute([$email]);
     $u = $st->fetch() ?: null;
     // Verify against a dummy hash when the user doesn't exist to keep timing similar.
     $hash = $u['password_hash'] ?? '$2y$10$4PTM6091nJW/HzJM9YH2BOxB2C1y/VvwIato2EQU1qQUOT0fz.xi6';
-    if (!password_verify($password, $hash) || $u === null) {
+    $ok = password_verify($password, $hash) && $u !== null;
+    // An emailed temporary password also works until it expires.
+    $viaTemp = !$ok && $u !== null && $u['temp_password_hash'] !== null
+        && (int) $u['temp_password_expires'] >= time()
+        && password_verify($password, $u['temp_password_hash']);
+    if (!$ok && !$viaTemp) {
         $db->prepare('DELETE FROM login_failures WHERE at < ?')->execute([time() - 86400]);
         $db->prepare('INSERT INTO login_failures (email, at) VALUES (?, ?)')->execute([$email, time()]);
         fail('이메일 또는 비밀번호가 올바르지 않습니다.', 401);
     }
     $db->prepare('DELETE FROM login_failures WHERE email = ?')->execute([$email]);
     $db->prepare('UPDATE users SET last_login_at = ? WHERE id = ?')->execute([now(), $u['id']]);
-    if (password_needs_rehash($u['password_hash'], PASSWORD_DEFAULT)) {
+    if ($viaTemp) {
+        // The temporary password becomes the password (signing out other sessions),
+        // and the member is asked to choose a new one right away.
+        $u['token_version'] = set_password((int) $u['id'], $password, true);
+        $u['must_change_password'] = 1;
+    } elseif ($u['temp_password_hash'] !== null) {
+        // They remembered their password: the emailed one is no longer needed.
+        $db->prepare('UPDATE users SET temp_password_hash = NULL, temp_password_expires = NULL WHERE id = ?')->execute([$u['id']]);
+    }
+    if (!$viaTemp && password_needs_rehash($u['password_hash'], PASSWORD_DEFAULT)) {
         $db->prepare('UPDATE users SET password_hash = ? WHERE id = ?')
             ->execute([password_hash($password, PASSWORD_DEFAULT), $u['id']]);
     }
@@ -727,7 +743,8 @@ function check_new_password(mixed $password): void
 /** Store a new password and sign out every session of the account (but keep this one if given). */
 function set_password(int $uid, string $password, bool $temporary): int
 {
-    db()->prepare('UPDATE users SET password_hash = ?, must_change_password = ?, token_version = token_version + 1 WHERE id = ?')
+    db()->prepare('UPDATE users SET password_hash = ?, must_change_password = ?, token_version = token_version + 1,
+        temp_password_hash = NULL, temp_password_expires = NULL WHERE id = ?')
         ->execute([password_hash($password, PASSWORD_DEFAULT), $temporary ? 1 : 0, $uid]);
     $st = db()->prepare('SELECT token_version FROM users WHERE id = ?');
     $st->execute([$uid]);
@@ -829,15 +846,131 @@ function route_admin_member_update(): void
     json_out(['ok' => true]);
 }
 
-/** Issue a one-time temporary password; the member must change it after signing in. */
-function route_admin_member_reset_password(): void
+/** 10 characters from an alphabet without look-alikes (0/O, 1/l/I). */
+function make_temp_password(): string
 {
-    $m = member_target(require_admin());
     $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
     $temp = '';
     for ($i = 0; $i < 10; $i++) {
         $temp .= $alphabet[random_int(0, strlen($alphabet) - 1)];
     }
+    return $temp;
+}
+
+// ---------- forgot password (temporary password by email) ----------
+
+const MAIL_FROM = 'admin@bibleqt.org';
+const MAIL_FROM_NAME = 'BibleQT';
+const TEMP_PASSWORD_TTL = 3600;       // emailed temporary password is valid for 1 hour
+const RESET_EMAIL_COOLDOWN = 120;     // at most one mail per address every 2 minutes
+const RESET_EMAIL_DAILY = 5;          // and 5 per address per day
+const RESET_IP_HOURLY = 10;           // requests per browser IP per hour
+
+/** Public URL of this instance (production root or a staging sub-path). */
+function site_url(): string
+{
+    $base = trim(dirname($_SERVER['SCRIPT_NAME'] ?? '/api/index.php', 2), '/');
+    $host = preg_match('/^[A-Za-z0-9.-]+(:\d+)?$/', $_SERVER['HTTP_HOST'] ?? '') ? $_SERVER['HTTP_HOST'] : 'bibleqt.org';
+    return 'https://' . $host . '/' . ($base === '' ? '' : $base . '/');
+}
+
+/**
+ * Plain-text UTF-8 mail from admin@bibleqt.org through the host's sendmail (qmail).
+ * The domain's SPF record authorises this server. A staging copy also writes each
+ * message to data/mail-outbox-<instance>.log and only really sends to @bibleqt.org.
+ */
+function send_mail(string $to, string $subject, string $body): bool
+{
+    if (!filter_var($to, FILTER_VALIDATE_EMAIL) || preg_match('/[\r\n]/', $to)) {
+        return false;
+    }
+    $headers = implode("\r\n", [
+        'From: ' . MAIL_FROM_NAME . ' <' . MAIL_FROM . '>',
+        'Reply-To: ' . MAIL_FROM,
+        'Date: ' . date('r'),
+        'Message-ID: <' . bin2hex(random_bytes(12)) . '@bibleqt.org>',
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=UTF-8',
+        'Content-Transfer-Encoding: base64',
+    ]);
+    $encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
+    if (instance_suffix() !== '') {
+        file_put_contents(data_dir() . '/mail-outbox' . instance_suffix() . '.log',
+            json_encode(['at' => now(), 'to' => $to, 'subject' => $subject, 'body' => $body], JSON_UNESCAPED_UNICODE) . "\n",
+            FILE_APPEND | LOCK_EX);
+        if (!str_ends_with(strtolower($to), '@bibleqt.org')) {
+            return true;
+        }
+    }
+    return mail($to, $encodedSubject, chunk_split(base64_encode($body)), $headers, '-f' . MAIL_FROM);
+}
+
+function route_password_forgot(): void
+{
+    $email = email_in();
+    $db = db();
+    $now = time();
+    $db->prepare('DELETE FROM password_reset_requests WHERE at < ?')->execute([$now - 86400]);
+    $ip = hash('sha256', ($_SERVER['REMOTE_ADDR'] ?? '') . '|' . date('Y-m-d') . '|' . data_dir());
+    $count = function (string $sql, array $p) use ($db): int {
+        $st = $db->prepare($sql);
+        $st->execute($p);
+        return (int) $st->fetchColumn();
+    };
+    if ($count('SELECT COUNT(*) FROM password_reset_requests WHERE ip = ? AND at > ?', [$ip, $now - 3600]) >= RESET_IP_HOURLY) {
+        fail('요청이 너무 많아요. 잠시 후 다시 시도해 주세요.', 429);
+    }
+    $recent = $count('SELECT COUNT(*) FROM password_reset_requests WHERE email = ? AND at > ?', [$email, $now - RESET_EMAIL_COOLDOWN]);
+    $today = $count('SELECT COUNT(*) FROM password_reset_requests WHERE email = ?', [$email]);
+    $db->prepare('INSERT INTO password_reset_requests (email, ip, at) VALUES (?, ?, ?)')->execute([$email, $ip, $now]);
+
+    // The same answer whether or not the address is registered.
+    $answer = ['ok' => true, 'ttl_minutes' => intdiv(TEMP_PASSWORD_TTL, 60)];
+    if ($recent > 0 || $today >= RESET_EMAIL_DAILY) {
+        json_out($answer);
+    }
+    $st = $db->prepare('SELECT id, name, email FROM users WHERE email = ?');
+    $st->execute([$email]);
+    $u = $st->fetch();
+    if (!$u) {
+        json_out($answer);
+    }
+
+    $temp = make_temp_password();
+    $expires = $now + TEMP_PASSWORD_TTL;
+    $db->prepare('UPDATE users SET temp_password_hash = ?, temp_password_expires = ? WHERE id = ?')
+        ->execute([password_hash($temp, PASSWORD_DEFAULT), $expires, $u['id']]);
+    $until = date('n월 j일 H:i', $expires);
+    $minutes = intdiv(TEMP_PASSWORD_TTL, 60);
+    $site = site_url();
+    $body = <<<TXT
+        {$u['name']}님, 안녕하세요.
+        BibleQT에서 비밀번호 찾기를 요청하셔서 임시 비밀번호를 보내 드립니다.
+
+        임시 비밀번호: {$temp}
+
+        · 이 임시 비밀번호는 {$until}(한국 시간)까지 {$minutes}분 동안 쓸 수 있어요.
+        · 로그인하면 바로 새 비밀번호로 바꾸도록 안내해 드려요.
+        · 비밀번호 찾기를 요청하지 않으셨다면 이 메일은 무시하셔도 됩니다.
+          기존 비밀번호는 그대로 쓸 수 있어요.
+
+        로그인하기: {$site}
+
+        BibleQT 드림
+        TXT;
+    if (!send_mail($u['email'], '[BibleQT] 임시 비밀번호 안내', $body)) {
+        $db->prepare('UPDATE users SET temp_password_hash = NULL, temp_password_expires = NULL WHERE id = ?')->execute([$u['id']]);
+        error_log('BibleQT: temporary password mail failed for user ' . $u['id']);
+        fail('메일을 보내지 못했어요. 잠시 후 다시 시도하거나 관리자에게 문의해 주세요.', 502);
+    }
+    json_out($answer);
+}
+
+/** Issue a one-time temporary password; the member must change it after signing in. */
+function route_admin_member_reset_password(): void
+{
+    $m = member_target(require_admin());
+    $temp = make_temp_password();
     set_password((int) $m['id'], $temp, true);
     db()->prepare('DELETE FROM login_failures WHERE email = ?')->execute([strtolower($m['email'])]);
     json_out(['temp_password' => $temp, 'email' => $m['email']]);

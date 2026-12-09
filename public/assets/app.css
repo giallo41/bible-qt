@@ -1026,3 +1026,27 @@ th[aria-sort] .sort-btn { color: var(--text); }
 }
 .draft-notice[hidden] { display: none; }
 .draft-warn { color: var(--danger); }
+
+/* ================= v11: forgot password ================= */
+.link-btn {
+  font: inherit;
+  padding: 4px 2px;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.sent-box {
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  background: var(--primary-soft);
+  font-size: .92rem;
+  line-height: 1.6;
+}
+.sent-box strong { word-break: break-all; }
+.sent-box ul { margin: 10px 0 0; padding-left: 1.2em; color: var(--muted); font-size: .85rem; }
+.sent-box li + li { margin-top: 4px; }

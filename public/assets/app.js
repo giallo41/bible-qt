@@ -36,7 +36,7 @@
     liking: new Set(), // note ids with a like request in flight
     me: { tab: 'stats', stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
-    mustChangePassword: false, // signed in with a temporary password from an admin
+    mustChangePassword: false, // signed in with a temporary password (emailed or from an admin)
   };
 
   function readSharePref() {
@@ -1694,9 +1694,10 @@
     return h('button', { class: 'icon-btn', type: 'button', 'aria-label': '닫기', onclick: () => dlg.close() }, icon('close'));
   }
 
-  function openAuth(mode) {
+  function openAuth(mode, prefillEmail = '') {
     const dlg = $('#auth-dialog');
     const render = () => {
+      if (mode === 'forgot') { renderForgot(); return; }
       const isLogin = mode === 'login';
       const err = h('p', { class: 'form-error', role: 'alert' });
       const submit = h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, isLogin ? '로그인' : '가입하기');
@@ -1711,7 +1712,10 @@
             dlg.close();
             state.mustChangePassword = !!data.must_change_password;
             afterSignIn(data.user, isLogin ? `${data.user.name}님, 환영해요.` : `가입을 환영해요, ${data.user.name}님!`);
-            if (state.mustChangePassword) openAccount();
+            if (state.mustChangePassword) {
+              openAccount();
+              toast('임시 비밀번호로 로그인했어요. 새 비밀번호로 바꿔 주세요.');
+            }
           } catch (ex) {
             err.textContent = ex.message;
           } finally {
@@ -1721,7 +1725,7 @@
       },
       isLogin ? null : field('이름', h('input', { type: 'text', name: 'name', autocomplete: 'nickname', maxlength: 30, required: true }),
         '나눔을 공유하면 이 이름이 함께 보여요.'),
-      field('이메일', h('input', { type: 'email', name: 'email', autocomplete: 'email', inputmode: 'email', required: true })),
+      field('이메일', h('input', { type: 'email', name: 'email', autocomplete: 'email', inputmode: 'email', required: true, value: prefillEmail || null })),
       field('비밀번호', h('input', {
         type: 'password',
         name: 'password',
@@ -1731,7 +1735,11 @@
       }), isLogin ? null : '8자 이상'),
       err,
       submit,
-      isLogin ? h('p', { class: 'muted small form-foot' }, '비밀번호를 잊으셨나요? 관리자에게 임시 비밀번호를 요청해 주세요.') : null);
+      isLogin ? h('p', { class: 'small form-foot' }, h('button', {
+        class: 'link-btn',
+        type: 'button',
+        onclick: () => { prefillEmail = form.elements.email.value.trim(); mode = 'forgot'; render(); },
+      }, '비밀번호를 잊으셨나요?')) : null);
 
       const tab = (m, label) => h('button', {
         type: 'button',
@@ -1746,8 +1754,53 @@
           h('div', { class: 'tabs', role: 'tablist' }, tab('login', '로그인'), tab('register', '회원가입')),
           closeButton(dlg)),
         form));
-      requestAnimationFrame(() => form.querySelector('input')?.focus());
+      requestAnimationFrame(() => (prefillEmail && isLogin ? form.elements.password : form.querySelector('input'))?.focus());
     };
+
+    // Forgot password: a temporary password is emailed to the sign-up address.
+    const renderForgot = () => {
+      const err = h('p', { class: 'form-error', role: 'alert' });
+      const emailInput = h('input', { type: 'email', name: 'email', autocomplete: 'email', inputmode: 'email', required: true, value: prefillEmail || null });
+      const submit = h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, '임시 비밀번호 받기');
+      const back = h('p', { class: 'small form-foot' }, h('button', {
+        class: 'link-btn', type: 'button', onclick: () => { mode = 'login'; render(); },
+      }, '로그인으로 돌아가기'));
+      const body = h('div', { class: 'dialog-body' });
+      const form = h('form', {
+        class: 'form',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          err.textContent = '';
+          submit.disabled = true;
+          try {
+            const data = await api('password_forgot', { body: { email: emailInput.value } });
+            prefillEmail = emailInput.value.trim();
+            body.replaceChildren(
+              h('div', { class: 'dialog-head' }, h('h2', null, '메일을 확인해 주세요'), closeButton(dlg)),
+              h('div', { class: 'sent-box', role: 'status' },
+                h('p', null, h('strong', null, prefillEmail), '(으)로 가입된 계정이 있으면 임시 비밀번호를 보냈어요.'),
+                h('ul', null,
+                  h('li', null, '메일이 보이지 않으면 스팸함도 확인해 주세요. 보내는 사람: admin@bibleqt.org'),
+                  h('li', null, `임시 비밀번호는 ${data.ttl_minutes}분 동안 쓸 수 있어요. 로그인하면 바로 새 비밀번호로 바꾸도록 안내해 드려요.`),
+                  h('li', null, '기존 비밀번호가 생각나면 그대로 로그인해도 돼요.'))),
+              h('button', { class: 'btn btn-primary btn-block', type: 'button', onclick: () => { mode = 'login'; render(); } }, '로그인하기'));
+          } catch (ex) {
+            err.textContent = ex.message;
+            submit.disabled = false;
+          }
+        },
+      },
+      h('p', { class: 'muted small' }, '가입할 때 입력한 이메일을 적어 주세요. 그 주소로 임시 비밀번호를 보내 드려요.'),
+      field('이메일', emailInput),
+      err, submit, back);
+      body.append(
+        h('div', { class: 'dialog-head' }, h('h2', null, '비밀번호 찾기'), closeButton(dlg)),
+        form);
+      dlg.setAttribute('aria-label', '비밀번호 찾기');
+      dlg.replaceChildren(body);
+      requestAnimationFrame(() => emailInput.focus());
+    };
+
     render();
     if (!dlg.open) dlg.showModal();
   }
@@ -1855,7 +1908,7 @@
         h('div', null, h('h2', null, '내 계정'), headEmail),
         closeButton(dlg)),
       state.mustChangePassword ? h('div', { class: 'notice', role: 'status' },
-        '관리자가 발급한 임시 비밀번호로 로그인했어요. 새 비밀번호로 바꿔 주세요.') : null,
+        h('strong', null, '임시 비밀번호로 로그인했어요.'), ' 계정을 안전하게 지키려면 지금 새 비밀번호로 바꿔 주세요. 아래 "임시 비밀번호" 칸에는 방금 로그인할 때 쓴 비밀번호를 넣으면 돼요.') : null,
       state.mustChangePassword ? null : nameForm,
       state.mustChangePassword ? null : emailForm,
       pwForm,
@@ -1957,7 +2010,7 @@
     }, '임시 비밀번호 발급');
     const resetSection = h('div', { class: 'account-section' },
       h('h3', { class: 'section-title' }, '비밀번호 초기화'),
-      h('p', { class: 'muted small' }, '메일 발송 기능이 없어서, 발급된 임시 비밀번호를 회원에게 직접 전달해 주세요.'),
+      h('p', { class: 'muted small' }, '여기서 발급한 임시 비밀번호는 메일로 가지 않으니 회원에게 직접 전달해 주세요. (회원이 로그인 창의 "비밀번호를 잊으셨나요?"로 직접 메일을 받을 수도 있어요.)'),
       h('div', { class: 'form-actions' }, resetBtn),
       resetOut);
 
