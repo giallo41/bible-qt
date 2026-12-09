@@ -37,6 +37,7 @@ function handle_request(): void
             'check' => 'route_check',
             'qt_save' => 'route_qt_save',
             'qt_delete' => 'route_qt_delete',
+            'qt_image_upload' => 'route_qt_image_upload',
             'highlight_toggle' => 'route_highlight_toggle',
             'highlight_delete' => 'route_highlight_delete',
             'note_unshare' => 'route_note_unshare',
