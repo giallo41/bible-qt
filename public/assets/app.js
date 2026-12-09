@@ -541,13 +541,86 @@
     return cards;
   }
 
+  // ---------- Markdown (commentary) ----------
+  // A small, safe subset. Everything becomes DOM nodes built with h(); no HTML is
+  // ever parsed, so a commentary can't inject markup. Supported:
+  //   # 큰 제목  ## 제목  ### 작은 제목   **굵게**  *기울임*  ==형광펜==  ~~취소선~~
+  //   - 목록   1. 번호 목록   > 인용   --- 구분선   [글자](https://…)   \* 기호 그대로
+  const MD_INLINE = /\\([\\*=~_[\]()#>`-])|\*\*(.+?)\*\*|==(.+?)==|~~(.+?)~~|\*(?=\S)(.+?)\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+
+  function mdInline(text) {
+    const out = [];
+    let last = 0;
+    for (const m of text.matchAll(MD_INLINE)) {
+      if (m.index > last) out.push(text.slice(last, m.index));
+      const [, esc, bold, mark, strike, em, linkText, href] = m;
+      if (esc !== undefined) out.push(esc);
+      else if (bold !== undefined) out.push(h('strong', null, mdInline(bold)));
+      else if (mark !== undefined) out.push(h('mark', null, mdInline(mark)));
+      else if (strike !== undefined) out.push(h('s', null, mdInline(strike)));
+      else if (em !== undefined) out.push(h('em', null, mdInline(em)));
+      else out.push(h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, mdInline(linkText)));
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) out.push(text.slice(last));
+    return out;
+  }
+
+  /** Lines of one paragraph, joined with line breaks (single newlines are kept, as before Markdown). */
+  function mdLines(lines) {
+    return lines.flatMap((line, i) => (i ? [h('br'), ...mdInline(line)] : mdInline(line)));
+  }
+
+  function renderMarkdown(src) {
+    const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+    const out = [];
+    let para = [];
+    let list = null; // { tag, items, start }
+    const flushPara = () => { if (para.length) out.push(h('p', null, mdLines(para))); para = []; };
+    const flushList = () => {
+      if (list) out.push(h(list.tag, list.tag === 'ol' && list.start !== 1 ? { start: list.start } : null, list.items.map((t) => h('li', null, mdInline(t)))));
+      list = null;
+    };
+    const flush = () => { flushPara(); flushList(); };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      let m;
+      if (!line.trim()) { flush(); continue; }
+      if ((m = line.match(/^(#{1,3})\s+(.+?)\s*#*\s*$/))) {
+        flush();
+        out.push(h(`h${m[1].length + 2}`, { class: `md-h${m[1].length}` }, mdInline(m[2])));
+      } else if (/^\s*(?:-\s*){3,}$|^\s*(?:\*\s*){3,}$/.test(line)) {
+        flush();
+        out.push(h('hr'));
+      } else if ((m = line.match(/^\s*>\s?(.*)$/))) {
+        flush();
+        const quoted = [m[1]];
+        while (i + 1 < lines.length && /^\s*>/.test(lines[i + 1])) quoted.push(lines[++i].replace(/^\s*>\s?/, ''));
+        out.push(h('blockquote', null, renderMarkdown(quoted.join('\n'))));
+      } else if ((m = line.match(/^\s*[-*+]\s+(.+)$/))) {
+        flushPara();
+        if (list?.tag !== 'ul') { flushList(); list = { tag: 'ul', items: [] }; }
+        list.items.push(m[1]);
+      } else if ((m = line.match(/^\s*(\d{1,3})[.)]\s+(.+)$/))) {
+        flushPara();
+        if (list?.tag !== 'ol') { flushList(); list = { tag: 'ol', items: [], start: Number(m[1]) }; }
+        list.items.push(m[2]);
+      } else {
+        flushList();
+        para.push(line.trim());
+      }
+    }
+    flush();
+    return out;
+  }
+
   /** Commentary shows about five lines until "더보기"; the button appears only if it overflows. */
   function commentaryCard(day) {
     const key = `c:${day.date}`;
     const expanded = state.expanded.has(key);
     const id = `commentary-${day.date}`;
-    const body = h('div', { class: `commentary-body${expanded ? '' : ' collapsed'}`, id },
-      day.qt.commentary.split(/\n\s*\n/).map((p) => h('p', null, p.trim())));
+    const body = h('div', { class: `commentary-body md${expanded ? '' : ' collapsed'}`, id },
+      renderMarkdown(day.qt.commentary));
     const toggle = h('button', {
       class: 'more-btn',
       type: 'button',
@@ -1608,7 +1681,7 @@
 
   // ---------- dialogs ----------
   function setupDialog(dlg) {
-    dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+    dlg.addEventListener('click', (e) => { if (e.target === dlg && !dlg.hasAttribute('data-sticky')) dlg.close(); });
   }
 
   function field(label, input, hint) {
@@ -1944,14 +2017,14 @@
         '말씀 낭독·찬양 영상 링크를 넣으면 본문 위에 "말씀 듣기"가 표시돼요.'),
       field('말씀 본문', h('textarea', { name: 'passage', class: 'tall', value: qt.passage || '' }),
         `한 줄에 한 절씩, 절 번호로 시작해 주세요. 예: 1 여호와는 나의 목자시니… (${PASSAGE_PREVIEW_LINES}절이 넘으면 '더보기'로 접혀요)`),
-      field('본문 해설', h('textarea', { name: 'commentary', class: 'tall', value: qt.commentary || '' }),
-        `빈 줄로 문단을 나눕니다. ${COMMENTARY_PREVIEW_LINES}줄이 넘으면 '더보기'로 접혀요.`),
+      commentaryField(qt.commentary || ''),
       Array.from({ length: MAX_QUESTIONS }, (_, i) => field(`묵상 질문 ${i + 1} (선택)`,
         h('textarea', { name: 'question', id: `f-question${i + 1}`, class: 'short', maxlength: 500, value: qt.questions?.[i] || '' }),
         i === 0 ? `최대 ${MAX_QUESTIONS}개까지 등록할 수 있어요. 해설 아래에 따로 보여요.` : null)),
       err);
 
     const save = h('button', { class: 'btn btn-primary', type: 'submit' }, '저장');
+    const cancelBtn = h('button', { class: 'btn', type: 'button' }, '취소');
     form.append(h('div', { class: 'form-actions' },
       day.qt ? h('button', {
         class: 'btn btn-danger',
@@ -1962,7 +2035,7 @@
         },
       }, '삭제') : null,
       h('span', { class: 'spacer' }),
-      h('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, '취소'),
+      cancelBtn,
       save));
 
     async function submitQt(route, body) {
@@ -1972,6 +2045,7 @@
         const data = await api(route, { body });
         if (state.day && state.day.date === day.date) state.day.qt = data.qt;
         state.playing = '';
+        clearQtDraft(day.date);
         dlg.close();
         renderDay();
         refreshMonth();
@@ -1991,10 +2065,167 @@
       submitQt('qt_save', { date: day.date, ...Object.fromEntries(fd), questions });
     });
 
+    // Unsaved typing is kept per date in this browser, so closing the editor (or
+    // reloading the page) never loses it. Saving or deleting clears the draft.
+    const original = qtFormValues(qt);
+    const notice = h('div', { class: 'draft-notice', role: 'status', hidden: true });
+    const draft = readQtDraft(day.date);
+    if (draft && !sameQtValues(draft.values, original)) {
+      fillQtForm(form, draft.values);
+      const changedSince = draft.base && !sameQtValues(draft.base, original);
+      notice.append(
+        h('span', null, h('strong', null, '저장하지 않은 작성 내용을 불러왔어요.'),
+          ` (${formatStamp(stampOf(draft.at))})`,
+          changedSince ? h('span', { class: 'draft-warn' }, ' 그 사이 저장된 내용이 바뀌었으니 확인 후 저장해 주세요.') : null),
+        h('button', {
+          class: 'btn btn-sm',
+          type: 'button',
+          onclick: () => {
+            if (!confirm('불러온 작성 내용을 지우고 저장된 내용으로 되돌릴까요?')) return;
+            fillQtForm(form, original);
+            clearQtDraft(day.date);
+            notice.hidden = true;
+          },
+        }, '저장된 내용으로 되돌리기'));
+      notice.hidden = false;
+    }
+    form.addEventListener('input', () => {
+      const values = collectQtForm(form);
+      if (sameQtValues(values, original)) clearQtDraft(day.date);
+      else writeQtDraft(day.date, { values, base: original, at: Date.now() });
+    });
+    cancelBtn.onclick = () => {
+      if (readQtDraft(day.date) && !confirm('작성 중인 내용을 버리고 닫을까요?')) return;
+      clearQtDraft(day.date);
+      dlg.close();
+    };
+    dlg.onclose = () => {
+      if (readQtDraft(day.date)) toast('작성 중인 내용은 임시 저장했어요. 다시 열면 이어서 쓸 수 있어요.');
+      dlg.onclose = null;
+    };
+
+    dlg.setAttribute('data-sticky', '');
     dlg.replaceChildren(h('div', { class: 'dialog-body' },
       h('div', { class: 'dialog-head' }, h('h2', null, `${formatDay(day.date)} 말씀·해설`), closeButton(dlg)),
-      form));
+      notice, form));
     dlg.showModal();
+  }
+
+  // ---------- QT editor drafts (localStorage, this browser only) ----------
+  const QT_DRAFT_PREFIX = 'bibleqt:qt-draft:';
+  const QT_FIELDS = ['title', 'reference', 'youtube_url', 'passage', 'commentary'];
+
+  function qtFormValues(qt) {
+    const v = Object.fromEntries(QT_FIELDS.map((k) => [k, qt[k] || '']));
+    v.questions = Array.from({ length: MAX_QUESTIONS }, (_, i) => qt.questions?.[i] || '');
+    return v;
+  }
+
+  function collectQtForm(form) {
+    const v = Object.fromEntries(QT_FIELDS.map((k) => [k, form.elements[k].value]));
+    v.questions = [...form.querySelectorAll('[name="question"]')].map((el) => el.value);
+    return v;
+  }
+
+  function fillQtForm(form, values) {
+    for (const k of QT_FIELDS) form.elements[k].value = values[k] ?? '';
+    form.querySelectorAll('[name="question"]').forEach((el, i) => { el.value = values.questions?.[i] ?? ''; });
+    form.dispatchEvent(new Event('md-refresh'));
+  }
+
+  function sameQtValues(a, b) {
+    const norm = (v) => JSON.stringify([...QT_FIELDS.map((k) => (v?.[k] ?? '').trim()), ...(v?.questions || []).map((q) => (q ?? '').trim())]);
+    return norm(a) === norm(b);
+  }
+
+  function readQtDraft(date) {
+    try {
+      const d = JSON.parse(localStorage.getItem(QT_DRAFT_PREFIX + date) || 'null');
+      return d && typeof d.values === 'object' ? d : null;
+    } catch { return null; }
+  }
+
+  function writeQtDraft(date, draft) {
+    try { localStorage.setItem(QT_DRAFT_PREFIX + date, JSON.stringify(draft)); } catch { /* storage full or blocked */ }
+  }
+
+  function clearQtDraft(date) {
+    try { localStorage.removeItem(QT_DRAFT_PREFIX + date); } catch { /* ignore */ }
+  }
+
+  /** Epoch ms → "YYYY-MM-DD HH:MM:SS" in local time, the stamp format formatStamp() reads. */
+  function stampOf(ms) {
+    const d = new Date(ms);
+    return `${ymd(d.getFullYear(), d.getMonth() + 1, d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
+  }
+
+  // ---------- commentary field: Markdown toolbar + preview ----------
+  const MD_TOOLS = [
+    { label: '큰 제목', title: '큰 제목 (# )', line: '# ' },
+    { label: '소제목', title: '소제목 (## )', line: '## ' },
+    { label: '굵게', title: '굵게 (**글자**)', wrap: '**', cls: 'md-tool-b' },
+    { label: '형광펜', title: '형광펜 (==글자==)', wrap: '==', cls: 'md-tool-mark' },
+    { label: '기울임', title: '기울임 (*글자*)', wrap: '*', cls: 'md-tool-i' },
+    { label: '목록', title: '목록 (- )', line: '- ' },
+    { label: '번호', title: '번호 목록 (1. )', line: 'n' },
+    { label: '인용', title: '인용 (> )', line: '> ' },
+  ];
+
+  function commentaryField(value) {
+    const ta = h('textarea', { name: 'commentary', id: 'f-commentary', class: 'tall', value });
+    const preview = h('div', { class: 'md-preview commentary md', hidden: true, 'aria-live': 'polite' });
+    const previewBtn = h('button', { class: 'md-tool md-preview-btn', type: 'button', 'aria-pressed': 'false' }, '미리보기');
+    const showPreview = (on) => {
+      previewBtn.setAttribute('aria-pressed', String(on));
+      previewBtn.textContent = on ? '편집하기' : '미리보기';
+      if (on) preview.replaceChildren(...(ta.value.trim() ? renderMarkdown(ta.value) : [h('p', { class: 'muted' }, '내용이 없어요.')]));
+      preview.hidden = !on;
+      ta.hidden = on;
+      toolbar.querySelectorAll('.md-tool:not(.md-preview-btn)').forEach((b) => { b.disabled = on; });
+    };
+    previewBtn.onclick = () => showPreview(preview.hidden);
+
+    const apply = (tool) => {
+      const { selectionStart: a, selectionEnd: b, value: v } = ta;
+      ta.focus();
+      if (tool.wrap) {
+        const w = tool.wrap;
+        const sel = v.slice(a, b) || '글자';
+        ta.setRangeText(w + sel + w, a, b, 'end');
+        ta.setSelectionRange(a + w.length, a + w.length + sel.length);
+      } else {
+        // Prefix every selected line; toggle off when all already have it.
+        const start = v.lastIndexOf('\n', a - 1) + 1;
+        const endNl = v.indexOf('\n', b > a && v[b - 1] === '\n' ? b - 1 : b);
+        const end = endNl === -1 ? v.length : endNl;
+        const lines = v.slice(start, end).split('\n');
+        const re = tool.line === 'n' ? /^\d{1,3}[.)]\s+/ : new RegExp('^' + tool.line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+        const all = lines.every((l) => re.test(l));
+        const strip = (l) => l.replace(/^(#{1,3}\s+|[-*+]\s+|\d{1,3}[.)]\s+|>\s?)/, '');
+        const out = lines.map((l, i) => (all ? l.replace(re, '') : (tool.line === 'n' ? `${i + 1}. ` : tool.line) + strip(l)));
+        const text = out.join('\n');
+        ta.setRangeText(text, start, end, 'select');
+      }
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    const toolbar = h('div', { class: 'md-toolbar', role: 'toolbar', 'aria-label': '해설 서식' },
+      MD_TOOLS.map((t) => h('button', {
+        class: `md-tool ${t.cls || ''}`, type: 'button', title: t.title,
+        onmousedown: (e) => e.preventDefault(), // keep the textarea selection
+        onclick: () => apply(t),
+      }, t.cls === 'md-tool-mark' ? h('span', null, t.label) : t.label)),
+      h('span', { class: 'spacer' }),
+      previewBtn);
+
+    const wrap = h('div', { class: 'field' },
+      h('label', { for: 'f-commentary' }, '본문 해설'),
+      h('div', { class: 'md-editor' }, toolbar, ta, preview),
+      h('span', { class: 'hint' },
+        `빈 줄로 문단을 나눕니다. 마크다운 사용 가능: # 큰 제목, ## 소제목, **굵게**, ==형광펜==, *기울임*, - 목록, 1. 번호, > 인용. ${COMMENTARY_PREVIEW_LINES}줄이 넘으면 '더보기'로 접혀요.`));
+    // Draft restore / revert refills the textarea: return to edit mode.
+    queueMicrotask(() => ta.form?.addEventListener('md-refresh', () => showPreview(false)));
+    return wrap;
   }
 
   // ---------- day rollover ----------
