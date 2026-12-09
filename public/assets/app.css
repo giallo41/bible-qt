@@ -939,3 +939,9 @@ th[aria-sort] .sort-btn { color: var(--text); }
 .export-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .export-actions .btn { display: inline-flex; align-items: center; gap: 5px; background: var(--surface); }
 .export-actions .icon { width: 15px; height: 15px; }
+
+/* ================= v9: visitor countries ================= */
+.country-cell { display: inline-flex; align-items: baseline; gap: 6px; }
+.country-flag { font-size: 1.05rem; line-height: 1; }
+.country-share { display: inline-grid; grid-template-columns: 90px 34px; align-items: center; gap: 8px; }
+.country-share .small { text-align: right; font-variant-numeric: tabular-nums; }

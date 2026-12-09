@@ -55,7 +55,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 function migrate(PDO $pdo): void
 {
@@ -84,12 +84,24 @@ function migrate(PDO $pdo): void
         if ($version < 6) {
             migrate_v6($pdo);
         }
+        if ($version < 7) {
+            migrate_v7($pdo);
+        }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         $pdo->exec('ROLLBACK');
         throw $e;
     }
+}
+
+/**
+ * Visitor country (ISO code looked up from the IP, which itself is not stored).
+ * NULL = recorded before country tracking began; 'ZZ' = could not be resolved.
+ */
+function migrate_v7(PDO $pdo): void
+{
+    $pdo->exec('ALTER TABLE visits ADD COLUMN country TEXT');
 }
 
 /**

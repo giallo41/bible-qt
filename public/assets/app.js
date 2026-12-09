@@ -1434,8 +1434,61 @@
           { label: '태블릿', value: v.devices.tablet },
           { label: 'PC', value: v.devices.desktop },
         ]))),
-      h('p', { class: 'muted small' }, '방문은 브라우저당 30분에 한 번만 셉니다. IP 주소는 저장하지 않고, 검색엔진 봇과 관리자 계정(관리자가 로그인했던 브라우저 포함)의 방문은 제외합니다.'),
+      v.anonymous ? countryCard(v.anonymous) : null,
+      h('p', { class: 'muted small' }, '방문은 브라우저당 30분에 한 번만 셉니다. IP 주소는 저장하지 않고(국가만 기록), 검색엔진 봇과 관리자 계정(관리자가 로그인했던 브라우저 포함)의 방문은 제외합니다. 국가 정보: IP Geolocation by DB-IP (db-ip.com, CC BY 4.0).'),
     ];
+  }
+
+  const regionNames = (() => {
+    try { return new Intl.DisplayNames(['ko'], { type: 'region' }); } catch { return null; }
+  })();
+
+  function countryName(code) {
+    if (!code || code === 'ZZ') return '알 수 없음';
+    try { return regionNames?.of(code) || code; } catch { return code; }
+  }
+
+  function countryFlag(code) {
+    if (!/^[A-Z]{2}$/.test(code || '') || code === 'ZZ') return '🌐';
+    return String.fromCodePoint(...[...code].map((c) => 0x1F1E6 + c.charCodeAt(0) - 65));
+  }
+
+  /** Not-signed-in visitors by country over the last 30 days. */
+  function countryCard(a) {
+    const total = a.countries.reduce((n, r) => n + r.visitors_30, 0);
+    const known = a.countries.filter((r) => r.country !== 'ZZ').length;
+    const since = a.since && a.since > addDays(state.today, -29) ? `${formatDateShort(a.since)}부터 집계` : '최근 30일';
+    const body = a.countries.length
+      ? h('div', { class: 'table-scroll' }, h('table', { class: 'data-table country-table' },
+        h('thead', null, h('tr', null,
+          h('th', { scope: 'col' }, '국가'),
+          h('th', { scope: 'col', class: 'num' }, '오늘'),
+          h('th', { scope: 'col', class: 'num' }, '7일'),
+          h('th', { scope: 'col', class: 'num' }, '30일 방문자'),
+          h('th', { scope: 'col' }, '비율'),
+          h('th', { scope: 'col', class: 'num' }, '30일 방문'))),
+        h('tbody', null, a.countries.map((r) => {
+          const pct = total ? (r.visitors_30 / total) * 100 : 0;
+          return h('tr', null,
+            h('td', null, h('span', { class: 'country-cell' },
+              h('span', { class: 'country-flag', 'aria-hidden': 'true' }, countryFlag(r.country)),
+              h('span', null, countryName(r.country)),
+              r.country !== 'ZZ' ? h('span', { class: 'muted small' }, r.country) : null)),
+            h('td', { class: 'num' }, r.today.toLocaleString()),
+            h('td', { class: 'num' }, r.visitors_7.toLocaleString()),
+            h('td', { class: 'num' }, h('strong', null, r.visitors_30.toLocaleString())),
+            h('td', null, h('span', { class: 'country-share' },
+              h('span', { class: 'share-track' }, h('span', { style: `width:${Math.max(pct, 1).toFixed(1)}%` })),
+              h('span', { class: 'muted small' }, `${pct < 1 && pct > 0 ? '<1' : Math.round(pct)}%`))),
+            h('td', { class: 'num' }, r.visits_30.toLocaleString()));
+        }))))
+      : h('p', { class: 'muted empty-pad' }, '아직 비로그인 방문 기록이 없어요. 이 기능을 배포한 뒤의 방문부터 집계돼요.');
+    return h('section', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', { class: 'card-title' }, `비로그인 방문자 국가별 (${since})`),
+        h('span', { class: 'muted small' },
+          `오늘 ${a.today.toLocaleString()}명 · 30일 ${a.visitors_30.toLocaleString()}명(방문 ${a.visits_30.toLocaleString()}회) · ${known}개 국가`)),
+      body);
   }
 
   function adminYouTube(y) {
