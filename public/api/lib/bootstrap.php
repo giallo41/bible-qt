@@ -55,7 +55,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 function migrate(PDO $pdo): void
 {
@@ -87,12 +87,35 @@ function migrate(PDO $pdo): void
         if ($version < 7) {
             migrate_v7($pdo);
         }
+        if ($version < 8) {
+            migrate_v8($pdo);
+        }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         $pdo->exec('ROLLBACK');
         throw $e;
     }
+}
+
+/**
+ * Forgot-password by email. The emailed temporary password is kept apart from the
+ * real one (which keeps working), so a stranger requesting it can't lock anyone out.
+ * password_reset_requests only rate-limits; the IP is stored as a daily-salted hash.
+ */
+function migrate_v8(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        ALTER TABLE users ADD COLUMN temp_password_hash TEXT;
+        ALTER TABLE users ADD COLUMN temp_password_expires INTEGER;
+        CREATE TABLE password_reset_requests (
+            email TEXT NOT NULL,
+            ip TEXT NOT NULL,
+            at INTEGER NOT NULL
+        );
+        CREATE INDEX password_reset_requests_email ON password_reset_requests(email, at);
+        CREATE INDEX password_reset_requests_ip ON password_reset_requests(ip, at);
+        SQL);
 }
 
 /**
