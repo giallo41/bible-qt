@@ -1284,7 +1284,46 @@ function is_bot_request(): bool
     return $ua === '' || preg_match('/bot|crawl|spider|slurp|headless|preview|lighthouse|curl|wget|python|monitor/i', $ua) === 1;
 }
 
-/** Anonymous per-browser id generated client-side (random UUID). No IP is stored. */
+const GEOIP_V4 = __DIR__ . '/geoip/ipv4.bin';
+const GEOIP_RECORD = 6; // 4-byte big-endian range start + 2-byte country code
+
+/**
+ * Country of an IPv4 address from the bundled DB-IP Lite table (CC BY 4.0), by
+ * binary search over sorted range starts. 'ZZ' when unknown, private or IPv6.
+ */
+function ip_country(string $ip): string
+{
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+        return 'ZZ';
+    }
+    $size = @filesize(GEOIP_V4);
+    $fh = $size ? @fopen(GEOIP_V4, 'rb') : false;
+    if ($fh === false) {
+        return 'ZZ';
+    }
+    $target = ip2long($ip);
+    $lo = 0;
+    $hi = intdiv($size, GEOIP_RECORD) - 1;
+    $found = null;
+    while ($lo <= $hi) {
+        $mid = ($lo + $hi) >> 1;
+        fseek($fh, $mid * GEOIP_RECORD);
+        $rec = fread($fh, GEOIP_RECORD);
+        if ($rec === false || strlen($rec) !== GEOIP_RECORD) {
+            break;
+        }
+        if (unpack('N', $rec)[1] <= $target) {
+            $found = substr($rec, 4, 2);
+            $lo = $mid + 1;
+        } else {
+            $hi = $mid - 1;
+        }
+    }
+    fclose($fh);
+    return ($found !== null && preg_match('/^[A-Z]{2}$/', $found)) ? $found : 'ZZ';
+}
+
+/** Anonymous per-browser id generated client-side (random UUID). No IP is stored, only its country. */
 function visitor_in(): string
 {
     $v = input()['visitor'] ?? '';
@@ -1319,8 +1358,8 @@ function route_visit(): void
         }
         json_out(['ok' => true, 'recorded' => false]);
     }
-    $db->prepare('INSERT INTO visits (day, at, visitor, user_id, device) VALUES (?, ?, ?, ?, ?)')
-        ->execute([today(), now(), $visitor, $u['id'] ?? null, $device]);
+    $db->prepare('INSERT INTO visits (day, at, visitor, user_id, device, country) VALUES (?, ?, ?, ?, ?, ?)')
+        ->execute([today(), now(), $visitor, $u['id'] ?? null, $device, ip_country((string) ($_SERVER['REMOTE_ADDR'] ?? ''))]);
     json_out(['ok' => true, 'recorded' => true]);
 }
 
@@ -1408,7 +1447,35 @@ function route_admin_visits(): void
         }
     }
 
+    // Visitors who were not signed in, by country. Only visits recorded since country
+    // tracking began count; a visit that later gained a login is a member visit.
+    $anon = '(SELECT * FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE user_id IS NULL AND country IS NOT NULL)';
+    $st = $db->prepare(
+        "SELECT country,
+            COUNT(DISTINCT CASE WHEN day = :today THEN visitor END) AS today,
+            COUNT(DISTINCT CASE WHEN day >= :since7 THEN visitor END) AS visitors_7,
+            COUNT(DISTINCT visitor) AS visitors_30,
+            COUNT(*) AS visits_30
+        FROM {$anon} AS a WHERE day >= :since30
+        GROUP BY country ORDER BY country = 'ZZ', visitors_30 DESC, visits_30 DESC, country"
+    );
+    $st->execute([':today' => today(), ':since7' => $since7, ':since30' => $since30]);
+    $countries = array_map(fn ($r) => [
+        'country' => $r['country'],
+        'today' => (int) $r['today'],
+        'visitors_7' => (int) $r['visitors_7'],
+        'visitors_30' => (int) $r['visitors_30'],
+        'visits_30' => (int) $r['visits_30'],
+    ], $st->fetchAll());
+
     json_out([
+        'anonymous' => [
+            'today' => $one("SELECT COUNT(DISTINCT visitor) FROM {$anon} AS a WHERE day = ?", [today()]),
+            'visitors_30' => $one("SELECT COUNT(DISTINCT visitor) FROM {$anon} AS a WHERE day >= ?", [$since30]),
+            'visits_30' => $one("SELECT COUNT(*) FROM {$anon} AS a WHERE day >= ?", [$since30]),
+            'since' => $db->query('SELECT MIN(day) FROM visits WHERE country IS NOT NULL')->fetchColumn() ?: null,
+            'countries' => $countries,
+        ],
         'totals' => [
             'today_visitors' => $one('SELECT COUNT(DISTINCT visitor) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day = ?', [today()]),
             'today_visits' => $one('SELECT COUNT(*) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day = ?', [today()]),
