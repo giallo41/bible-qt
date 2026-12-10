@@ -19,6 +19,7 @@ function handle_request(): void
             'my_notes' => 'route_my_notes',
             'my_highlights' => 'route_my_highlights',
             'my_awards' => 'route_my_awards',
+            'my_books' => 'route_my_books',
             'admin_stats' => 'route_admin_stats',
             'admin_user' => 'route_admin_user',
             'admin_visits' => 'route_admin_visits',
@@ -129,6 +130,14 @@ function date_param(?string $value): string
         fail('날짜가 올바르지 않습니다.');
     }
     return $value;
+}
+
+/** Visitors who aren't signed in can read only the most recent days (today included). */
+const GUEST_DAYS = 7;
+
+function guest_from(): string
+{
+    return date('Y-m-d', strtotime(today() . ' -' . (GUEST_DAYS - 1) . ' days'));
 }
 
 /** Days after today stay hidden from everyone but admins, who prepare them ahead. */
@@ -309,6 +318,7 @@ function route_me(): void
         'user' => public_user($u),
         'today' => today(),
         'must_change_password' => $u !== null && (bool) $u['must_change_password'],
+        'guest_days' => GUEST_DAYS,
     ]);
 }
 
@@ -347,6 +357,13 @@ function route_day(): void
     $u = current_user();
     if (!can_view_date($date, $u)) {
         fail('아직 공개되지 않은 날짜입니다.', 403);
+    }
+    if ($u === null && $date < guest_from()) {
+        // Older days are for members: say so instead of sending the passage or shared notes.
+        json_out([
+            'date' => $date, 'qt' => null, 'notes' => [], 'checked' => false, 'highlights' => [], 'shared' => [],
+            'locked' => true, 'guest_from' => guest_from(),
+        ]);
     }
     json_out(day_payload($date, $u));
 }
@@ -1403,6 +1420,20 @@ function new_awards(array $before, array $after): array
         }
     }
     return $earned;
+}
+
+/** Completed QT days with their passage reference; the client maps them to books and chapters. */
+function route_my_books(): void
+{
+    $u = require_user();
+    $st = db()->prepare(<<<'SQL'
+        SELECT q.date, q.reference
+        FROM checks c JOIN qt_days q ON q.date = c.date
+        WHERE c.user_id = ? AND c.date <= ? AND q.reference <> ''
+        ORDER BY q.date
+        SQL);
+    $st->execute([(int) $u['id'], today()]);
+    json_out(['days' => $st->fetchAll(PDO::FETCH_ASSOC)]);
 }
 
 function route_my_awards(): void

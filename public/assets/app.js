@@ -34,9 +34,10 @@
     sharedAll: false,
     playing: '', // date whose YouTube player is open
     liking: new Set(), // note ids with a like request in flight
-    me: { tab: 'stats', stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
+    me: { tab: 'stats', books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
     kb: { list: null, listTried: false, book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
+    guestDays: 7, // days a visitor who isn't signed in can read (server says how many)
     mustChangePassword: false, // signed in with a temporary password (emailed or from an admin)
   };
 
@@ -265,7 +266,7 @@
       return;
     }
     if (hash === 'me' || hash.startsWith('me/')) {
-      const tab = { 'me/notes': 'notes', 'me/highlights': 'highlights', 'me/awards': 'awards' }[hash] || 'stats';
+      const tab = { 'me/notes': 'notes', 'me/highlights': 'highlights', 'me/awards': 'awards', 'me/books': 'books' }[hash] || 'stats';
       showPage('me');
       openMe(tab);
       return;
@@ -308,6 +309,10 @@
     renderAccount();
     if (changed) window.scrollTo(0, 0);
   }
+
+  /** Without signing in only the last few days (today included) can be read. */
+  const guestFrom = () => addDays(state.today, -(state.guestDays - 1));
+  const guestLocked = (date) => !state.user && date < guestFrom();
 
   /** Days after today are hidden until they arrive; admins can open them to prepare content. */
   function canView(date) {
@@ -377,7 +382,7 @@
   }
 
   function resetUserCaches() {
-    state.me = { ...state.me, stats: null, notes: null, highlights: null, awards: null, error: '' };
+    state.me = { ...state.me, stats: null, notes: null, highlights: null, awards: null, books: null, bookSel: 0, error: '' };
     state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, error: '' };
     state.kb = { ...state.kb, list: null, listTried: false, items: {}, error: '' };
   }
@@ -414,6 +419,7 @@
         date === state.today && 'today',
         date > state.today && 'future',
         !viewable && 'unreleased',
+        guestLocked(date) && 'guest-locked',
         checked && 'checked',
         date === state.selected && 'selected',
       ].filter(Boolean).join(' ');
@@ -422,6 +428,7 @@
       if (checked) label += ', QT 완료';
       else if (hasQt) label += ', 말씀 있음';
       if (!viewable) label += ', 아직 공개 전';
+      else if (guestLocked(date)) label += ', 로그인 후 볼 수 있음';
       grid.append(h('button', {
         class: cls,
         type: 'button',
@@ -440,7 +447,7 @@
         h('div', { class: 'stat' }, h('strong', null, month.completed), '일 완료'),
         h('div', { class: 'stat' }, h('strong', null, month.streak), '일 연속'));
     } else if (!state.user) {
-      foot = h('p', { class: 'cal-hint' }, '로그인하면 날짜별 QT 완료를 기록할 수 있어요.');
+      foot = h('p', { class: 'cal-hint' }, `로그인 전에는 최근 ${state.guestDays}일의 말씀만 볼 수 있어요. 로그인하면 지난 QT 전체를 보고 QT 완료도 기록할 수 있어요.`);
     }
 
     $('#calendar').replaceChildren(
@@ -495,6 +502,20 @@
       root.replaceChildren(head, h('section', { class: 'card empty-state' },
         h('p', null, day.error),
         h('button', { class: 'btn', type: 'button', onclick: () => loadDay(date) }, '다시 시도')));
+      return;
+    }
+
+    if (day.locked) {
+      const [, fm, fd] = parts(day.guest_from || guestFrom());
+      root.replaceChildren(head, h('section', { class: 'card locked guest-lock' },
+        icon('lock'),
+        h('h2', null, '지난 QT는 회원에게 공개돼요'),
+        h('p', null, `로그인하지 않으면 최근 ${state.guestDays}일(${fm}월 ${fd}일부터 오늘까지)의 말씀만 볼 수 있어요. `
+          + '로그인하면 지난 말씀과 해설, 함께 나눈 묵상을 모두 볼 수 있어요.'),
+        h('div', { class: 'form-row guest-lock-actions' },
+          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openAuth('login') }, '로그인'),
+          h('button', { class: 'btn', type: 'button', onclick: () => openAuth('register') }, '회원가입'),
+          h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => go(state.today) }, '오늘 말씀 보기'))));
       return;
     }
 
@@ -984,6 +1005,7 @@
     state.me.stats = null;
     state.me.notes = null;
     state.me.awards = null;
+    state.me.books = null;
   }
 
   const AWARD_NAMES = {
@@ -1520,6 +1542,7 @@
       if (tab === 'notes' && !state.me.notes) await loadMyNotes(true);
       if (tab === 'highlights' && !state.me.highlights) await loadMyHighlights(true);
       if (tab === 'awards' && !state.me.awards) state.me.awards = await api('my_awards');
+      if (tab === 'books' && !state.me.books) state.me.books = await api('my_books');
       state.me.error = '';
     } catch (e) {
       state.me.error = e.message;
@@ -1547,7 +1570,7 @@
     if (state.view !== 'me' || !state.user) return;
     const tab = state.me.tab;
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '내 기록 메뉴' },
-      [['stats', '통계', '#me'], ['awards', 'Awards', '#me/awards'], ['notes', '묵상·감사 기록', '#me/notes'], ['highlights', '하이라이트', '#me/highlights']]
+      [['stats', '통계', '#me'], ['awards', 'Awards', '#me/awards'], ['books', '성경 읽기', '#me/books'], ['notes', '묵상·감사 기록', '#me/notes'], ['highlights', '하이라이트', '#me/highlights']]
         .map(([k, label, href]) => h('a', { href, class: tab === k ? 'active' : null, 'aria-current': tab === k ? 'page' : null }, label)));
 
     let body;
@@ -1558,6 +1581,8 @@
       body = state.me.stats ? meStats(state.me.stats) : loadingCard();
     } else if (tab === 'awards') {
       body = state.me.awards ? meAwards(state.me.awards) : loadingCard();
+    } else if (tab === 'books') {
+      body = state.me.books ? meBooks(state.me.books) : loadingCard();
     } else if (tab === 'notes') {
       body = state.me.notes ? meNotes() : loadingCard();
     } else {
@@ -1585,6 +1610,156 @@
   }
 
   // ---------- awards ----------
+  // ---------- 내 기록 > 성경 읽기 (QT progress per book) ----------
+  // Chapters per book, same order as BOOKS (1,189 in all).
+  const BOOK_CHAPTERS = [
+    50, 40, 27, 36, 34, 24, 21, 4, 31, 24, 22, 25, 29, 36, 10, 13, 10, 42, 150, 31,
+    12, 8, 66, 52, 5, 48, 12, 14, 3, 9, 1, 4, 7, 3, 3, 3, 2, 14, 4,
+    28, 16, 24, 21, 28, 16, 16, 13, 6, 6, 4, 4, 5, 3, 6, 4, 3, 1, 13, 5,
+    5, 3, 5, 1, 1, 1, 22,
+  ];
+  const TOTAL_CHAPTERS = BOOK_CHAPTERS.reduce((a, b) => a + b, 0);
+
+  /**
+   * "시편 23:1-6" → { book: 19, from: 23, to: 23 }; "창세기 1:1-2:3" → chapters 1–2;
+   * "사도행전 2-3장" → 2–3; "유다서 1:3-4" or "유 3-4" (one-chapter book) → 1. null if no book.
+   */
+  function parseReference(ref) {
+    const book = bookFromReference(ref);
+    if (!book) return null;
+    const max = BOOK_CHAPTERS[book - 1];
+    const s = String(ref).trim();
+    const name = [BOOKS[book - 1][0], BOOKS[book - 1][1]].find((c) => s.startsWith(c));
+    const m = s.slice(name.length).match(/^\s*(\d{1,3})\s*(?:장|편)?\s*(?::\s*(\d{1,3}))?(?:\s*절)?(?:\s*[-~–]\s*(\d{1,3})\s*(?:장|편)?(?:\s*:\s*(\d{1,3}))?)?/);
+    if (max === 1) return { book, from: 1, to: 1 };
+    if (!m) return { book, from: 0, to: 0 };
+    const from = Number(m[1]);
+    // "C:V-X" keeps X as a verse of chapter C; "C-X" and "C:V-X:W" end at chapter X.
+    const to = m[3] && (!m[2] || m[4]) ? Number(m[3]) : from;
+    if (from < 1 || from > max) return { book, from: 0, to: 0 };
+    return { book, from, to: Math.min(Math.max(to, from), max) };
+  }
+
+  /** Completed QT days → per book: QT days, how often each chapter was covered, full reads. */
+  function bookProgress(days) {
+    const books = BOOKS.map((_, i) => ({ n: i + 1, days: [], counts: new Array(BOOK_CHAPTERS[i] + 1).fill(0) }));
+    for (const d of days) {
+      const r = parseReference(d.reference);
+      if (!r) continue;
+      const b = books[r.book - 1];
+      b.days.push(d);
+      for (let c = r.from; c >= 1 && c <= r.to; c++) b.counts[c]++;
+    }
+    for (const b of books) {
+      const chapters = b.counts.slice(1);
+      b.total = chapters.length;
+      b.reads = Math.min(...chapters); // every chapter covered this many times = full reads
+      b.reached = chapters.filter((c) => c > 0).length; // chapters ever covered
+      b.round = chapters.filter((c) => c > b.reads).length; // progress toward the next full read
+    }
+    return books;
+  }
+
+  const READ_TIERS = ['', 'gold', 'jade', 'royal']; // 1st, 2nd, 3rd+ full read
+
+  function progressRing(value, max, label) {
+    const r = 22;
+    const c = 2 * Math.PI * r;
+    const pct = max ? value / max : 0;
+    const span = document.createElement('span');
+    span.className = 'ring';
+    span.innerHTML = `<svg viewBox="0 0 56 56" aria-hidden="true"><circle class="ring-track" cx="28" cy="28" r="${r}"/>`
+      + (pct > 0 ? `<circle class="ring-value" cx="28" cy="28" r="${r}" stroke-dasharray="${(c * pct).toFixed(2)} ${c.toFixed(2)}" transform="rotate(-90 28 28)"/>` : '')
+      + '</svg>';
+    span.append(h('span', { class: 'ring-label' }, label));
+    return span;
+  }
+
+  function meBooks(data) {
+    const books = bookProgress(data.days);
+    const sel = state.me.bookSel;
+    const doneBooks = books.filter((b) => b.reads > 0).length;
+    const touched = books.filter((b) => b.days.length).length;
+    const reached = books.reduce((n, b) => n + b.reached, 0);
+    const counted = books.reduce((n, b) => n + b.days.length, 0);
+
+    const badge = (b) => {
+      const [name, abbr] = BOOKS[b.n - 1];
+      const status = b.reads
+        ? `완독 ${b.reads}회${b.round ? ` · ${b.round}/${b.total}장` : ''}`
+        : (b.reached ? `${b.reached}/${b.total}장` : '아직 없음');
+      const art = b.reads
+        ? h('span', { class: 'book-medal-wrap' }, medal(READ_TIERS[Math.min(b.reads, 3)], abbr, b.reads > 1 ? `×${b.reads}` : '완독', { size: 'sm' }),
+          b.round ? progressRing(b.round, b.total, '') : null)
+        : progressRing(b.reached, b.total, abbr);
+      return h('li', null, h('button', {
+        class: `book-badge${b.reads ? ' done' : ''}${b.days.length ? '' : ' untouched'}${sel === b.n ? ' selected' : ''}`,
+        type: 'button',
+        'aria-pressed': String(sel === b.n),
+        'aria-label': `${name}: ${b.reads ? `완독 ${b.reads}회, ` : ''}${b.reached}/${b.total}장 도달, QT ${b.days.length}일`,
+        onclick: () => { state.me.bookSel = sel === b.n ? 0 : b.n; renderMe(); if (state.me.bookSel) $('#book-detail')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); },
+      }, art, h('span', { class: 'book-badge-name' }, name), h('span', { class: 'book-badge-sub' }, status)));
+    };
+
+    const sections = TESTAMENTS.map((t) => {
+      const first = t.groups[0][1];
+      const last = t.groups[t.groups.length - 1][2];
+      const part = books.slice(first - 1, last);
+      return h('section', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h2', { class: 'card-title' }, `${t.label} ${part.length}권`),
+          h('span', { class: 'count-pill' }, `완독 ${part.filter((b) => b.reads).length}권`)),
+        t.groups.map(([label, from, to]) => h('div', { class: 'kb-group' },
+          h('h3', null, label),
+          h('ul', { class: 'book-badges' }, books.slice(from - 1, to).map(badge)))));
+    });
+
+    const unmatched = data.days.filter((d) => !parseReference(d.reference)).length;
+    return h('div', { class: 'stack' },
+      statTiles([
+        ['완독한 책', `${doneBooks}권`, '모든 장을 QT로 완료'],
+        ['도달한 장', `${reached.toLocaleString()}장`, `성경 ${TOTAL_CHAPTERS.toLocaleString()}장 중 ${Math.floor((reached / TOTAL_CHAPTERS) * 1000) / 10}%`],
+        ['QT한 책', `${touched}권`, '66권 중'],
+        ['권별 QT', `${counted.toLocaleString()}일`, '본문 범위가 있는 완료일'],
+      ]),
+      sel ? bookDetail(books[sel - 1]) : null,
+      h('p', { class: 'muted small books-help' },
+        'QT 완료한 날의 본문 범위로 책과 장을 계산해요. 책의 모든 장을 한 번씩 QT하면 완독 배지가 완성되고, 다시 모든 장을 채우면 2회, 3회로 늘어나요. 배지를 누르면 장별 기록을 볼 수 있어요.'
+        + (unmatched ? ` (책을 알 수 없는 본문 범위 ${unmatched}일은 제외)` : '')),
+      ...sections);
+  }
+
+  function bookDetail(b) {
+    const [name] = BOOKS[b.n - 1];
+    const level = (c) => (c === 0 ? 0 : Math.min(3, c)); // 0 none · 1 once · 2 twice · 3 three+ times
+    const recent = b.days.slice(-5).reverse();
+    return h('section', { class: 'card book-detail', id: 'book-detail', 'aria-label': `${name} 장별 기록` },
+      h('div', { class: 'card-head' },
+        h('h2', { class: 'card-title' }, name),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': '닫기', onclick: () => { state.me.bookSel = 0; renderMe(); } }, icon('close'))),
+      statTiles([
+        ['완독', `${b.reads}회`],
+        ['도달한 장', `${b.reached}/${b.total}장`],
+        [b.reads ? `${b.reads + 1}회차 진행` : '1회차 진행', `${b.round}/${b.total}장`],
+        ['QT', `${b.days.length}일`],
+      ]),
+      h('div', { class: 'chapter-grid', role: 'list', 'aria-label': '장별 QT 횟수' },
+        b.counts.slice(1).map((c, i) => h('span', {
+          class: `chapter l${level(c)}`, role: 'listitem',
+          title: `${i + 1}장: ${c ? `${c}회` : '아직 없음'}`,
+          'aria-label': `${i + 1}장 ${c ? `${c}회` : '아직 없음'}`,
+        }, String(i + 1)))),
+      h('div', { class: 'chapter-legend', 'aria-hidden': 'true' },
+        h('span', null, h('i', { class: 'chapter l0' }), '아직 없음'),
+        h('span', null, h('i', { class: 'chapter l1' }), '1회'),
+        h('span', null, h('i', { class: 'chapter l2' }), '2회'),
+        h('span', null, h('i', { class: 'chapter l3' }), '3회 이상')),
+      recent.length ? h('div', { class: 'book-recent' },
+        h('h3', null, '최근 QT'),
+        h('ul', null, recent.map((d) => h('li', null,
+          h('a', { href: `#${d.date}` }, h('span', { class: 'muted' }, formatFullDay(d.date)), ' ', d.reference))))) : null);
+  }
+
   const STREAK_TIERS = { 3: 'bronze', 7: 'silver', 30: 'gold', 90: 'jade', 365: 'royal' };
 
   function medal(tier, main, sub, { locked = false, size = '' } = {}) {
@@ -2783,6 +2958,7 @@
       const me = await api('me');
       state.user = me.user;
       state.today = me.today;
+      state.guestDays = me.guest_days || state.guestDays;
       state.mustChangePassword = !!me.must_change_password;
     } catch {
       const now = new Date();
