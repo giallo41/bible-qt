@@ -26,6 +26,8 @@ function handle_request(): void
             'admin_members' => 'route_admin_members',
             'export_notes' => 'route_export_notes',
             'export_highlights' => 'route_export_highlights',
+            'knowledge_list' => 'route_knowledge_list',
+            'knowledge_book' => 'route_knowledge_book',
         ],
         'POST' => [
             'register' => 'route_register',
@@ -38,6 +40,8 @@ function handle_request(): void
             'qt_save' => 'route_qt_save',
             'qt_delete' => 'route_qt_delete',
             'qt_image_upload' => 'route_qt_image_upload',
+            'knowledge_save' => 'route_knowledge_save',
+            'knowledge_delete' => 'route_knowledge_delete',
             'highlight_toggle' => 'route_highlight_toggle',
             'highlight_delete' => 'route_highlight_delete',
             'note_unshare' => 'route_note_unshare',

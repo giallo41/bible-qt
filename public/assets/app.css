@@ -497,9 +497,10 @@ textarea:focus, input:focus { outline: none; border-color: var(--primary); box-s
 .page-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 body[data-view="day"] #page { display: none; }
 body[data-view="me"] .cal-col, body[data-view="me"] #day,
+body[data-view="bible"] .cal-col, body[data-view="bible"] #day,
 body[data-view="admin"] .cal-col, body[data-view="admin"] #day { display: none; }
 @media (min-width: 960px) {
-  body[data-view="me"] .layout, body[data-view="admin"] .layout { grid-template-columns: minmax(0, 1fr); }
+  body[data-view="me"] .layout, body[data-view="bible"] .layout, body[data-view="admin"] .layout { grid-template-columns: minmax(0, 1fr); }
 }
 .page-head h1 { font-size: clamp(1.3rem, 2vw + .8rem, 1.75rem); font-weight: 700; letter-spacing: -.02em; }
 .page-head p { margin-top: 2px; }
@@ -1070,3 +1071,120 @@ th[aria-sort] .sort-btn { color: var(--text); }
 .md-status { font-size: .78rem; color: var(--primary); font-weight: 600; }
 .md-status:empty { display: none; }
 textarea.drop-target { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); background: var(--primary-soft); }
+
+/* ================= v13: 성경 지식 ================= */
+.kb-search {
+  width: 100%;
+  max-width: 360px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: .92rem;
+}
+.kb-testament-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+.kb-testament-head h2 { font-size: 1.1rem; font-weight: 700; }
+.kb-group + .kb-group { margin-top: 18px; }
+.kb-group h3 { font-size: .8rem; font-weight: 700; color: var(--muted); letter-spacing: .02em; margin: 14px 0 8px; }
+.kb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+@media (max-width: 479px) { .kb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.kb-book {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 58px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--text);
+  text-decoration: none;
+  min-width: 0;
+}
+.kb-book-name { font-weight: 700; font-size: .95rem; }
+.kb-book-sub {
+  font-size: .76rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-book.ready { background: var(--primary-soft); border-color: transparent; }
+.kb-book.ready .kb-book-name { color: var(--primary); }
+a.kb-book:hover { border-color: var(--primary); }
+.kb-book.empty { background: transparent; }
+div.kb-book.empty { opacity: .55; }
+a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
+.kb-book[hidden], .kb-group[hidden], .kb-testament[hidden] { display: none; }
+
+.kb-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.kb-nav .spacer { flex: 1; }
+.kb-back, .kb-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: .85rem;
+  font-weight: 600;
+}
+.kb-back { padding-left: 4px; }
+.kb-back:hover, .kb-step:hover { background: var(--surface-2); color: var(--text); }
+.kb-nav .icon { width: 16px; height: 16px; }
+
+.kb-summary {
+  font-family: var(--serif);
+  font-size: 1.08rem;
+  line-height: 1.7;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.kb-toc {
+  margin-bottom: 18px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.kb-toc-title { font-size: .78rem; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+.kb-toc ol { margin: 0; padding-left: 1.3em; }
+.kb-toc ul { margin: 0; padding-left: 1.1em; list-style: none; }
+.kb-toc ul li::before { content: "– "; color: var(--muted); }
+.kb-toc ul button { font-size: .85rem; color: var(--muted); }
+.kb-toc button {
+  border: 0;
+  background: none;
+  padding: 3px 0;
+  color: var(--text);
+  font: inherit;
+  font-size: .9rem;
+  text-align: left;
+  cursor: pointer;
+}
+.kb-toc button:hover { color: var(--primary); text-decoration: underline; }
+.kb-content h3, .kb-content h4, .kb-content h5 { scroll-margin-top: 84px; }
+.kb-updated { margin-top: 20px; text-align: right; }
+.field textarea.kb-tall { min-height: 320px; }
+
+.kb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  padding: 4px 10px 4px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: .8rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+.kb-chip:hover { background: color-mix(in srgb, var(--accent-soft) 80%, var(--accent)); }
+.kb-chip .icon { width: 15px; height: 15px; color: var(--accent); }
+/* Long-form reading: keep the book page at a comfortable line length. */
+#page:has(.kb-article), #page:has(.kb-nav) { max-width: 860px; width: 100%; margin-inline: auto; }

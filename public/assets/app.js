@@ -17,7 +17,7 @@
   const state = {
     user: null,
     today: '',
-    view: 'day', // 'day' | 'me' | 'admin'
+    view: 'day', // 'day' | 'bible' | 'me' | 'admin'
     selected: '',
     viewYM: '',
     month: null, // { ym, qt:Set, checked:Set, completed, streak }
@@ -36,6 +36,7 @@
     liking: new Set(), // note ids with a like request in flight
     me: { tab: 'stats', stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
+    kb: { list: null, listTried: false, book: 0, items: {}, query: '', error: '' }, // 성경 지식
     mustChangePassword: false, // signed in with a temporary password (emailed or from an admin)
   };
 
@@ -120,6 +121,7 @@
     user: '<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20a7.5 7.5 0 0115 0"/>',
     download: '<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/>',
+    book: '<path d="M12 6.5C10 5 7 4.6 3.5 5v13c3.5-.4 6.5.1 8.5 1.5 2-1.4 5-1.9 8.5-1.5V5C17 4.6 14 5 12 6.5zM12 6.5v13"/>',
     heart: '<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0112 7.2a4.3 4.3 0 017.5 2.6C19.5 15.4 12 20 12 20z"/>',
   };
   function icon(name) {
@@ -252,8 +254,15 @@
   // #YYYY-MM-DD  -> day view
   // #me, #me/notes, #me/highlights -> personal records
   // #admin -> admin statistics
+  // #bible, #bible/<1-66> -> 성경 지식 (book list / one book)
   function route() {
     const hash = decodeURIComponent(location.hash.slice(1));
+    if (hash === 'bible' || hash.startsWith('bible/')) {
+      const n = Number(hash.slice(6));
+      showPage('bible');
+      openBible(Number.isInteger(n) && n >= 1 && n <= 66 ? n : 0);
+      return;
+    }
     if (hash === 'me' || hash.startsWith('me/')) {
       const tab = { 'me/notes': 'notes', 'me/highlights': 'highlights', 'me/awards': 'awards' }[hash] || 'stats';
       showPage('me');
@@ -316,6 +325,7 @@
 
   function reloadCurrent() {
     if (state.view === 'me') { resetUserCaches(); openMe(state.me.tab); }
+    else if (state.view === 'bible') { resetUserCaches(); openBible(state.kb.book); }
     else if (state.view === 'admin') { resetUserCaches(); openAdmin(state.admin.tab); }
     else if (!canView(state.selected)) go(state.today);
     else { refreshMonth(); loadDay(state.selected); }
@@ -324,18 +334,23 @@
   // ---------- account / navigation ----------
   function renderAccount() {
     const el = $('#account');
-    if (!state.user) {
-      el.replaceChildren(h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => openAuth('login') }, '로그인'));
-      return;
-    }
     const navLink = (href, label, view) => h('a', {
       class: `nav-link${state.view === view ? ' active' : ''}`,
       href,
       'aria-current': state.view === view ? 'page' : null,
     }, label);
+    if (!state.user) {
+      el.replaceChildren(
+        h('nav', { class: 'nav', 'aria-label': '메뉴' },
+          navLink(`#${state.today}`, '오늘 QT', 'day'),
+          navLink('#bible', '성경 지식', 'bible')),
+        h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => openAuth('login') }, '로그인'));
+      return;
+    }
     el.replaceChildren(
       h('nav', { class: 'nav', 'aria-label': '메뉴' },
         navLink(`#${state.today}`, '오늘 QT', 'day'),
+        navLink('#bible', '성경 지식', 'bible'),
         navLink('#me', '내 기록', 'me'),
         state.user.is_admin ? navLink('#admin', '관리', 'admin') : null),
       h('button', {
@@ -363,6 +378,7 @@
   function resetUserCaches() {
     state.me = { ...state.me, stats: null, notes: null, highlights: null, awards: null, error: '' };
     state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, error: '' };
+    state.kb = { ...state.kb, list: null, listTried: false, items: {}, error: '' };
   }
 
   function afterSignIn(user, message) {
@@ -529,6 +545,7 @@
         h('div', { class: 'card-label' }, '말씀'),
         qt.title ? h('h2', { class: 'qt-title' }, qt.title) : null,
         qt.reference ? h('p', { class: 'qt-ref' }, qt.reference) : null,
+        kbChip(qt.reference),
         qt.youtube_url ? youtubeBlock(qt.youtube_url, day.date) : null,
         qt.passage ? passageBlock(day) : null));
     }
@@ -1124,15 +1141,323 @@
       h('div', { class: 'card' }, barChart({ title: '월별 묵상·감사 기록', unit: '개', data: data('notes') })));
   }
 
+  // ---------- 성경 지식 (Bible knowledge) ----------
+  // One article per book. Members who are signed in can read; admins write.
+  // [이름, 약어] in canonical order: index + 1 is the book number the server stores.
+  const BOOKS = [
+    ['창세기', '창'], ['출애굽기', '출'], ['레위기', '레'], ['민수기', '민'], ['신명기', '신'],
+    ['여호수아', '수'], ['사사기', '삿'], ['룻기', '룻'], ['사무엘상', '삼상'], ['사무엘하', '삼하'],
+    ['열왕기상', '왕상'], ['열왕기하', '왕하'], ['역대상', '대상'], ['역대하', '대하'], ['에스라', '스'],
+    ['느헤미야', '느'], ['에스더', '에'], ['욥기', '욥'], ['시편', '시'], ['잠언', '잠'],
+    ['전도서', '전'], ['아가', '아'], ['이사야', '사'], ['예레미야', '렘'], ['예레미야애가', '애'],
+    ['에스겔', '겔'], ['다니엘', '단'], ['호세아', '호'], ['요엘', '욜'], ['아모스', '암'],
+    ['오바댜', '옵'], ['요나', '욘'], ['미가', '미'], ['나훔', '나'], ['하박국', '합'],
+    ['스바냐', '습'], ['학개', '학'], ['스가랴', '슥'], ['말라기', '말'],
+    ['마태복음', '마'], ['마가복음', '막'], ['누가복음', '눅'], ['요한복음', '요'], ['사도행전', '행'],
+    ['로마서', '롬'], ['고린도전서', '고전'], ['고린도후서', '고후'], ['갈라디아서', '갈'], ['에베소서', '엡'],
+    ['빌립보서', '빌'], ['골로새서', '골'], ['데살로니가전서', '살전'], ['데살로니가후서', '살후'], ['디모데전서', '딤전'],
+    ['디모데후서', '딤후'], ['디도서', '딛'], ['빌레몬서', '몬'], ['히브리서', '히'], ['야고보서', '약'],
+    ['베드로전서', '벧전'], ['베드로후서', '벧후'], ['요한일서', '요일'], ['요한이서', '요이'], ['요한삼서', '요삼'],
+    ['유다서', '유'], ['요한계시록', '계'],
+  ];
+  const TESTAMENTS = [
+    { label: '구약', groups: [['모세오경', 1, 5], ['역사서', 6, 17], ['시가서', 18, 22], ['대선지서', 23, 27], ['소선지서', 28, 39]] },
+    { label: '신약', groups: [['복음서', 40, 43], ['역사서', 44, 44], ['바울서신', 45, 57], ['일반서신', 58, 65], ['예언서', 66, 66]] },
+  ];
+  const KB_DRAFT_PREFIX = 'bibleqt:kb-draft:';
+  const KB_FIELDS = ['summary', 'content'];
+
+  const bookName = (n) => BOOKS[n - 1][0];
+  function bookPlace(n) {
+    for (const t of TESTAMENTS) {
+      for (const [label, from, to] of t.groups) if (n >= from && n <= to) return `${t.label} · ${label}`;
+    }
+    return '';
+  }
+
+  /** "시편 23:1-6", "시 23", "요한복음3:16" → book number (0 if none). The longest name wins. */
+  function bookFromReference(ref) {
+    const s = String(ref || '').trim();
+    let best = 0;
+    let len = 0;
+    BOOKS.forEach(([name, abbr], i) => {
+      for (const [cand, needVerse] of [[name, false], [abbr, true]]) {
+        if (cand.length <= len || !s.startsWith(cand)) continue;
+        const rest = s.slice(cand.length);
+        if (needVerse ? /^\s*\d/.test(rest) : !/^[가-힣]/.test(rest)) { best = i + 1; len = cand.length; }
+      }
+    });
+    return best;
+  }
+
+  async function loadKbList() {
+    state.kb.listTried = true;
+    const data = await api('knowledge_list');
+    state.kb.list = new Map(data.books.map((b) => [b.book, b]));
+  }
+
+  /** "📖 시편 성경 지식" under the QT reference, when that book has an article. */
+  function kbChip(reference) {
+    if (!state.user || !reference) return null;
+    if (!state.kb.list) {
+      if (!state.kb.listTried) loadKbList().then(() => { if (state.view === 'day') renderDay(); }, () => {});
+      return null;
+    }
+    const n = bookFromReference(reference);
+    if (!n || !state.kb.list.has(n)) return null;
+    return h('a', { class: 'kb-chip', href: `#bible/${n}` }, icon('book'), `${bookName(n)} 성경 지식`);
+  }
+
+  async function openBible(book) {
+    state.kb.book = book;
+    if (!state.user) {
+      requireLoginPage('성경 지식', '로그인하면 성경 66권의 배경과 핵심 내용을 정리한 성경 지식을 볼 수 있어요.');
+      return;
+    }
+    if (!book) state.kb.query = '';
+    renderBible();
+    try {
+      // Always refetch (cached data shows meanwhile) so edits by other admins appear.
+      const [, one] = await Promise.all([
+        loadKbList(),
+        book ? api('knowledge_book', { params: { book } }) : null,
+      ]);
+      if (book) state.kb.items[book] = one.knowledge;
+      state.kb.error = '';
+    } catch (e) {
+      state.kb.error = e.message;
+    }
+    if (state.view === 'bible' && state.kb.book === book && state.user) renderBible();
+  }
+
+  function renderBible() {
+    if (state.view !== 'bible' || !state.user) return;
+    const { book, error } = state.kb;
+    const ready = book ? book in state.kb.items : !!state.kb.list;
+    if (error && !ready) {
+      pageShell(book ? bookName(book) : '성경 지식', null, h('section', { class: 'card empty-state' }, h('p', null, error),
+        h('button', { class: 'btn', type: 'button', onclick: () => openBible(book) }, '다시 시도')));
+      return;
+    }
+    if (book) renderBibleBook(book); else renderBibleIndex();
+  }
+
+  function renderBibleIndex() {
+    const list = state.kb.list;
+    const admin = !!state.user.is_admin;
+    if (!list) { pageShell('성경 지식', '성경 66권의 배경과 핵심 내용', loadingCard()); return; }
+
+    const tiles = [];
+    const tile = (n) => {
+      const k = list.get(n);
+      const [name, abbr] = BOOKS[n - 1];
+      const sub = k ? (k.summary || '자세히 보기') : (admin ? '작성하기' : '준비 중');
+      const kids = [h('span', { class: 'kb-book-name' }, name), h('span', { class: 'kb-book-sub' }, sub)];
+      const el = k || admin
+        ? h('a', { class: `kb-book${k ? ' ready' : ' empty'}`, href: `#bible/${n}`, title: k?.summary || null }, kids)
+        : h('div', { class: 'kb-book empty', 'aria-disabled': 'true' }, kids);
+      el.dataset.search = `${name} ${abbr}`;
+      tiles.push(el);
+      return el;
+    };
+    const sections = TESTAMENTS.map((t) => {
+      const first = t.groups[0][1];
+      const last = t.groups[t.groups.length - 1][2];
+      const done = [...list.keys()].filter((n) => n >= first && n <= last).length;
+      return h('section', { class: 'card kb-testament' },
+        h('div', { class: 'kb-testament-head' },
+          h('h2', null, `${t.label} ${last - first + 1}권`),
+          h('span', { class: 'muted small' }, `${done}권 준비됨`)),
+        t.groups.map(([label, from, to]) => h('div', { class: 'kb-group' },
+          h('h3', null, label),
+          h('div', { class: 'kb-grid' }, Array.from({ length: to - from + 1 }, (_, i) => tile(from + i))))));
+    });
+
+    const noMatch = h('p', { class: 'muted empty-pad', hidden: true }, '찾는 책이 없어요.');
+    const filter = (q) => {
+      const term = q.replace(/\s+/g, '');
+      let shown = 0;
+      for (const el of tiles) {
+        const hit = !term || el.dataset.search.split(' ').some((w) => w.includes(term));
+        el.hidden = !hit;
+        if (hit) shown++;
+      }
+      for (const g of document.querySelectorAll('#page .kb-group')) g.hidden = ![...g.querySelectorAll('.kb-book')].some((b) => !b.hidden);
+      for (const s of document.querySelectorAll('#page .kb-testament')) s.hidden = ![...s.querySelectorAll('.kb-group')].some((g) => !g.hidden);
+      noMatch.hidden = shown > 0;
+    };
+    const search = h('input', {
+      type: 'search', class: 'kb-search', value: state.kb.query, 'aria-label': '성경 책 찾기',
+      placeholder: '책 이름으로 찾기 (예: 시편, 롬)', enterkeyhint: 'search',
+      oninput: (e) => { state.kb.query = e.target.value; filter(e.target.value); },
+    });
+    const count = list.size;
+    const subtitle = admin ? `성경 66권 중 ${count}권 작성됨 · 책을 눌러 작성하거나 고칠 수 있어요`
+      : (count ? `성경 66권의 배경과 핵심 내용 · ${count}권 준비됨` : '성경 66권의 배경과 핵심 내용');
+    pageShell('성경 지식', subtitle, search, ...sections, noMatch);
+    if (state.kb.query) filter(state.kb.query);
+  }
+
+  function renderBibleBook(n) {
+    const name = bookName(n);
+    const admin = !!state.user.is_admin;
+    const k = state.kb.items[n];
+    // Previous / next book that can be opened (members: only books with an article).
+    const list = state.kb.list;
+    const openable = (i) => admin || !!list?.has(i);
+    let prev = n - 1; while (prev >= 1 && !openable(prev)) prev--;
+    let next = n + 1; while (next <= 66 && !openable(next)) next++;
+    const nav = h('div', { class: 'kb-nav' },
+      h('a', { class: 'kb-back', href: '#bible' }, icon('left'), '66권 목록'),
+      h('span', { class: 'spacer' }),
+      prev >= 1 ? h('a', { class: 'kb-step', href: `#bible/${prev}`, 'aria-label': `이전 책: ${bookName(prev)}` }, icon('left'), bookName(prev)) : null,
+      next <= 66 ? h('a', { class: 'kb-step', href: `#bible/${next}`, 'aria-label': `다음 책: ${bookName(next)}` }, bookName(next), icon('right')) : null);
+
+    const bar = admin && k !== undefined ? h('div', { class: 'admin-bar' },
+      h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openKbEditor(n) }, k ? '성경 지식 편집' : '성경 지식 작성')) : null;
+
+    let body;
+    if (k === undefined) {
+      body = loadingCard();
+    } else if (!k) {
+      body = h('section', { class: 'card empty-state' },
+        h('p', null, `${name}의 성경 지식은 아직 준비 중이에요.`),
+        admin ? h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openKbEditor(n) }, '작성하기') : null);
+    } else {
+      const nodes = renderMarkdown(k.content);
+      const heads = nodes.filter((el) => el.matches?.('h3.md-h1, h4.md-h2'));
+      // Table of contents: "# 큰 제목" numbered, "## 소제목" nested under the one before it.
+      const jump = (hd) => h('button', { type: 'button', onclick: () => hd.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, hd.textContent);
+      const tocItems = [];
+      for (const hd of heads) {
+        const last = tocItems[tocItems.length - 1];
+        if (hd.tagName === 'H4' && last) last.subs.push(hd); else tocItems.push({ hd, subs: [] });
+      }
+      const toc = heads.length >= 3 ? h('nav', { class: 'kb-toc', 'aria-label': '목차' },
+        h('div', { class: 'kb-toc-title' }, '목차'),
+        h('ol', null, tocItems.map(({ hd, subs }) => h('li', null, jump(hd),
+          subs.length ? h('ul', null, subs.map((sub) => h('li', null, jump(sub)))) : null)))) : null;
+      body = h('article', { class: 'card kb-article', 'aria-label': `${name} 성경 지식` },
+        k.summary ? h('p', { class: 'kb-summary' }, k.summary) : null,
+        toc,
+        h('div', { class: 'kb-content commentary md' }, nodes),
+        h('p', { class: 'muted small kb-updated' }, `${formatDateShort(k.updated_at)} 업데이트`));
+    }
+    pageShell(name, bookPlace(n), nav, bar, body);
+  }
+
+  function openKbEditor(n) {
+    const dlg = $('#kb-dialog');
+    const k = state.kb.items[n] || {};
+    const name = bookName(n);
+    const key = KB_DRAFT_PREFIX + n;
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const form = h('form', { class: 'form' },
+      field('한 줄 소개 (선택)', h('input', {
+        type: 'text', name: 'summary', maxlength: 120, value: k.summary || '',
+        placeholder: '예: 하나님이 세상을 지으시고 언약 백성을 부르신 시작의 책',
+      }), '66권 목록에서 책 이름 아래에, 본문 위에 보여요.'),
+      commentaryField(k.content || '', {
+        name: 'content', id: 'f-kb-content', label: '성경 지식 내용', tall: 'tall kb-tall',
+        hint: `${COMMENTARY_HINT} 큰 제목·소제목이 3개 이상이면 목차가 자동으로 만들어져요.`,
+      }),
+      err);
+
+    const save = h('button', { class: 'btn btn-primary', type: 'submit' }, '저장');
+    const cancelBtn = h('button', { class: 'btn', type: 'button' }, '취소');
+    form.append(h('div', { class: 'form-actions' },
+      state.kb.items[n] ? h('button', {
+        class: 'btn btn-danger', type: 'button',
+        onclick: () => { if (confirm(`${name}의 성경 지식을 삭제할까요?`)) submit('knowledge_delete', { book: n }); },
+      }, '삭제') : null,
+      h('span', { class: 'spacer' }),
+      cancelBtn,
+      save));
+
+    async function submit(route, body) {
+      err.textContent = '';
+      save.disabled = true;
+      try {
+        const data = await api(route, { body });
+        state.kb.items[n] = data.knowledge;
+        if (state.kb.list) {
+          if (data.knowledge) state.kb.list.set(n, data.knowledge); else state.kb.list.delete(n);
+        }
+        clearDraft(key);
+        dlg.close();
+        renderBible();
+        toast(route === 'knowledge_delete' ? '삭제했어요.' : '저장했어요.');
+      } catch (ex) {
+        err.textContent = ex.message;
+      } finally {
+        save.disabled = false;
+      }
+    }
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      submit('knowledge_save', { book: n, ...collectKbForm(form) });
+    });
+
+    // Unsaved typing is kept per book in this browser, like the QT editor.
+    const original = Object.fromEntries(KB_FIELDS.map((f) => [f, k[f] || '']));
+    const same = (a, b) => KB_FIELDS.every((f) => (a?.[f] ?? '').trim() === (b?.[f] ?? '').trim());
+    const fill = (values) => {
+      for (const f of KB_FIELDS) form.elements[f].value = values[f] ?? '';
+      form.dispatchEvent(new Event('md-refresh'));
+    };
+    const notice = h('div', { class: 'draft-notice', role: 'status', hidden: true });
+    const draft = readDraft(key);
+    if (draft && !same(draft.values, original)) {
+      fill(draft.values);
+      const changedSince = draft.base && !same(draft.base, original);
+      notice.append(
+        h('span', null, h('strong', null, '저장하지 않은 작성 내용을 불러왔어요.'),
+          ` (${formatStamp(stampOf(draft.at))})`,
+          changedSince ? h('span', { class: 'draft-warn' }, ' 그 사이 저장된 내용이 바뀌었으니 확인 후 저장해 주세요.') : null),
+        h('button', {
+          class: 'btn btn-sm', type: 'button',
+          onclick: () => {
+            if (!confirm('불러온 작성 내용을 지우고 저장된 내용으로 되돌릴까요?')) return;
+            fill(original);
+            clearDraft(key);
+            notice.hidden = true;
+          },
+        }, '저장된 내용으로 되돌리기'));
+      notice.hidden = false;
+    }
+    form.addEventListener('input', () => {
+      const values = collectKbForm(form);
+      if (same(values, original)) clearDraft(key);
+      else writeDraft(key, { values, base: original, at: Date.now() });
+    });
+    cancelBtn.onclick = () => {
+      if (readDraft(key) && !confirm('작성 중인 내용을 버리고 닫을까요?')) return;
+      clearDraft(key);
+      dlg.close();
+    };
+    dlg.onclose = () => {
+      if (readDraft(key)) toast('작성 중인 내용은 임시 저장했어요. 다시 열면 이어서 쓸 수 있어요.');
+      dlg.onclose = null;
+    };
+
+    dlg.setAttribute('data-sticky', '');
+    dlg.replaceChildren(h('div', { class: 'dialog-body' },
+      h('div', { class: 'dialog-head' }, h('h2', null, `${name} 성경 지식`), closeButton(dlg)),
+      notice, form));
+    dlg.showModal();
+  }
+
+  const collectKbForm = (form) => Object.fromEntries(KB_FIELDS.map((f) => [f, form.elements[f].value]));
+
   // ---------- "내 기록" page ----------
   function pageShell(title, subtitle, ...content) {
     $('#page').replaceChildren(h('div', { class: 'page-head' },
-      h('h1', null, title), subtitle ? h('p', { class: 'muted' }, subtitle) : null), ...content);
+      h('h1', null, title), subtitle ? h('p', { class: 'muted' }, subtitle) : null), ...content.filter(Boolean));
   }
 
-  function requireLoginPage(title) {
+  function requireLoginPage(title, message = '로그인하면 나의 QT 기록과 하이라이트를 모아 볼 수 있어요.') {
     pageShell(title, null, h('section', { class: 'card locked' },
-      h('p', null, '로그인하면 나의 QT 기록과 하이라이트를 모아 볼 수 있어요.'),
+      h('p', null, message),
       h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openAuth('login') }, '로그인 / 회원가입')));
   }
 
@@ -2235,19 +2560,23 @@
     return norm(a) === norm(b);
   }
 
-  function readQtDraft(date) {
+  const readQtDraft = (date) => readDraft(QT_DRAFT_PREFIX + date);
+  const writeQtDraft = (date, draft) => writeDraft(QT_DRAFT_PREFIX + date, draft);
+  const clearQtDraft = (date) => clearDraft(QT_DRAFT_PREFIX + date);
+
+  function readDraft(key) {
     try {
-      const d = JSON.parse(localStorage.getItem(QT_DRAFT_PREFIX + date) || 'null');
+      const d = JSON.parse(localStorage.getItem(key) || 'null');
       return d && typeof d.values === 'object' ? d : null;
     } catch { return null; }
   }
 
-  function writeQtDraft(date, draft) {
-    try { localStorage.setItem(QT_DRAFT_PREFIX + date, JSON.stringify(draft)); } catch { /* storage full or blocked */ }
+  function writeDraft(key, draft) {
+    try { localStorage.setItem(key, JSON.stringify(draft)); } catch { /* storage full or blocked */ }
   }
 
-  function clearQtDraft(date) {
-    try { localStorage.removeItem(QT_DRAFT_PREFIX + date); } catch { /* ignore */ }
+  function clearDraft(key) {
+    try { localStorage.removeItem(key); } catch { /* ignore */ }
   }
 
   /** Epoch ms → "YYYY-MM-DD HH:MM:SS" in local time, the stamp format formatStamp() reads. */
@@ -2269,8 +2598,14 @@
     { label: '이미지', title: '이미지 올리기 (붙여넣기·끌어다 놓기도 돼요)', image: true, cls: 'md-tool-img' },
   ];
 
-  function commentaryField(value) {
-    const ta = h('textarea', { name: 'commentary', id: 'f-commentary', class: 'tall', value });
+  const COMMENTARY_HINT = `빈 줄로 문단을 나눕니다. 마크다운 사용 가능: # 큰 제목, ## 소제목, **굵게**, ==형광펜==, *기울임*, - 목록, 1. 번호, > 인용. `
+    + `이미지는 [이미지] 버튼·붙여넣기·끌어다 놓기로 올리거나, 이미지 주소(https://…jpg 등)를 한 줄에 붙여 넣으세요.`;
+
+  function commentaryField(value, {
+    name = 'commentary', id = 'f-commentary', label = '본문 해설',
+    hint = `${COMMENTARY_HINT} ${COMMENTARY_PREVIEW_LINES}줄이 넘으면 '더보기'로 접혀요.`, tall = 'tall',
+  } = {}) {
+    const ta = h('textarea', { name, id, class: tall, value });
     const preview = h('div', { class: 'md-preview commentary md', hidden: true, 'aria-live': 'polite' });
     const previewBtn = h('button', { class: 'md-tool md-preview-btn', type: 'button', 'aria-pressed': 'false' }, '미리보기');
     const showPreview = (on) => {
@@ -2350,7 +2685,7 @@
       ta.dispatchEvent(new Event('input', { bubbles: true }));
     };
 
-    const toolbar = h('div', { class: 'md-toolbar', role: 'toolbar', 'aria-label': '해설 서식' },
+    const toolbar = h('div', { class: 'md-toolbar', role: 'toolbar', 'aria-label': `${label} 서식` },
       MD_TOOLS.map((t) => h('button', {
         class: `md-tool ${t.cls || ''}`, type: 'button', title: t.title,
         onmousedown: (e) => e.preventDefault(), // keep the textarea selection
@@ -2362,11 +2697,9 @@
       previewBtn);
 
     const wrap = h('div', { class: 'field' },
-      h('label', { for: 'f-commentary' }, '본문 해설'),
+      h('label', { for: id }, label),
       h('div', { class: 'md-editor' }, toolbar, ta, preview),
-      h('span', { class: 'hint' },
-        `빈 줄로 문단을 나눕니다. 마크다운 사용 가능: # 큰 제목, ## 소제목, **굵게**, ==형광펜==, *기울임*, - 목록, 1. 번호, > 인용. `
-        + `이미지는 [이미지] 버튼·붙여넣기·끌어다 놓기로 올리거나, 이미지 주소(https://…jpg 등)를 한 줄에 붙여 넣으세요. ${COMMENTARY_PREVIEW_LINES}줄이 넘으면 '더보기'로 접혀요.`));
+      h('span', { class: 'hint' }, hint));
     // Draft restore / revert refills the textarea: return to edit mode.
     queueMicrotask(() => ta.form?.addEventListener('md-refresh', () => showPreview(false)));
     return wrap;
@@ -2395,7 +2728,7 @@
 
   // ---------- boot ----------
   async function init() {
-    ['#auth-dialog', '#qt-dialog', '#user-dialog', '#account-dialog', '#member-dialog'].forEach((s) => setupDialog($(s)));
+    ['#auth-dialog', '#qt-dialog', '#kb-dialog', '#user-dialog', '#account-dialog', '#member-dialog'].forEach((s) => setupDialog($(s)));
     try {
       const me = await api('me');
       state.user = me.user;
