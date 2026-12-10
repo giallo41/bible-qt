@@ -1620,35 +1620,64 @@
   ];
   const TOTAL_CHAPTERS = BOOK_CHAPTERS.reduce((a, b) => a + b, 0);
 
+  const REF_RANGE = /^\s*(\d{1,3})\s*(장|편)?\s*(?::\s*(\d{1,3}))?(?:\s*절)?(?:\s*[-~–]\s*(\d{1,3})\s*(?:장|편)?(?:\s*:\s*(\d{1,3}))?)?/;
+
   /**
-   * "시편 23:1-6" → { book: 19, from: 23, to: 23 }; "창세기 1:1-2:3" → chapters 1–2;
-   * "사도행전 2-3장" → 2–3; "유다서 1:3-4" or "유 3-4" (one-chapter book) → 1. null if no book.
+   * A QT reference → the chapter ranges it covers, as [{ book, from, to }]; [] if no book is named.
+   *   "시편 23:1-6" → 시편 23 · "창세기 1:1-2:3" → 창세기 1–2 · "사도행전 2-3장" → 2–3
+   *   "레위기 1, 2장" / "시편 1, 2, 3편" / "창세기 1장과 2장" → each chapter
+   *   "레위기 27장, 민수기 1장" → both books · "시편 23:1, 5" → 23 only (5 is a verse)
+   *   "유다서 1:3-4", "유 3-4" (one-chapter book) → 1. from = 0 when the chapter can't be read.
    */
   function parseReference(ref) {
-    const book = bookFromReference(ref);
-    if (!book) return null;
-    const max = BOOK_CHAPTERS[book - 1];
-    const s = String(ref).trim();
-    const name = [BOOKS[book - 1][0], BOOKS[book - 1][1]].find((c) => s.startsWith(c));
-    const m = s.slice(name.length).match(/^\s*(\d{1,3})\s*(?:장|편)?\s*(?::\s*(\d{1,3}))?(?:\s*절)?(?:\s*[-~–]\s*(\d{1,3})\s*(?:장|편)?(?:\s*:\s*(\d{1,3}))?)?/);
-    if (max === 1) return { book, from: 1, to: 1 };
-    if (!m) return { book, from: 0, to: 0 };
-    const from = Number(m[1]);
-    // "C:V-X" keeps X as a verse of chapter C; "C-X" and "C:V-X:W" end at chapter X.
-    const to = m[3] && (!m[2] || m[4]) ? Number(m[3]) : from;
-    if (from < 1 || from > max) return { book, from: 0, to: 0 };
-    return { book, from, to: Math.min(Math.max(to, from), max) };
+    const parts = String(ref || '').trim()
+      .replace(/([\d장편절])\s*(?:과|와|및)\s+/g, '$1,')
+      .split(/\s*[,，;·/]\s*/);
+    const out = [];
+    let book = 0;
+    let verseMode = false; // the last range named a verse ("23:1"), so a bare "5" next is a verse too
+    for (const part of parts) {
+      let rest = part;
+      const named = bookFromReference(part);
+      if (named) {
+        if (book && !out.some((r) => r.book === book)) out.push({ book, from: 0, to: 0 });
+        book = named;
+        verseMode = false;
+        rest = part.slice([BOOKS[named - 1][0], BOOKS[named - 1][1]].find((c) => part.startsWith(c)).length);
+      }
+      if (!book) continue;
+      const max = BOOK_CHAPTERS[book - 1];
+      if (max === 1) {
+        if (!out.some((r) => r.book === book)) out.push({ book, from: 1, to: 1 });
+        continue;
+      }
+      const m = rest.match(REF_RANGE);
+      if (!m) continue;
+      if (!named && verseMode && !m[2] && !m[3]) continue;
+      const from = Number(m[1]);
+      // "C:V-X" keeps X as a verse of chapter C; "C-X" and "C:V-X:W" end at chapter X.
+      const to = m[4] && (!m[3] || m[5]) ? Number(m[4]) : from;
+      verseMode = !!(m[3] || m[5]); // "23:1", "23:1-6", "1:1-2:3" all end on a verse
+      if (from < 1 || from > max) continue;
+      out.push({ book, from, to: Math.min(Math.max(to, from), max) });
+    }
+    if (book && !out.some((r) => r.book === book)) out.push({ book, from: 0, to: 0 });
+    return out;
   }
 
   /** Completed QT days → per book: QT days, how often each chapter was covered, full reads. */
   function bookProgress(days) {
     const books = BOOKS.map((_, i) => ({ n: i + 1, days: [], counts: new Array(BOOK_CHAPTERS[i] + 1).fill(0) }));
     for (const d of days) {
-      const r = parseReference(d.reference);
-      if (!r) continue;
-      const b = books[r.book - 1];
-      b.days.push(d);
-      for (let c = r.from; c >= 1 && c <= r.to; c++) b.counts[c]++;
+      // One day can cover several chapters, or even books; count each chapter once per day.
+      const seen = new Set();
+      for (const r of parseReference(d.reference)) {
+        const b = books[r.book - 1];
+        if (!seen.has(r.book)) { b.days.push(d); seen.add(r.book); }
+        for (let c = r.from; c >= 1 && c <= r.to; c++) {
+          if (!seen.has(`${r.book}:${c}`)) { b.counts[c]++; seen.add(`${r.book}:${c}`); }
+        }
+      }
     }
     for (const b of books) {
       const chapters = b.counts.slice(1);
@@ -1714,7 +1743,7 @@
           h('ul', { class: 'book-badges' }, books.slice(from - 1, to).map(badge)))));
     });
 
-    const unmatched = data.days.filter((d) => !parseReference(d.reference)).length;
+    const unmatched = data.days.filter((d) => !parseReference(d.reference).length).length;
     return h('div', { class: 'stack' },
       statTiles([
         ['완독한 책', `${doneBooks}권`, '모든 장을 QT로 완료'],
