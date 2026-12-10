@@ -55,7 +55,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 
 function migrate(PDO $pdo): void
 {
@@ -93,12 +93,39 @@ function migrate(PDO $pdo): void
         if ($version < 9) {
             migrate_v9($pdo);
         }
+        if ($version < 10) {
+            migrate_v10($pdo);
+        }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         $pdo->exec('ROLLBACK');
         throw $e;
     }
+}
+
+/**
+ * 성경 지식 becomes a blog per book: any number of dated posts, newest first.
+ * Each v9 article moves over as one post (its one-line summary becomes the title).
+ */
+function migrate_v10(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE bible_knowledge_posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            book INTEGER NOT NULL CHECK (book BETWEEN 1 AND 66),
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            created_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+        );
+        CREATE INDEX bible_knowledge_posts_book ON bible_knowledge_posts(book, created_at, id);
+        INSERT INTO bible_knowledge_posts (book, title, content, created_at, updated_at, created_by)
+            SELECT book, CASE WHEN trim(summary) <> '' THEN summary ELSE '개요' END, content, updated_at, updated_at, updated_by
+            FROM bible_knowledge ORDER BY book;
+        DROP TABLE bible_knowledge;
+        SQL);
 }
 
 /**
