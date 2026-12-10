@@ -55,7 +55,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 function migrate(PDO $pdo): void
 {
@@ -90,12 +90,32 @@ function migrate(PDO $pdo): void
         if ($version < 8) {
             migrate_v8($pdo);
         }
+        if ($version < 9) {
+            migrate_v9($pdo);
+        }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         $pdo->exec('ROLLBACK');
         throw $e;
     }
+}
+
+/**
+ * 성경 지식: one Markdown article per book of the Bible (1 = 창세기 … 66 = 요한계시록),
+ * written by admins and readable by signed-in members.
+ */
+function migrate_v9(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE bible_knowledge (
+            book INTEGER PRIMARY KEY CHECK (book BETWEEN 1 AND 66),
+            summary TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+        );
+        SQL);
 }
 
 /**
