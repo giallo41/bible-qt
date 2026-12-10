@@ -1220,3 +1220,74 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
 .kb-chip .icon { width: 15px; height: 15px; color: var(--accent); }
 /* Long-form reading: keep the book page at a comfortable line length. */
 #page:has(.kb-nav) { max-width: 860px; width: 100%; margin-inline: auto; }
+
+/* ================= v14: guest window, 성경 읽기 badges ================= */
+.cal-cell.guest-locked .cal-num { opacity: .45; }
+.cal-cell.guest-locked .cal-dot { background: var(--muted); opacity: .6; }
+.guest-lock { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 16px; }
+.guest-lock > .icon { width: 28px; height: 28px; color: var(--accent); }
+.guest-lock h2 { font-size: 1.1rem; font-weight: 700; }
+.guest-lock p { max-width: 420px; margin-bottom: 6px; line-height: 1.65; }
+.guest-lock-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+
+.books-help { line-height: 1.6; }
+.book-badges { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+@media (max-width: 479px) { .book-badges { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.book-badge {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.book-badge:hover { background: var(--surface-2); }
+.book-badge.selected { border-color: var(--primary); background: var(--primary-soft); }
+.book-badge-name { font-size: .84rem; font-weight: 700; text-align: center; word-break: keep-all; line-height: 1.3; }
+.book-badge-sub { font-size: .72rem; color: var(--muted); font-variant-numeric: tabular-nums; text-align: center; }
+.book-badge.done .book-badge-sub { color: var(--accent); font-weight: 700; }
+.book-badge.untouched .ring-label, .book-badge.untouched .book-badge-name { color: var(--muted); }
+
+.ring { position: relative; display: inline-grid; place-items: center; width: 56px; height: 56px; flex: none; }
+.ring svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ring circle { fill: none; stroke-width: 5; }
+.ring-track { stroke: var(--surface-2); }
+.ring-value { stroke: var(--primary); stroke-linecap: round; }
+.ring-label { position: relative; font-weight: 800; font-size: 1rem; letter-spacing: -.03em; }
+/* A finished book: the medal, with a slim ring around it for the next read. */
+.book-medal-wrap { position: relative; display: inline-grid; place-items: center; width: 56px; height: 56px; }
+.book-medal-wrap .ring { position: absolute; inset: -5px; width: 66px; height: 66px; }
+.book-medal-wrap .ring circle { stroke-width: 3; }
+.book-medal-wrap .ring-track { stroke: transparent; }
+
+.book-detail .tiles { margin-bottom: 16px; }
+.chapter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 4px; }
+.chapter {
+  display: grid;
+  place-items: center;
+  height: 30px;
+  border-radius: 6px;
+  font-size: .72rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.chapter.l0 { background: var(--surface-2); color: var(--muted); }
+.chapter.l1 { background: color-mix(in srgb, var(--primary) 30%, var(--surface)); color: var(--text); }
+.chapter.l2 { background: color-mix(in srgb, var(--primary) 62%, var(--surface)); color: var(--primary-ink); }
+.chapter.l3 { background: var(--primary); color: var(--primary-ink); }
+.chapter-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; font-size: .75rem; color: var(--muted); }
+.chapter-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.chapter-legend i { width: 14px; height: 14px; border-radius: 4px; display: inline-block; }
+.book-recent { margin-top: 18px; }
+.book-recent h3 { font-size: .8rem; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+.book-recent ul { list-style: none; margin: 0; padding: 0; }
+.book-recent li { padding: 6px 0; font-size: .9rem; }
+.book-recent li + li { border-top: 1px solid var(--line); }
+.book-recent a { color: var(--text); text-decoration: none; }
+.book-recent a:hover { color: var(--primary); }
