@@ -37,7 +37,7 @@
     me: { tab: 'stats', books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
     kb: { list: null, listTried: false, book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
-    plan: { book: 0, date: '', query: '', days: null, books: null, done: {}, item: {}, error: '' }, // 권별 QT
+    plan: { book: 0, date: '', query: '', days: null, books: null, done: {}, item: {}, taken: {}, error: '' }, // 권별 QT
     guestDays: 7, // days a visitor who isn't signed in can read (server says how many)
     mustChangePassword: false, // signed in with a temporary password (emailed or from an admin)
   };
@@ -1583,6 +1583,7 @@
     const data = await api('plan');
     state.plan.days = data.days;
     state.plan.done = data.done;
+    state.plan.taken = data.taken || {}; // admins only: every date that already has a QT
     state.plan.books = planByBook(data.days);
   }
 
@@ -1649,8 +1650,8 @@
       const kids = [
         h('span', { class: 'kb-book-name' }, name, doneHere ? h('span', { class: 'plan-book-done', 'aria-label': `${doneHere}개 완료` }, String(doneHere)) : null),
         h('span', { class: 'kb-book-sub' }, sub)];
-      const el = total
-        ? h('a', { class: `kb-book ready${doneHere && doneHere === total ? ' plan-complete' : ''}`, href: `#plan/${n}` }, kids)
+      const el = total || admin
+        ? h('a', { class: `kb-book ${total ? 'ready' : 'empty'}${doneHere && doneHere === total ? ' plan-complete' : ''}`, href: `#plan/${n}` }, kids)
         : h('div', { class: 'kb-book empty', 'aria-disabled': 'true' }, kids);
       el.dataset.search = `${name} ${abbr}`;
       tiles.push(el);
@@ -1711,9 +1712,15 @@
     const doneHere = b.entries.filter((e) => done[e.date]).length;
     const subtitle = b.entries.length ? `${bookPlace(n)} · ${doneHere}/${b.entries.length} 완료` : bookPlace(n);
 
+    const admin = !!state.user.is_admin;
+    const adminBar = admin ? h('div', { class: 'admin-bar' },
+      h('span', { class: 'admin-note' }, '등록할 때 오늘 QT 공개일을 함께 정해요'),
+      h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => openQtEditor({ date: '', qt: null }, { planBook: n }) }, `＋ ${name} QT 등록`)) : null;
+
     let body;
     if (!b.entries.length) {
-      body = h('section', { class: 'card empty-state' }, h('p', null, `${name}의 QT는 아직 준비 중이에요.`));
+      body = h('section', { class: 'card empty-state' }, h('p', null,
+        admin ? `${name}에 등록된 QT가 없어요. ＋ 버튼으로 등록해 보세요.` : `${name}의 QT는 아직 준비 중이에요.`));
     } else {
       body = h('section', { class: 'card plan-list', 'aria-label': `${name} QT 목록` },
         h('ul', null, b.entries.map((e) => {
@@ -1722,10 +1729,12 @@
             h('span', { class: 'plan-row-check', 'aria-hidden': 'true' }, isDone ? icon('check') : null),
             h('span', { class: 'plan-row-ch' }, e.label || '—'),
             h('span', { class: 'plan-row-title' }, e.title || '(제목 없음)'),
+            admin ? h('span', { class: `plan-row-open${e.date > state.today ? ' upcoming' : ''}` },
+              `${formatDateShort(e.date)} ${e.date > state.today ? '공개 예정' : '공개'}`) : null,
             isDone ? h('span', { class: 'plan-row-done' }, `완료 ${formatDateShort(done[e.date])}`) : null));
         })));
     }
-    pageShell(name, subtitle, nav, body);
+    pageShell(name, subtitle, nav, adminBar, body);
   }
 
   function renderPlanRead(n, date) {
@@ -1753,7 +1762,14 @@
         onclick: () => togglePlanCheck(n, date, !isDone),
       }, isDone ? '완료 취소' : '권별 QT 완료'));
 
-    pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, ...qtCards(day, { readOnly: true }), completeBar);
+    const upcoming = date > state.today;
+    const adminBar = state.user.is_admin && day.qt ? h('div', { class: 'admin-bar' },
+      h('span', { class: 'admin-note' }, upcoming ? icon('lock') : null,
+        upcoming ? `오늘 QT로 ${formatDay(date)}에 공개돼요` : `오늘 QT ${formatDay(date)} 공개됨`),
+      upcoming ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtMove(n, date) }, '공개일 변경') : null,
+      h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, '말씀·해설 편집')) : null;
+
+    pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, adminBar, ...qtCards(day, { readOnly: true }), completeBar);
   }
 
   function togglePlanCheck(n, date, done) {
@@ -2928,13 +2944,33 @@
     if (!dlg.open) dlg.showModal();
   }
 
-  function openQtEditor(day) {
+  /**
+   * The QT editor. From 오늘 QT it edits the selected day. From 권별 QT (planBook) it registers
+   * a new entry for that book, picking the date it opens as 오늘 QT (never an occupied one).
+   */
+  function openQtEditor(day, { planBook = 0 } = {}) {
     const dlg = $('#qt-dialog');
-    const qt = day.qt || {};
+    const planNew = planBook > 0;
+    const qt = planNew ? { reference: `${bookName(planBook)} ` } : day.qt || {};
+    const draftKey = planNew ? `plan-new-${planBook}` : day.date;
     const err = h('p', { class: 'form-error', role: 'alert' });
+    let dateField = null;
+    if (planNew) {
+      const input = h('input', { type: 'date', name: 'date', id: 'f-open-date', required: true, value: suggestOpenDate() });
+      const hint = h('span', { class: 'hint' });
+      const update = () => {
+        hint.textContent = openDateHint(input.value);
+        hint.classList.toggle('hint-warn', state.plan.taken[input.value] !== undefined);
+      };
+      input.addEventListener('input', update);
+      update();
+      dateField = h('div', { class: 'field' }, h('label', { for: 'f-open-date' }, '오늘 QT 공개일'), input, hint);
+    }
     const form = h('form', { class: 'form' },
+      dateField,
       field('제목', h('input', { type: 'text', name: 'title', maxlength: 100, value: qt.title || '' })),
-      field('본문 범위', h('input', { type: 'text', name: 'reference', maxlength: 100, value: qt.reference || '', placeholder: '예: 시편 23:1-6 (개역한글)' })),
+      field('본문 범위', h('input', { type: 'text', name: 'reference', maxlength: 100, value: qt.reference || '', placeholder: planNew ? `예: ${bookName(planBook)} 3장 · ${bookName(planBook)} 1, 2장` : '예: 시편 23:1-6 (개역한글)' }),
+        planNew ? `${bookName(planBook)}의 장을 적어 주세요. 이 범위로 권별 QT 목록에 자리 잡아요.` : null),
       field('유튜브 링크 (선택)', h('input', { type: 'url', name: 'youtube_url', maxlength: 500, value: qt.youtube_url || '', placeholder: 'https://youtu.be/...', inputmode: 'url' }),
         '말씀 낭독·찬양 영상 링크를 넣으면 본문 위에 "말씀 듣기"가 표시돼요.'),
       field('말씀 본문', h('textarea', { name: 'passage', class: 'tall', value: qt.passage || '' }),
@@ -2965,13 +3001,23 @@
       save.disabled = true;
       try {
         const data = await api(route, { body });
-        if (state.day && state.day.date === day.date) state.day.qt = data.qt;
+        if (state.day && state.day.date === body.date) state.day.qt = data.qt;
         state.playing = '';
-        clearQtDraft(day.date);
+        clearQtDraft(draftKey);
         dlg.close();
-        renderDay();
-        refreshMonth();
-        toast(route === 'qt_delete' ? '삭제했어요.' : '저장했어요.');
+        if (planNew) {
+          // Show the new entry under the book its reference names (normally this one).
+          const books = parseReference(body.reference).map((r) => r.book);
+          const b = books.includes(planBook) ? planBook : books[0] || planBook;
+          afterQtChange({ reopen: false });
+          location.hash = `#plan/${b}/${body.date}`;
+        } else if (route === 'qt_delete' && state.view === 'plan') {
+          afterQtChange({ reopen: false });
+          location.hash = `#plan/${state.plan.book}`;
+        } else {
+          afterQtChange();
+        }
+        toast(route === 'qt_delete' ? '삭제했어요.' : planNew ? `등록했어요. ${formatDay(body.date)}에 오늘 QT로 공개돼요.` : '저장했어요.');
       } catch (ex) {
         err.textContent = ex.message;
       } finally {
@@ -2984,14 +3030,22 @@
       const fd = new FormData(form);
       const questions = fd.getAll('question').map((q) => String(q).trim()).filter(Boolean);
       fd.delete('question');
-      submitQt('qt_save', { date: day.date, ...Object.fromEntries(fd), questions });
+      const body = { date: day.date, ...Object.fromEntries(fd), questions };
+      if (planNew) {
+        if (!isValidDate(body.date)) { err.textContent = '오늘 QT 공개일을 골라 주세요.'; return; }
+        const name = bookName(planBook);
+        if (!parseReference(body.reference).some((r) => r.book === planBook)
+          && !confirm(`본문 범위에 ${name}이(가) 없어서 권별 QT의 ${name} 목록에는 나오지 않아요. 그래도 저장할까요?`)) return;
+        body.create_only = 1;
+      }
+      submitQt('qt_save', body);
     });
 
     // Unsaved typing is kept per date in this browser, so closing the editor (or
     // reloading the page) never loses it. Saving or deleting clears the draft.
     const original = qtFormValues(qt);
     const notice = h('div', { class: 'draft-notice', role: 'status', hidden: true });
-    const draft = readQtDraft(day.date);
+    const draft = readQtDraft(draftKey);
     if (draft && !sameQtValues(draft.values, original)) {
       fillQtForm(form, draft.values);
       const changedSince = draft.base && !sameQtValues(draft.base, original);
@@ -3005,7 +3059,7 @@
           onclick: () => {
             if (!confirm('불러온 작성 내용을 지우고 저장된 내용으로 되돌릴까요?')) return;
             fillQtForm(form, original);
-            clearQtDraft(day.date);
+            clearQtDraft(draftKey);
             notice.hidden = true;
           },
         }, '저장된 내용으로 되돌리기'));
@@ -3013,23 +3067,99 @@
     }
     form.addEventListener('input', () => {
       const values = collectQtForm(form);
-      if (sameQtValues(values, original)) clearQtDraft(day.date);
-      else writeQtDraft(day.date, { values, base: original, at: Date.now() });
+      if (sameQtValues(values, original)) clearQtDraft(draftKey);
+      else writeQtDraft(draftKey, { values, base: original, at: Date.now() });
     });
     cancelBtn.onclick = () => {
-      if (readQtDraft(day.date) && !confirm('작성 중인 내용을 버리고 닫을까요?')) return;
-      clearQtDraft(day.date);
+      if (readQtDraft(draftKey) && !confirm('작성 중인 내용을 버리고 닫을까요?')) return;
+      clearQtDraft(draftKey);
       dlg.close();
     };
     dlg.onclose = () => {
-      if (readQtDraft(day.date)) toast('작성 중인 내용은 임시 저장했어요. 다시 열면 이어서 쓸 수 있어요.');
+      if (readQtDraft(draftKey)) toast('작성 중인 내용은 임시 저장했어요. 다시 열면 이어서 쓸 수 있어요.');
       dlg.onclose = null;
     };
 
     dlg.setAttribute('data-sticky', '');
     dlg.replaceChildren(h('div', { class: 'dialog-body' },
-      h('div', { class: 'dialog-head' }, h('h2', null, `${formatDay(day.date)} 말씀·해설`), closeButton(dlg)),
+      h('div', { class: 'dialog-head' }, h('h2', null, planNew ? `${bookName(planBook)} · 권별 QT 등록` : `${formatDay(day.date)} 말씀·해설`), closeButton(dlg)),
       notice, form));
+    dlg.showModal();
+  }
+  /** After a QT is saved, moved or deleted: drop cached copies and redraw what is on screen. */
+  function afterQtChange({ reopen = true } = {}) {
+    invalidatePlan();
+    state.plan.item = {};
+    refreshMonth();
+    if (!reopen) return;
+    if (state.view === 'plan') openPlan(state.plan.book, state.plan.date);
+    else renderDay();
+  }
+
+  /** 권별 QT registration: the first free day after the last scheduled QT (or after today). */
+  function suggestOpenDate() {
+    const taken = state.plan.taken;
+    let d = state.today;
+    for (const t of Object.keys(taken)) if (t > d) d = t;
+    do d = addDays(d, 1); while (taken[d] !== undefined);
+    return d;
+  }
+
+  function openDateHint(date) {
+    if (!isValidDate(date)) return '오늘 QT로 공개될 날짜를 골라 주세요.';
+    const t = state.plan.taken[date];
+    if (t !== undefined) return `이 날짜에는 이미 QT가 있어요${t ? ` (${t})` : ''}. 다른 날짜를 골라 주세요.`;
+    if (date <= state.today) return `${formatDay(date)}: 오늘이거나 지난 날짜라 저장하면 오늘 QT에 바로 보여요.`;
+    return `${formatDay(date)} 00:00에 오늘 QT로 공개돼요. 권별 QT에서는 회원에게 바로 보여요.`;
+  }
+
+  /** Change the date a not-yet-released QT opens as 오늘 QT (권별 QT completions move with it). */
+  function openQtMove(n, date) {
+    const dlg = $('#qt-dialog');
+    const qt = state.plan.item[date]?.qt || {};
+    const input = h('input', { type: 'date', id: 'f-move-date', required: true, min: state.today, value: date });
+    const hint = h('span', { class: 'hint' });
+    const update = () => {
+      hint.textContent = input.value === date ? '지금 공개일이에요.' : openDateHint(input.value);
+      hint.classList.toggle('hint-warn', input.value !== date && state.plan.taken[input.value] !== undefined);
+    };
+    input.addEventListener('input', update);
+    update();
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const save = h('button', { class: 'btn btn-primary', type: 'submit' }, '공개일 변경');
+    const form = h('form', { class: 'form' },
+      h('p', { class: 'muted' }, [qt.reference, qt.title].filter(Boolean).join(' · ')),
+      h('div', { class: 'field' }, h('label', { for: 'f-move-date' }, '오늘 QT 공개일'), input, hint),
+      h('p', { class: 'hint' }, '회원의 권별 QT 완료 기록도 함께 옮겨져요. 공개된 뒤에는 날짜를 바꿀 수 없어요.'),
+      err,
+      h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }),
+        h('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, '취소'), save));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.textContent = '';
+      const to = input.value;
+      if (!isValidDate(to)) { err.textContent = '날짜를 골라 주세요.'; return; }
+      if (to === date) { dlg.close(); return; }
+      save.disabled = true;
+      try {
+        await api('qt_move', { body: { from: date, to } });
+        const draft = readQtDraft(date); // an unsaved edit follows the entry
+        if (draft) { writeQtDraft(to, draft); clearQtDraft(date); }
+        if (state.day && (state.day.date === date || state.day.date === to)) state.day = null;
+        dlg.close();
+        afterQtChange({ reopen: false });
+        location.hash = `#plan/${n}/${to}`;
+        toast(`${formatDay(to)} 공개로 옮겼어요.`);
+      } catch (ex) {
+        err.textContent = ex.message;
+      } finally {
+        save.disabled = false;
+      }
+    });
+    dlg.onclose = null;
+    dlg.removeAttribute('data-sticky');
+    dlg.replaceChildren(h('div', { class: 'dialog-body' },
+      h('div', { class: 'dialog-head' }, h('h2', null, '오늘 QT 공개일 변경'), closeButton(dlg)), form));
     dlg.showModal();
   }
 
