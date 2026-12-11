@@ -391,7 +391,9 @@ function route_day(): void
 {
     $date = date_param($_GET['date'] ?? null);
     $u = current_user();
-    if (!can_view_date($date, $u)) {
+    // 권별 QT (plan=1): signed-in members may read any entered QT, including days not yet released.
+    $planRead = $u !== null && !empty($_GET['plan']) && find_qt($date) !== null;
+    if (!$planRead && !can_view_date($date, $u)) {
         fail('아직 공개되지 않은 날짜입니다.', 403);
     }
     if ($u === null && $date < guest_from()) {
@@ -1471,8 +1473,8 @@ function route_my_books(): void
     $st = db()->prepare(<<<'SQL'
         SELECT q.date, q.reference
         FROM qt_days q
-        WHERE q.reference <> '' AND q.date <= ?
-          AND (EXISTS (SELECT 1 FROM checks c WHERE c.user_id = ? AND c.date = q.date)
+        WHERE q.reference <> ''
+          AND ((q.date <= ? AND EXISTS (SELECT 1 FROM checks c WHERE c.user_id = ? AND c.date = q.date))
             OR EXISTS (SELECT 1 FROM plan_checks p WHERE p.user_id = ? AND p.date = q.date))
         ORDER BY q.date
         SQL);
@@ -1482,15 +1484,14 @@ function route_my_books(): void
 }
 
 /**
- * 권별 QT: every published day's reference + title (the client groups them by book),
+ * 권별 QT: every entered day's reference + title (released or not — members only) (the client groups them by book),
  * and which the member has completed on their own schedule.
  */
 function route_plan(): void
 {
     $u = require_user();
     $uid = (int) $u['id'];
-    $st = db()->prepare('SELECT date, reference, title FROM qt_days WHERE date <= ? AND reference <> \'\' ORDER BY date');
-    $st->execute([today()]);
+    $st = db()->query('SELECT date, reference, title FROM qt_days WHERE reference <> \'\' ORDER BY date');
     $days = $st->fetchAll(PDO::FETCH_ASSOC);
     $st = db()->prepare('SELECT date, done_at FROM plan_checks WHERE user_id = ?');
     $st->execute([$uid]);
@@ -1505,7 +1506,7 @@ function route_plan_check(): void
 {
     $u = require_user();
     $date = date_param(input()['date'] ?? null);
-    if ($date > today() || find_qt($date) === null) {
+    if (find_qt($date) === null) {
         fail('완료할 수 있는 QT가 아닙니다.');
     }
     $uid = (int) $u['id'];
