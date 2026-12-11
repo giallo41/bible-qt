@@ -20,6 +20,7 @@ function handle_request(): void
             'my_highlights' => 'route_my_highlights',
             'my_awards' => 'route_my_awards',
             'my_books' => 'route_my_books',
+            'plan' => 'route_plan',
             'admin_stats' => 'route_admin_stats',
             'admin_user' => 'route_admin_user',
             'admin_visits' => 'route_admin_visits',
@@ -38,6 +39,7 @@ function handle_request(): void
             'note_save' => 'route_note_save',
             'note_delete' => 'route_note_delete',
             'check' => 'route_check',
+            'plan_check' => 'route_plan_check',
             'qt_save' => 'route_qt_save',
             'qt_delete' => 'route_qt_delete',
             'qt_image_upload' => 'route_qt_image_upload',
@@ -1465,14 +1467,58 @@ function new_awards(array $before, array $after): array
 function route_my_books(): void
 {
     $u = require_user();
+    // A day counts toward 성경 읽기 if completed EITHER as 오늘 QT (checks) or 권별 QT (plan_checks).
     $st = db()->prepare(<<<'SQL'
         SELECT q.date, q.reference
-        FROM checks c JOIN qt_days q ON q.date = c.date
-        WHERE c.user_id = ? AND c.date <= ? AND q.reference <> ''
+        FROM qt_days q
+        WHERE q.reference <> '' AND q.date <= ?
+          AND (EXISTS (SELECT 1 FROM checks c WHERE c.user_id = ? AND c.date = q.date)
+            OR EXISTS (SELECT 1 FROM plan_checks p WHERE p.user_id = ? AND p.date = q.date))
         ORDER BY q.date
         SQL);
-    $st->execute([(int) $u['id'], today()]);
+    $uid = (int) $u['id'];
+    $st->execute([today(), $uid, $uid]);
     json_out(['days' => $st->fetchAll(PDO::FETCH_ASSOC)]);
+}
+
+/**
+ * 권별 QT: every published day's reference + title (the client groups them by book),
+ * and which the member has completed on their own schedule.
+ */
+function route_plan(): void
+{
+    $u = require_user();
+    $uid = (int) $u['id'];
+    $st = db()->prepare('SELECT date, reference, title FROM qt_days WHERE date <= ? AND reference <> \'\' ORDER BY date');
+    $st->execute([today()]);
+    $days = $st->fetchAll(PDO::FETCH_ASSOC);
+    $st = db()->prepare('SELECT date, done_at FROM plan_checks WHERE user_id = ?');
+    $st->execute([$uid]);
+    $done = [];
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $done[$r['date']] = $r['done_at'];
+    }
+    json_out(['days' => $days, 'done' => $done]);
+}
+
+function route_plan_check(): void
+{
+    $u = require_user();
+    $date = date_param(input()['date'] ?? null);
+    if ($date > today() || find_qt($date) === null) {
+        fail('완료할 수 있는 QT가 아닙니다.');
+    }
+    $uid = (int) $u['id'];
+    if (!empty(input()['done'])) {
+        db()->prepare('INSERT OR IGNORE INTO plan_checks (user_id, date, done_at) VALUES (?, ?, ?)')
+            ->execute([$uid, $date, now()]);
+    } else {
+        db()->prepare('DELETE FROM plan_checks WHERE user_id = ? AND date = ?')->execute([$uid, $date]);
+    }
+    $st = db()->prepare('SELECT done_at FROM plan_checks WHERE user_id = ? AND date = ?');
+    $st->execute([$uid, $date]);
+    $doneAt = $st->fetchColumn();
+    json_out(['date' => $date, 'done' => $doneAt !== false, 'done_at' => $doneAt ?: null]);
 }
 
 function route_my_awards(): void
