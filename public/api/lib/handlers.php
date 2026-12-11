@@ -41,6 +41,7 @@ function handle_request(): void
             'check' => 'route_check',
             'plan_check' => 'route_plan_check',
             'qt_save' => 'route_qt_save',
+            'qt_move' => 'route_qt_move',
             'qt_delete' => 'route_qt_delete',
             'qt_image_upload' => 'route_qt_image_upload',
             'knowledge_save' => 'route_knowledge_save',
@@ -613,6 +614,10 @@ function route_qt_save(): void
     if ($passage === '' && $commentary === '') {
         fail('말씀 본문 또는 해설을 입력해 주세요.');
     }
+    // 권별 QT registers new entries by picking a date: never overwrite another day's QT.
+    if (!empty(input()['create_only']) && ($taken = find_qt($date)) !== null) {
+        fail("그 날짜에는 이미 QT가 있어요 ({$taken['reference']} {$taken['title']}). 다른 날짜를 골라 주세요.", 409);
+    }
     db()->prepare(<<<'SQL'
         INSERT INTO qt_days (date, title, reference, passage, commentary, question1, question2, youtube_url, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -622,6 +627,48 @@ function route_qt_save(): void
             youtube_url = excluded.youtube_url, updated_at = excluded.updated_at
         SQL)->execute([$date, $title, $reference, $passage, $commentary, $questions[0] ?? '', $questions[1] ?? '', $youtube, now()]);
     json_out(['qt' => find_qt($date)]);
+}
+
+/**
+ * Change when a QT opens as 오늘 QT. Only entries not yet released can move (members have no
+ * notes, check-ins or highlights on them yet); 권별 QT completions move along with the entry.
+ */
+function route_qt_move(): void
+{
+    require_admin();
+    $from = date_param(input()['from'] ?? null);
+    $to = date_param(input()['to'] ?? null);
+    if ($from <= today()) {
+        fail('이미 공개된 QT는 날짜를 바꿀 수 없어요.');
+    }
+    if ($to < today()) {
+        fail('오늘 이후 날짜로만 옮길 수 있어요.');
+    }
+    if ($from === $to) {
+        fail('지금과 같은 날짜예요.');
+    }
+    $db = db();
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        if (find_qt($from) === null) {
+            $db->exec('ROLLBACK');
+            fail('옮길 QT가 없어요.', 404);
+        }
+        if (($taken = find_qt($to)) !== null) {
+            $db->exec('ROLLBACK');
+            fail("그 날짜에는 이미 QT가 있어요 ({$taken['reference']} {$taken['title']}).", 409);
+        }
+        $db->prepare('UPDATE qt_days SET date = ?, updated_at = ? WHERE date = ?')->execute([$to, now(), $from]);
+        $db->prepare('UPDATE plan_checks SET date = ? WHERE date = ?')->execute([$to, $from]);
+        $db->prepare('UPDATE youtube_clicks SET qt_date = ? WHERE qt_date = ?')->execute([$to, $from]);
+        $db->exec('COMMIT');
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) {
+            $db->exec('ROLLBACK');
+        }
+        throw $e;
+    }
+    json_out(['from' => $from, 'to' => $to, 'qt' => find_qt($to)]);
 }
 
 function route_qt_delete(): void
@@ -1499,7 +1546,12 @@ function route_plan(): void
     foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
         $done[$r['date']] = $r['done_at'];
     }
-    json_out(['days' => $days, 'done' => $done]);
+    $out = ['days' => $days, 'done' => $done];
+    if ($u['is_admin']) {
+        // Every occupied date (any reference), so the editor can suggest a free open date.
+        $out['taken'] = db()->query('SELECT date, title FROM qt_days ORDER BY date')->fetchAll(PDO::FETCH_KEY_PAIR);
+    }
+    json_out($out);
 }
 
 function route_plan_check(): void

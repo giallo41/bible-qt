@@ -1320,3 +1320,10 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
 .plan-complete-bar.is-done { background: var(--primary-soft); border-color: transparent; }
 .plan-complete-text { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .plan-complete-text .icon { width: 20px; height: 20px; color: var(--primary); flex: none; }
+
+/* v16: 권별 QT admin — register entries, open dates */
+.plan-row-open { flex: none; font-size: .72rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.plan-row-open.upcoming { color: var(--accent); font-weight: 700; }
+#page:has(.plan-list) .admin-bar, #page:has(.plan-complete-bar) .admin-bar { margin-bottom: 12px; }
+.field .hint.hint-warn { color: var(--danger); font-weight: 600; }
+.form > p.hint { font-size: .8rem; color: var(--muted); margin: 0; }
