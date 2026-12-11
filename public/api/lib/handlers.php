@@ -21,6 +21,7 @@ function handle_request(): void
             'my_awards' => 'route_my_awards',
             'my_books' => 'route_my_books',
             'plan' => 'route_plan',
+            'qt_usage' => 'route_qt_usage',
             'admin_stats' => 'route_admin_stats',
             'admin_user' => 'route_admin_user',
             'admin_visits' => 'route_admin_visits',
@@ -669,6 +670,27 @@ function route_qt_move(): void
         throw $e;
     }
     json_out(['from' => $from, 'to' => $to, 'qt' => find_qt($to)]);
+}
+
+/** Members' records on one QT day, so the editor can warn before an edit that would disturb them. */
+function route_qt_usage(): void
+{
+    require_admin();
+    $date = date_param($_GET['date'] ?? null);
+    $count = function (string $sql) use ($date): int {
+        $st = db()->prepare($sql);
+        $st->execute([$date]);
+        return (int) $st->fetchColumn();
+    };
+    $st = db()->prepare('SELECT DISTINCT line FROM highlights WHERE date = ? ORDER BY line');
+    $st->execute([$date]);
+    json_out([
+        'checks' => $count('SELECT COUNT(*) FROM checks WHERE date = ?'),
+        'plan_checks' => $count('SELECT COUNT(*) FROM plan_checks WHERE date = ?'),
+        'highlighters' => $count('SELECT COUNT(DISTINCT user_id) FROM highlights WHERE date = ?'),
+        'notes' => $count('SELECT COUNT(*) FROM notes WHERE date = ?'),
+        'highlight_lines' => array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN)),
+    ]);
 }
 
 function route_qt_delete(): void

@@ -1327,3 +1327,6 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
 #page:has(.plan-list) .admin-bar, #page:has(.plan-complete-bar) .admin-bar { margin-bottom: 12px; }
 .field .hint.hint-warn { color: var(--danger); font-weight: 600; }
 .form > p.hint { font-size: .8rem; color: var(--muted); margin: 0; }
+.usage-notice { display: grid; gap: 4px; margin-bottom: 14px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); font-size: .84rem; line-height: 1.5; }
+.usage-notice strong { color: var(--accent); }
+.usage-notice span { color: var(--muted); }
