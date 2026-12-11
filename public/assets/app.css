@@ -1330,3 +1330,6 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
 .usage-notice { display: grid; gap: 4px; margin-bottom: 14px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); font-size: .84rem; line-height: 1.5; }
 .usage-notice strong { color: var(--accent); }
 .usage-notice span { color: var(--muted); }
+
+/* v17: 권별 QT notes — shared notes wait for the day's release */
+.vis.vis-scheduled { color: var(--accent); }

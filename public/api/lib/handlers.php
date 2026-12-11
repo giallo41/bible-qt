@@ -292,17 +292,18 @@ function day_payload(string $date, ?array $u): array
         $checked = is_checked($uid, $date);
         $highlights = day_highlights($uid, $date);
     }
-    // Notes other people chose to share for this date (readable by everyone).
+    // Notes other people chose to share for this date (readable by everyone) — only once the
+    // day is released: a note written ahead in 권별 QT waits for the day's 오늘 QT to open.
     $st = db()->prepare(<<<'SQL'
         SELECT n.id, n.kind, n.body, n.created_at, n.updated_at, u.name AS author,
             (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count,
             EXISTS (SELECT 1 FROM note_likes l WHERE l.note_id = n.id AND l.user_id = ?) AS liked
         FROM notes n JOIN users u ON u.id = n.user_id
-        WHERE n.date = ? AND n.is_public = 1 AND n.user_id <> ?
+        WHERE n.date = ? AND n.date <= ? AND n.is_public = 1 AND n.user_id <> ?
         ORDER BY n.created_at DESC, n.id DESC
         LIMIT 100
         SQL);
-    $st->execute([$uid, $date, $uid]);
+    $st->execute([$uid, $date, today(), $uid]);
     $shared = array_map(fn ($n) => [
         'id' => (int) $n['id'],
         'like_count' => (int) $n['like_count'],
@@ -528,6 +529,9 @@ function route_note_save(): void
         fail('내용을 입력해 주세요.');
     }
     $isPublic = !empty($in['is_public']) ? 1 : 0;
+    // Written from 권별 QT: allowed on any entered QT (even before release) and counts as a
+    // 권별 QT completion — never as an 오늘 QT check-in, which is what streak badges count.
+    $fromPlan = ($in['source'] ?? '') === 'plan';
     $db = db();
     $id = isset($in['id']) ? (int) $in['id'] : 0;
     if ($id > 0) {
@@ -540,21 +544,36 @@ function route_note_save(): void
         $db->prepare('UPDATE notes SET kind = ?, body = ?, is_public = ?, updated_at = ? WHERE id = ? AND user_id = ?')
             ->execute([$kind, $body, $isPublic, now(), $id, $u['id']]);
     } else {
-        $date = past_or_today(date_param($in['date'] ?? null));
+        $date = date_param($in['date'] ?? null);
+        if ($fromPlan) {
+            if (find_qt($date) === null) {
+                fail('묵상을 남길 수 있는 QT가 아닙니다.');
+            }
+        } else {
+            past_or_today($date);
+        }
         $t = now();
         $db->prepare('INSERT INTO notes (user_id, date, kind, body, is_public, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
             ->execute([$u['id'], $date, $kind, $body, $isPublic, $t, $t]);
     }
-    // Writing a meditation or thanks note marks the day as done.
+    if ($fromPlan) {
+        $st = $db->prepare('INSERT OR IGNORE INTO plan_checks (user_id, date, done_at) VALUES (?, ?, ?)');
+        $st->execute([$u['id'], $date, now()]);
+        $newlyDone = $st->rowCount() > 0;
+        $st = $db->prepare('SELECT done_at FROM plan_checks WHERE user_id = ? AND date = ?');
+        $st->execute([$u['id'], $date]);
+        json_out(day_payload($date, $u) + ['newly_plan_done' => $newlyDone, 'plan_done_at' => $st->fetchColumn() ?: null, 'new_awards' => []]);
+    }
+    // Writing a meditation or thanks note marks the day as done (never a day still to come).
     $wasChecked = is_checked((int) $u['id'], $date);
     $earned = [];
-    if (!$wasChecked) {
+    if (!$wasChecked && $date <= today()) {
         $before = award_counts((int) $u['id']);
         $db->prepare('INSERT OR IGNORE INTO checks (user_id, date, created_at) VALUES (?, ?, ?)')
             ->execute([$u['id'], $date, now()]);
         $earned = new_awards($before, award_counts((int) $u['id']));
     }
-    json_out(day_payload($date, $u) + ['newly_checked' => !$wasChecked, 'new_awards' => $earned]);
+    json_out(day_payload($date, $u) + ['newly_checked' => !$wasChecked && $date <= today(), 'new_awards' => $earned]);
 }
 
 function route_note_delete(): void
@@ -1137,8 +1156,8 @@ function route_note_like(): void
 {
     $u = require_user();
     $id = (int) (input()['id'] ?? 0);
-    $st = db()->prepare('SELECT user_id FROM notes WHERE id = ? AND is_public = 1');
-    $st->execute([$id]);
+    $st = db()->prepare('SELECT user_id FROM notes WHERE id = ? AND is_public = 1 AND date <= ?');
+    $st->execute([$id, today()]);
     $owner = $st->fetchColumn();
     if ($owner === false) {
         fail('공유 중인 기록을 찾을 수 없습니다.', 404);

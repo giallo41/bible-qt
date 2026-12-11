@@ -26,6 +26,9 @@
     monthSeq: 0,
     kind: 'meditation',
     draft: '',
+    draftFor: '', // which note form the draft was typed in: "day:<date>" or "plan:<date>"
+    drafts: {}, // drafts of the other note forms, kept while the member is elsewhere
+
     share: readSharePref(),
     editingId: null,
     busy: false,
@@ -865,7 +868,8 @@
         canMark ? '마음에 닿는 구절을 누르면 하이라이트로 모아 둘 수 있어요.' : '로그인하면 구절을 하이라이트해 모아 볼 수 있어요.'));
   }
 
-  function notesCard(day, isFuture) {
+  /** ctx.plan: the 권별 QT page — notes may be written ahead and count as 권별 QT 완료. */
+  function notesCard(day, isFuture, ctx = {}) {
     const card = h('section', { class: 'card', 'aria-label': '나의 묵상과 감사' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '나의 묵상 · 감사')));
 
@@ -879,13 +883,15 @@
     if (isFuture) {
       card.append(h('p', { class: 'muted' }, '아직 오지 않은 날짜에는 기록할 수 없어요.'));
     } else {
-      card.append(noteForm(day));
+      card.append(noteForm(day, ctx));
     }
 
     if (day.notes.length) {
-      card.append(h('ul', { class: 'note-list' }, day.notes.map(noteItem)));
+      card.append(h('ul', { class: 'note-list' }, day.notes.map((n) => noteItem(n, day.date, ctx))));
     } else if (!isFuture) {
-      card.append(h('p', { class: 'muted small-gap' }, '기록을 남기면 이 날짜가 자동으로 QT 완료로 체크돼요.'));
+      card.append(h('p', { class: 'muted small-gap' }, ctx.plan
+        ? `기록을 남기면 권별 QT 완료로 체크돼요.${day.date > state.today ? ` 공유한 기록은 ${formatDay(day.date)}부터 다른 회원에게 보여요.` : ''}`
+        : '기록을 남기면 이 날짜가 자동으로 QT 완료로 체크돼요.'));
     }
     return card;
   }
@@ -898,9 +904,27 @@
       h('span', { class: 'switch-label' }, '다른 사람과 공유'));
   }
 
-  function noteForm(day) {
+  /** What sharing does, said for this day: shared notes on a day still to come wait for it. */
+  function shareHintText(on, date) {
+    if (!on) return '나만 볼 수 있어요.';
+    return date > state.today
+      ? `${formatDay(date)} 공개일부터 이 날짜를 보는 모든 사람에게 이름과 함께 보여요.`
+      : '이 날짜를 보는 모든 사람에게 이름과 함께 보여요.';
+  }
+
+  function noteForm(day, ctx = {}) {
+    const draftKey = `${ctx.plan ? 'plan' : 'day'}:${day.date}`;
+    if (state.draftFor !== draftKey) {
+      // Park the other form's unsent text and pick this one's back up.
+      if (state.draftFor) state.drafts[state.draftFor] = state.draft;
+      state.draft = state.drafts[draftKey] || '';
+      delete state.drafts[draftKey];
+      state.draftFor = draftKey;
+    }
+    // The other view stays in the DOM (hidden), so each page's note box needs its own id.
+    const inputId = ctx.plan ? 'plan-note-input' : 'note-input';
     const ta = h('textarea', {
-      id: 'note-input',
+      id: inputId,
       'aria-label': `${KINDS[state.kind].label} 내용`,
       placeholder: KINDS[state.kind].placeholder,
       maxlength: NOTE_MAX,
@@ -915,7 +939,8 @@
         e.preventDefault();
         const body = ta.value.trim();
         if (!body || state.busy) return;
-        await saveNote({ date: day.date, kind: state.kind, body, is_public: state.share }, () => { state.draft = ''; });
+        await saveNote({ date: day.date, kind: state.kind, body, is_public: state.share, ...(ctx.plan ? { source: 'plan' } : {}) },
+          () => { state.draft = ''; });
       },
     });
     ta.addEventListener('input', () => {
@@ -931,34 +956,36 @@
       Object.entries(KINDS).map(([k, v]) => h('button', {
         type: 'button',
         'aria-pressed': String(state.kind === k),
-        onclick: () => { state.kind = k; renderDay(); $('#note-input')?.focus(); },
+        onclick: () => { state.kind = k; rerenderView(); $(`#${inputId}`)?.focus(); },
       }, v.label)));
 
-    const shareHint = h('span', { class: 'share-hint' },
-      state.share ? '이 날짜를 보는 모든 사람에게 이름과 함께 보여요.' : '나만 볼 수 있어요.');
+    const shareHint = h('span', { class: 'share-hint' }, shareHintText(state.share, day.date));
     form.append(seg, ta,
       h('div', { class: 'form-row' },
         h('div', { class: 'share-row' },
           shareSwitch(state.share, (v) => {
             state.share = v;
             writeSharePref(v);
-            shareHint.textContent = v ? '이 날짜를 보는 모든 사람에게 이름과 함께 보여요.' : '나만 볼 수 있어요.';
+            shareHint.textContent = shareHintText(v, day.date);
           }),
           shareHint),
         h('div', { class: 'submit-row' }, counter, submit)));
     return form;
   }
 
-  function visibilityBadge(isPublic) {
-    return isPublic
-      ? h('span', { class: 'vis vis-public' }, icon('users'), '공유 중')
-      : h('span', { class: 'vis' }, icon('lock'), '나만 보기');
+  function visibilityBadge(isPublic, date = '') {
+    if (!isPublic) return h('span', { class: 'vis' }, icon('lock'), '나만 보기');
+    if (date && date > state.today) {
+      const [, m, d] = parts(date);
+      return h('span', { class: 'vis vis-scheduled' }, icon('users'), `${m}월 ${d}일 공개 예정`);
+    }
+    return h('span', { class: 'vis vis-public' }, icon('users'), '공유 중');
   }
 
-  function noteItem(note) {
+  function noteItem(note, date, ctx = {}) {
     const meta = h('div', { class: 'note-meta' },
       h('span', { class: `kind kind-${note.kind}` }, KINDS[note.kind]?.label ?? note.kind),
-      visibilityBadge(note.is_public),
+      visibilityBadge(note.is_public, date),
       h('time', { datetime: note.created_at.replace(' ', 'T') }, formatStamp(note.created_at)),
       note.updated_at !== note.created_at ? h('span', null, '(수정됨)') : null,
       likeCount(note));
@@ -974,19 +1001,20 @@
           e.preventDefault();
           const body = ta.value.trim();
           if (!body || state.busy) return;
-          await saveNote({ id: note.id, kind: note.kind, body, is_public: isPublic }, () => { state.editingId = null; });
+          await saveNote({ id: note.id, kind: note.kind, body, is_public: isPublic, ...(ctx.plan ? { source: 'plan' } : {}) },
+            () => { state.editingId = null; });
         },
       }, ta, h('div', { class: 'form-row' },
         shareSwitch(isPublic, (v) => { isPublic = v; }),
         h('div', { class: 'submit-row' },
-          h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { state.editingId = null; renderDay(); } }, '취소'),
+          h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { state.editingId = null; rerenderView(); } }, '취소'),
           save)));
       requestAnimationFrame(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); });
       return h('li', { class: 'note-item' }, meta, form);
     }
 
     meta.append(h('span', { class: 'note-actions' },
-      h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => { state.editingId = note.id; renderDay(); } }, '수정'),
+      h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => { state.editingId = note.id; rerenderView(); } }, '수정'),
       h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => deleteNote(note) }, '삭제')));
     return h('li', { class: 'note-item' }, meta, h('p', { class: 'note-body' }, note.body));
   }
@@ -997,6 +1025,10 @@
       h('div', { class: 'card-head' },
         h('h2', { class: 'card-title' }, '함께 나누는 묵상 · 감사'),
         shared.length ? h('span', { class: 'count-pill' }, `${shared.length}개`) : null));
+    if (day.date > state.today) {
+      card.append(h('p', { class: 'muted' }, `${formatDay(day.date)} 공개일부터 회원들이 공유한 나눔을 볼 수 있어요.`));
+      return card;
+    }
     if (!shared.length) {
       card.append(h('p', { class: 'muted' },
         state.user ? '아직 공유된 나눔이 없어요. 기록할 때 "다른 사람과 공유"를 켜면 이곳에 보여요.' : '아직 공유된 나눔이 없어요.'));
@@ -1016,7 +1048,7 @@
       card.append(h('button', {
         class: 'more-btn',
         type: 'button',
-        onclick: () => { state.sharedAll = !state.sharedAll; renderDay(); },
+        onclick: () => { state.sharedAll = !state.sharedAll; rerenderView(); },
       }, state.sharedAll ? '접기' : `나눔 ${shared.length - SHARED_PREVIEW}개 더 보기`, icon(state.sharedAll ? 'up' : 'down')));
     }
     return card;
@@ -1046,7 +1078,7 @@
     note.liked = !note.liked;
     note.like_count = Math.max(0, (note.like_count || 0) + (note.liked ? 1 : -1));
     state.liking.add(note.id);
-    renderDay();
+    rerenderView();
     try {
       const data = await api('note_like', { body: { id: note.id, liked: note.liked } });
       note.liked = data.liked;
@@ -1056,7 +1088,7 @@
       toast(e.message);
     } finally {
       state.liking.delete(note.id);
-      renderDay();
+      rerenderView();
     }
   }
 
@@ -1096,16 +1128,24 @@
     }
   }
 
+  /** A fresh day payload replaces the 오늘 QT and 권별 QT copies of that day, whichever are loaded. */
+  function storeDay(data) {
+    if (data.date === state.selected) state.day = data;
+    if (state.plan.item[data.date]) state.plan.item[data.date] = data;
+  }
+
   function saveNote(payload, onSuccess) {
     return withBusy(async () => {
       const data = await api('note_save', { body: payload });
       onSuccess();
       invalidateMe();
-      if (data.date === state.selected) state.day = data;
-      renderDay();
+      storeDay(data);
+      if (data.plan_done_at) state.plan.done = { ...state.plan.done, [data.date]: data.plan_done_at };
+      rerenderView();
       refreshMonth();
       if (!announceAwards(data.new_awards)) {
-        toast(data.newly_checked ? '기록했어요. QT 완료로 체크되었어요.' : payload.id ? '수정했어요.' : '기록했어요.');
+        toast(data.newly_plan_done ? '기록했어요. 권별 QT 완료로 체크되었어요.'
+          : data.newly_checked ? '기록했어요. QT 완료로 체크되었어요.' : payload.id ? '수정했어요.' : '기록했어요.');
       }
     });
   }
@@ -1115,8 +1155,8 @@
     return withBusy(async () => {
       const data = await api('note_delete', { body: { id: note.id } });
       invalidateMe();
-      if (data.date === state.selected) state.day = data;
-      renderDay();
+      storeDay(data);
+      rerenderView();
       toast('삭제했어요.');
     });
   }
@@ -1125,8 +1165,10 @@
     if (!confirm(`${note.author}님의 나눔을 공유 해제할까요? 작성자에게는 '나만 보기'로 남습니다.`)) return;
     return withBusy(async () => {
       await api('note_unshare', { body: { id: note.id } });
-      if (state.day?.shared) state.day.shared = state.day.shared.filter((n) => n.id !== note.id);
-      renderDay();
+      for (const d of [state.day, ...Object.values(state.plan.item)]) {
+        if (d?.shared) d.shared = d.shared.filter((n) => n.id !== note.id);
+      }
+      rerenderView();
       toast('공유를 해제했어요.');
     });
   }
@@ -1806,7 +1848,8 @@
       upcoming ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtMove(n, date) }, '공개일 변경') : null,
       h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, '말씀·해설 편집')) : null;
 
-    pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, adminBar, ...qtCards(day, { readOnly: true }), completeBar);
+    pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, adminBar, ...qtCards(day, { readOnly: true }),
+      completeBar, notesCard(day, false, { plan: true }), sharedCard(day));
   }
 
   function togglePlanCheck(n, date, done) {
@@ -1818,6 +1861,13 @@
       rerenderView();
       toast(data.done ? '권별 QT 완료로 기록했어요.' : '완료를 취소했어요.');
     });
+  }
+
+  /** Where a note in 내 기록 links: its 오늘 QT day, or the 권별 QT entry before that day opens. */
+  function noteHref(n) {
+    if (n.date <= state.today) return `#${n.date}`;
+    const b = bookFromReference(n.reference || '');
+    return b ? `#plan/${b}/${n.date}` : '#plan';
   }
 
   // ---------- "내 기록" page ----------
@@ -2169,11 +2219,11 @@
     const list = notes.length
       ? h('ul', { class: 'history' }, notes.map((n) => h('li', { class: 'history-item' },
         h('div', { class: 'history-head' },
-          h('a', { class: 'history-date', href: `#${n.date}` }, formatFullDay(n.date)),
+          h('a', { class: 'history-date', href: noteHref(n) }, formatFullDay(n.date)),
           n.reference ? h('span', { class: 'muted' }, n.reference) : null),
         h('div', { class: 'note-meta' },
           h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
-          visibilityBadge(n.is_public),
+          visibilityBadge(n.is_public, n.date),
           h('time', null, formatStamp(n.created_at)),
           likeCount(n)),
         h('p', { class: 'note-body' }, n.body))))
