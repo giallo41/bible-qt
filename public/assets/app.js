@@ -1599,7 +1599,7 @@
     renderPlan();
     try {
       const jobs = [state.plan.books ? null : loadPlan()];
-      if (date && !state.plan.item[date]) jobs.push(api('day', { params: { date } }).then((d) => { state.plan.item[date] = d; }));
+      if (date && !state.plan.item[date]) jobs.push(api('day', { params: { date, plan: 1 } }).then((d) => { state.plan.item[date] = d; }));
       await Promise.all(jobs);
       state.plan.error = '';
     } catch (e) {
