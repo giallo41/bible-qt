@@ -2954,6 +2954,20 @@
     const qt = planNew ? { reference: `${bookName(planBook)} ` } : day.qt || {};
     const draftKey = planNew ? `plan-new-${planBook}` : day.date;
     const err = h('p', { class: 'form-error', role: 'alert' });
+    // Members' records on this day (completions, highlights, notes): shown up top, and used to
+    // ask before an edit that would move them. A failed lookup just skips the warnings.
+    const usageNote = h('div', { class: 'usage-notice', role: 'status', hidden: true });
+    const usage = !planNew && day.qt
+      ? api('qt_usage', { params: { date: day.date } }).catch(() => null)
+      : Promise.resolve(null);
+    usage.then((u) => {
+      const summary = usageSummary(u);
+      if (!summary) return;
+      usageNote.replaceChildren(
+        h('strong', null, `회원 기록이 있는 글이에요 · ${summary}`),
+        h('span', null, '글자를 고치는 건 괜찮아요. 본문 범위의 책·장을 바꾸거나 하이라이트한 구절이 바뀌는 수정이면 저장 전에 한 번 더 여쭤볼게요.'));
+      usageNote.hidden = false;
+    });
     let dateField = null;
     if (planNew) {
       const input = h('input', { type: 'date', name: 'date', id: 'f-open-date', required: true, value: suggestOpenDate() });
@@ -2988,8 +3002,12 @@
         class: 'btn btn-danger',
         type: 'button',
         onclick: () => {
-          if (!confirm(`${formatDay(day.date)}의 말씀과 해설을 삭제할까요?`)) return;
-          submitQt('qt_delete', { date: day.date });
+          usage.then((u) => {
+            const summary = usageSummary(u);
+            const more = summary ? `\n\n이 글에는 ${summary} 기록이 있어요. 삭제하면 완료 기록이 성경 읽기 집계에서 빠지고, 묵상·하이라이트는 본문 없이 남아요.` : '';
+            if (!confirm(`${formatDay(day.date)}의 말씀과 해설을 삭제할까요?${more}`)) return;
+            submitQt('qt_delete', { date: day.date });
+          });
         },
       }, '삭제') : null,
       h('span', { class: 'spacer' }),
@@ -3037,8 +3055,14 @@
         if (!parseReference(body.reference).some((r) => r.book === planBook)
           && !confirm(`본문 범위에 ${name}이(가) 없어서 권별 QT의 ${name} 목록에는 나오지 않아요. 그래도 저장할까요?`)) return;
         body.create_only = 1;
+        submitQt('qt_save', body);
+        return;
       }
-      submitQt('qt_save', body);
+      usage.then((u) => {
+        const warn = editWarnings(u, qt, body);
+        if (warn.length && !confirm(`${warn.join('\n\n')}\n\n그래도 저장할까요?`)) return;
+        submitQt('qt_save', body);
+      });
     });
 
     // Unsaved typing is kept per date in this browser, so closing the editor (or
@@ -3083,9 +3107,45 @@
     dlg.setAttribute('data-sticky', '');
     dlg.replaceChildren(h('div', { class: 'dialog-body' },
       h('div', { class: 'dialog-head' }, h('h2', null, planNew ? `${bookName(planBook)} · 권별 QT 등록` : `${formatDay(day.date)} 말씀·해설`), closeButton(dlg)),
-      notice, form));
+      usageNote, notice, form));
     dlg.showModal();
   }
+  /** "오늘 QT 완료 3명 · 권별 QT 완료 2명 · 하이라이트 1명 · 묵상 4개", or '' when nobody has a record. */
+  function usageSummary(u) {
+    if (!u) return '';
+    return [
+      u.checks ? `오늘 QT 완료 ${u.checks}명` : '',
+      u.plan_checks ? `권별 QT 완료 ${u.plan_checks}명` : '',
+      u.highlighters ? `하이라이트 ${u.highlighters}명` : '',
+      u.notes ? `묵상·감사 ${u.notes}개` : '',
+    ].filter(Boolean).join(' · ');
+  }
+
+  /**
+   * What this edit would disturb: completions follow the reference's book/chapters (성경 읽기),
+   * and highlights point at a line position in the passage, so only changes to those matter.
+   */
+  function editWarnings(u, before, after) {
+    if (!u) return [];
+    const warn = [];
+    const done = u.checks + u.plan_checks;
+    const chapters = (ref) => JSON.stringify(parseReference(ref || ''));
+    if (done && chapters(before.reference) !== chapters(after.reference)) {
+      warn.push(`본문 범위의 책·장이 바뀌어요 ("${before.reference}" → "${after.reference}"). `
+        + `이 글을 완료한 ${done}명의 기록이 새 범위로 다시 계산돼 성경 읽기 배지가 바뀔 수 있어요.`);
+    }
+    if (u.highlight_lines.length) {
+      const old = passageLines(before.passage || '');
+      const now = passageLines(after.passage || '');
+      const moved = u.highlight_lines.filter((i) => old[i]?.text !== now[i]?.text || old[i]?.verse !== now[i]?.verse).length;
+      if (moved) {
+        warn.push(`회원이 하이라이트한 구절 ${moved}곳의 위치나 내용이 바뀌어요. `
+          + '오늘 QT 화면의 표시가 다른 구절로 옮겨지거나 사라질 수 있어요. (내 기록 › 하이라이트 목록에는 원래 구절이 그대로 남아요)');
+      }
+    }
+    return warn;
+  }
+
   /** After a QT is saved, moved or deleted: drop cached copies and redraw what is on screen. */
   function afterQtChange({ reopen = true } = {}) {
     invalidatePlan();
