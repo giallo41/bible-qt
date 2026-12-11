@@ -316,7 +316,12 @@
     state.view = view;
     document.body.dataset.view = view;
     renderAccount();
-    if (changed) window.scrollTo(0, 0);
+    if (changed) {
+      // The view being left is only hidden, not cleared: stop its video so it doesn't play unseen.
+      state.playing = '';
+      for (const el of document.querySelectorAll('.yt-player')) el.remove();
+      window.scrollTo(0, 0);
+    }
   }
 
   /** Without signing in only the last few days (today included) can be read. */
@@ -542,7 +547,7 @@
       return;
     }
 
-    root.replaceChildren(...[
+    replaceKeepingPlayer(root, [
       head,
       state.user?.is_admin ? h('div', { class: 'admin-bar' },
         h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, day.qt ? '말씀·해설 편집' : '말씀·해설 등록'),
@@ -766,7 +771,7 @@
     if (!yt) return null;
     if (state.playing === date) {
       const src = `https://www.youtube-nocookie.com/embed/${yt.id}?autoplay=1&rel=0&playsinline=1${yt.start ? `&start=${yt.start}` : ''}`;
-      return h('div', { class: 'yt-player' },
+      return h('div', { class: 'yt-player', 'data-key': `${date}:${yt.id}` },
         h('iframe', {
           src,
           title: '말씀 듣기 (YouTube)',
@@ -786,6 +791,38 @@
         h('span', { class: 'yt-play' }, icon('play'))),
       h('span', { class: 'yt-text' }, h('strong', null, '말씀 듣기'), h('span', null, 'YouTube 영상으로 들어요'))),
       h('a', { class: 'yt-ext', href: url, target: '_blank', rel: 'noopener', onclick: () => trackYouTube(date, 'open') }, 'YouTube에서 열기'));
+  }
+
+  /**
+   * root.replaceChildren(...children), except a playing YouTube iframe stays where it is.
+   * Browsers reload an iframe whenever it leaves the document, so re-rendering the QT (더보기,
+   * 좋아요, 하이라이트…) used to restart the video. When the new tree has a player with the
+   * same key, the live one is kept attached and everything around it is swapped in instead.
+   * The player's ancestors are reused (attributes synced), so they must not carry handlers.
+   */
+  function replaceKeepingPlayer(root, children) {
+    const live = root.querySelector('.yt-player[data-key]');
+    const holder = h('div', null, children);
+    const fresh = live && [...holder.querySelectorAll('.yt-player[data-key]')].find((el) => el.dataset.key === live.dataset.key);
+    if (!fresh || !graftAround(root, holder, live, fresh)) root.replaceChildren(...holder.childNodes);
+  }
+
+  /** Make oldEl's subtree match newEl's, keeping `live` attached in place of `fresh`. */
+  function graftAround(oldEl, newEl, live, fresh) {
+    const newChild = [...newEl.children].find((c) => c === fresh || c.contains(fresh));
+    const oldChild = [...oldEl.children].find((c) => c === live || c.contains(live));
+    if (!newChild || !oldChild || (newChild === fresh) !== (oldChild === live) || newChild.tagName !== oldChild.tagName) return false;
+    if (newChild !== fresh) {
+      if (!graftAround(oldChild, newChild, live, fresh)) return false;
+      for (const a of [...oldChild.attributes]) if (!newChild.hasAttribute(a.name)) oldChild.removeAttribute(a.name);
+      for (const a of [...newChild.attributes]) oldChild.setAttribute(a.name, a.value);
+    }
+    const nodes = [...newEl.childNodes];
+    const at = nodes.indexOf(newChild);
+    for (const n of [...oldEl.childNodes]) if (n !== oldChild) n.remove();
+    oldChild.before(...nodes.slice(0, at));
+    oldChild.after(...nodes.slice(at + 1));
+    return true;
   }
 
   function passageBlock(day, { readOnly = false } = {}) {
@@ -1785,8 +1822,8 @@
 
   // ---------- "내 기록" page ----------
   function pageShell(title, subtitle, ...content) {
-    $('#page').replaceChildren(h('div', { class: 'page-head' },
-      h('h1', null, title), subtitle ? h('p', { class: 'muted' }, subtitle) : null), ...content.filter(Boolean));
+    replaceKeepingPlayer($('#page'), [h('div', { class: 'page-head' },
+      h('h1', null, title), subtitle ? h('p', { class: 'muted' }, subtitle) : null), ...content.filter(Boolean)]);
   }
 
   function requireLoginPage(title, message = '로그인하면 나의 QT 기록과 하이라이트를 모아 볼 수 있어요.') {
