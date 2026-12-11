@@ -55,7 +55,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 
 function migrate(PDO $pdo): void
 {
@@ -98,6 +98,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 11) {
             migrate_v11($pdo);
+        }
+        if ($version < 12) {
+            migrate_v12($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -144,6 +147,23 @@ function migrate_v11(PDO $pdo): void
             at INTEGER NOT NULL
         );
         CREATE INDEX rate_hits_idx ON rate_hits(bucket, key, at);
+        SQL);
+}
+
+/**
+ * 권별 QT: a member marks a day's QT (reused by book, at their own pace) done.
+ * Kept apart from `checks` (which is 오늘 QT only) so it never grants streak badges.
+ * `date` is the qt_day's date (the content); `done_at` is when the member completed it.
+ */
+function migrate_v12(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE plan_checks (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            date TEXT NOT NULL,
+            done_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, date)
+        );
         SQL);
 }
 

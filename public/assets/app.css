@@ -497,10 +497,11 @@ textarea:focus, input:focus { outline: none; border-color: var(--primary); box-s
 .page-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 body[data-view="day"] #page { display: none; }
 body[data-view="me"] .cal-col, body[data-view="me"] #day,
+body[data-view="plan"] .cal-col, body[data-view="plan"] #day,
 body[data-view="bible"] .cal-col, body[data-view="bible"] #day,
 body[data-view="admin"] .cal-col, body[data-view="admin"] #day { display: none; }
 @media (min-width: 960px) {
-  body[data-view="me"] .layout, body[data-view="bible"] .layout, body[data-view="admin"] .layout { grid-template-columns: minmax(0, 1fr); }
+  body[data-view="me"] .layout, body[data-view="plan"] .layout, body[data-view="bible"] .layout, body[data-view="admin"] .layout { grid-template-columns: minmax(0, 1fr); }
 }
 .page-head h1 { font-size: clamp(1.3rem, 2vw + .8rem, 1.75rem); font-weight: 700; letter-spacing: -.02em; }
 .page-head p { margin-top: 2px; }
@@ -1291,3 +1292,31 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
 .book-recent li + li { border-top: 1px solid var(--line); }
 .book-recent a { color: var(--text); text-decoration: none; }
 .book-recent a:hover { color: var(--primary); }
+
+/* ================= v15: 권별 QT ================= */
+.plan-book-done {
+  display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px;
+  background: var(--primary); color: var(--primary-ink); font-size: .68rem; line-height: 1.5; vertical-align: 2px;
+}
+.kb-book.plan-complete { box-shadow: inset 0 0 0 1.5px var(--primary); }
+#page:has(.plan-list) { max-width: 860px; width: 100%; margin-inline: auto; }
+.plan-list ul { list-style: none; margin: 0; padding: 0; }
+.plan-list li + li { border-top: 1px solid var(--line); }
+.plan-row {
+  display: flex; align-items: center; gap: 12px; padding: 13px 8px; margin: 0 -8px;
+  border-radius: 10px; color: var(--text); text-decoration: none;
+}
+.plan-row:hover { background: var(--surface-2); }
+.plan-row-check { flex: none; width: 20px; height: 20px; color: var(--primary); display: grid; place-items: center; }
+.plan-row-check .icon { width: 20px; height: 20px; }
+.plan-row.done .plan-row-ch { color: var(--muted); }
+.plan-row-ch { flex: none; min-width: 62px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.plan-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.plan-row.done .plan-row-title { color: var(--text); }
+.plan-row-done { flex: none; font-size: .74rem; font-weight: 700; color: var(--primary); white-space: nowrap; }
+
+#page:has(.plan-complete-bar) { max-width: 760px; width: 100%; margin-inline: auto; }
+.plan-complete-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.plan-complete-bar.is-done { background: var(--primary-soft); border-color: transparent; }
+.plan-complete-text { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.plan-complete-text .icon { width: 20px; height: 20px; color: var(--primary); flex: none; }

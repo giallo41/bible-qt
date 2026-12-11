@@ -37,6 +37,7 @@
     me: { tab: 'stats', books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
     kb: { list: null, listTried: false, book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
+    plan: { book: 0, date: '', query: '', days: null, books: null, done: {}, item: {}, error: '' }, // 권별 QT
     guestDays: 7, // days a visitor who isn't signed in can read (server says how many)
     mustChangePassword: false, // signed in with a temporary password (emailed or from an admin)
   };
@@ -255,9 +256,17 @@
   // #YYYY-MM-DD  -> day view
   // #me, #me/notes, #me/highlights -> personal records
   // #admin -> admin statistics
+  // #plan, #plan/<1-66>[/<date>] -> 권별 QT (book list / a book's chapters / one reading)
   // #bible, #bible/<1-66>[/<post id>] -> 성경 지식 (book list / a book's newest or given post)
   function route() {
     const hash = decodeURIComponent(location.hash.slice(1));
+    if (hash === 'plan' || hash.startsWith('plan/')) {
+      const [, b = '', d = ''] = hash.split('/');
+      const n = /^\d{1,2}$/.test(b) && Number(b) >= 1 && Number(b) <= 66 ? Number(b) : 0;
+      showPage('plan');
+      openPlan(n, n && isValidDate(d) ? d : '');
+      return;
+    }
     if (hash === 'bible' || hash.startsWith('bible/')) {
       const [, b = '', p = ''] = hash.split('/');
       const n = /^\d{1,2}$/.test(b) && Number(b) >= 1 && Number(b) <= 66 ? Number(b) : 0;
@@ -332,6 +341,7 @@
   function reloadCurrent() {
     if (state.view === 'me') { resetUserCaches(); openMe(state.me.tab); }
     else if (state.view === 'bible') { resetUserCaches(); openBible(state.kb.book, state.kb.post); }
+    else if (state.view === 'plan') { resetUserCaches(); openPlan(state.plan.book, state.plan.date); }
     else if (state.view === 'admin') { resetUserCaches(); openAdmin(state.admin.tab); }
     else if (!canView(state.selected)) go(state.today);
     else { refreshMonth(); loadDay(state.selected); }
@@ -349,6 +359,7 @@
       el.replaceChildren(
         h('nav', { class: 'nav', 'aria-label': '메뉴' },
           navLink(`#${state.today}`, '오늘 QT', 'day'),
+          navLink('#plan', '권별 QT', 'plan'),
           navLink('#bible', '성경 지식', 'bible')),
         h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => openAuth('login') }, '로그인'));
       return;
@@ -356,6 +367,7 @@
     el.replaceChildren(
       h('nav', { class: 'nav', 'aria-label': '메뉴' },
         navLink(`#${state.today}`, '오늘 QT', 'day'),
+        navLink('#plan', '권별 QT', 'plan'),
         navLink('#bible', '성경 지식', 'bible'),
         navLink('#me', '내 기록', 'me'),
         state.user.is_admin ? navLink('#admin', '관리', 'admin') : null),
@@ -385,6 +397,7 @@
     state.me = { ...state.me, stats: null, notes: null, highlights: null, awards: null, books: null, bookSel: 0, error: '' };
     state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, error: '' };
     state.kb = { ...state.kb, list: null, listTried: false, items: {}, error: '' };
+    state.plan = { ...state.plan, days: null, books: null, done: {}, item: {}, error: '' };
   }
 
   function afterSignIn(user, message) {
@@ -471,6 +484,16 @@
     );
   }
 
+  // Re-render whatever view is active. Shared content cards (passage, commentary,
+  // YouTube) live in both 오늘 QT and 권별 QT, so their toggles call this, not renderDay.
+  function rerenderView() {
+    if (state.view === 'day') renderDay();
+    else if (state.view === 'plan') renderPlan();
+    else if (state.view === 'bible') renderBible();
+    else if (state.view === 'me') renderMe();
+    else if (state.view === 'admin') renderAdmin();
+  }
+
   // ---------- day view ----------
   function renderDay() {
     if (state.view !== 'day') return;
@@ -555,7 +578,7 @@
     });
   }
 
-  function qtCards(day) {
+  function qtCards(day, { readOnly = false } = {}) {
     const qt = day.qt;
     if (!qt) {
       return [h('section', { class: 'card empty-state' },
@@ -567,9 +590,9 @@
         h('div', { class: 'card-label' }, '말씀'),
         qt.title ? h('h2', { class: 'qt-title' }, qt.title) : null,
         qt.reference ? h('p', { class: 'qt-ref' }, qt.reference) : null,
-        kbChip(qt.reference),
+        readOnly ? null : kbChip(qt.reference),
         qt.youtube_url ? youtubeBlock(qt.youtube_url, day.date) : null,
-        qt.passage ? passageBlock(day) : null));
+        qt.passage ? passageBlock(day, { readOnly }) : null));
     }
     if (qt.commentary) cards.push(commentaryCard(day));
     if (qt.questions?.length) {
@@ -703,7 +726,7 @@
       'aria-controls': id,
       onclick: () => {
         if (expanded) state.expanded.delete(key); else state.expanded.add(key);
-        renderDay();
+        rerenderView();
       },
     }, expanded ? '접기' : '더보기', icon(expanded ? 'up' : 'down'));
     if (!expanded) {
@@ -756,7 +779,7 @@
       h('button', {
         class: 'yt-launch',
         type: 'button',
-        onclick: () => { state.playing = date; trackYouTube(date, 'play'); renderDay(); },
+        onclick: () => { state.playing = date; trackYouTube(date, 'play'); rerenderView(); },
       },
       h('span', { class: 'yt-thumb' },
         h('img', { src: `https://i.ytimg.com/vi/${yt.id}/mqdefault.jpg`, alt: '', loading: 'lazy' }),
@@ -765,13 +788,14 @@
       h('a', { class: 'yt-ext', href: url, target: '_blank', rel: 'noopener', onclick: () => trackYouTube(date, 'open') }, 'YouTube에서 열기'));
   }
 
-  function passageBlock(day) {
+  function passageBlock(day, { readOnly = false } = {}) {
     const lines = passageLines(day.qt.passage);
     const marked = new Map((day.highlights || []).map((hl) => [hl.line, hl.text]));
     const collapsible = lines.length > PASSAGE_PREVIEW_LINES;
     const expanded = !collapsible || state.expanded.has(`p:${day.date}`);
     const visible = expanded ? lines : lines.slice(0, PASSAGE_PREVIEW_LINES);
-    const canMark = !!state.user;
+    // Highlighting is an 오늘 QT feature; 권별 QT reads the passage read-only.
+    const canMark = !!state.user && !readOnly;
 
     const verseEl = (ln, i) => {
       const on = marked.get(i) === ln.text;
@@ -797,10 +821,10 @@
         'aria-controls': `passage-${day.date}`,
         onclick: () => {
           if (expanded) state.expanded.delete(`p:${day.date}`); else state.expanded.add(`p:${day.date}`);
-          renderDay();
+          rerenderView();
         },
       }, expanded ? '접기' : `더보기 (${lines.length - PASSAGE_PREVIEW_LINES}절 더)`, icon(expanded ? 'up' : 'down')) : null,
-      h('p', { class: 'passage-hint' }, icon('marker'),
+      readOnly ? null : h('p', { class: 'passage-hint' }, icon('marker'),
         canMark ? '마음에 닿는 구절을 누르면 하이라이트로 모아 둘 수 있어요.' : '로그인하면 구절을 하이라이트해 모아 볼 수 있어요.'));
   }
 
@@ -1520,6 +1544,228 @@
   }
 
   const collectKbForm = (form) => Object.fromEntries(KB_FIELDS.map((f) => [f, form.elements[f].value]));
+
+  // ---------- 권별 QT (QT by book, at the member's own pace) ----------
+  // Reuses the daily QT entries (qt_days), grouped by the book their reference names.
+  // A member reads a book's chapters whenever they like and marks each done; those
+  // completions are separate from 오늘 QT (no streak badges) but feed 내 기록 > 성경 읽기.
+
+  /** Chapters a reference covers in one book → a short label: "1장", "1-2장", "1, 3장". */
+  function chapterLabel(ranges) {
+    const chapters = ranges.filter((r) => r.from > 0);
+    if (!chapters.length) return '';
+    const parts = chapters.map((r) => (r.from === r.to ? `${r.from}` : `${r.from}-${r.to}`));
+    return `${parts.join(', ')}장`;
+  }
+
+  /** Group published QT days by book: each book gets its entries sorted by first chapter. */
+  function planByBook(days) {
+    const books = BOOKS.map((_, i) => ({ n: i + 1, entries: [] }));
+    for (const d of days) {
+      const byBook = new Map();
+      for (const r of parseReference(d.reference)) {
+        if (!byBook.has(r.book)) byBook.set(r.book, []);
+        byBook.get(r.book).push(r);
+      }
+      for (const [book, ranges] of byBook) {
+        const chs = ranges.filter((r) => r.from > 0).map((r) => r.from);
+        books[book - 1].entries.push({
+          date: d.date, title: d.title, reference: d.reference,
+          label: chapterLabel(ranges), sortCh: chs.length ? Math.min(...chs) : 999,
+        });
+      }
+    }
+    for (const b of books) b.entries.sort((a, c) => a.sortCh - c.sortCh || (a.date < c.date ? -1 : 1));
+    return books;
+  }
+
+  async function loadPlan() {
+    const data = await api('plan');
+    state.plan.days = data.days;
+    state.plan.done = data.done;
+    state.plan.books = planByBook(data.days);
+  }
+
+  async function openPlan(book, date) {
+    const moved = state.plan.book !== book || state.plan.date !== date;
+    state.plan.book = book;
+    state.plan.date = date;
+    if (!state.user) {
+      requireLoginPage('권별 QT', '로그인하면 성경 각 권을 내 속도에 맞춰 QT하고, 완료를 기록할 수 있어요.');
+      return;
+    }
+    if (!book) state.plan.query = '';
+    if (moved && state.view === 'plan') window.scrollTo(0, 0);
+    renderPlan();
+    try {
+      const jobs = [state.plan.books ? null : loadPlan()];
+      if (date && !state.plan.item[date]) jobs.push(api('day', { params: { date } }).then((d) => { state.plan.item[date] = d; }));
+      await Promise.all(jobs);
+      state.plan.error = '';
+    } catch (e) {
+      state.plan.error = e.message;
+    }
+    if (state.view === 'plan' && state.plan.book === book && state.plan.date === date && state.user) renderPlan();
+  }
+
+  /** After a completion toggle elsewhere, numbers here are stale: drop the cache and refetch. */
+  function invalidatePlan() {
+    state.plan.books = null;
+    state.plan.done = {};
+  }
+
+  function renderPlan() {
+    if (state.view !== 'plan' || !state.user) return;
+    const { book, date, error } = state.plan;
+    const ready = state.plan.books && (!date || state.plan.item[date]);
+    if (error && !ready) {
+      pageShell(book ? bookName(book) : '권별 QT', null,
+        h('div', { class: 'kb-nav' }, h('a', { class: 'kb-back', href: book ? `#plan/${book}` : '#plan' }, icon('left'), book ? '목록으로' : '66권 목록')),
+        h('section', { class: 'card empty-state' }, h('p', null, error),
+          h('button', { class: 'btn', type: 'button', onclick: () => openPlan(book, date) }, '다시 시도')));
+      return;
+    }
+    if (!state.plan.books) { pageShell(book ? bookName(book) : '권별 QT', book ? null : '성경 각 권을 내 속도에 맞춰', loadingCard()); return; }
+    if (date) renderPlanRead(book, date);
+    else if (book) renderPlanBook(book);
+    else renderPlanIndex();
+  }
+
+  function renderPlanIndex() {
+    if (!state.plan.books) { pageShell('권별 QT', '성경 각 권을 내 속도에 맞춰', loadingCard()); return; }
+    const books = state.plan.books;
+    const done = state.plan.done;
+    const admin = !!state.user.is_admin;
+    const entryTotal = books.reduce((n, b) => n + b.entries.length, 0);
+    const doneTotal = Object.keys(done).length;
+
+    const tiles = [];
+    const tile = (n) => {
+      const b = books[n - 1];
+      const [name, abbr] = BOOKS[n - 1];
+      const total = b.entries.length;
+      const doneHere = b.entries.filter((e) => done[e.date]).length;
+      const sub = total ? (doneHere ? `${doneHere}/${total} 완료` : `${total}개 QT`) : '준비 중';
+      const kids = [
+        h('span', { class: 'kb-book-name' }, name, doneHere ? h('span', { class: 'plan-book-done', 'aria-label': `${doneHere}개 완료` }, String(doneHere)) : null),
+        h('span', { class: 'kb-book-sub' }, sub)];
+      const el = total
+        ? h('a', { class: `kb-book ready${doneHere && doneHere === total ? ' plan-complete' : ''}`, href: `#plan/${n}` }, kids)
+        : h('div', { class: 'kb-book empty', 'aria-disabled': 'true' }, kids);
+      el.dataset.search = `${name} ${abbr}`;
+      tiles.push(el);
+      return el;
+    };
+    const sections = TESTAMENTS.map((t) => {
+      const first = t.groups[0][1];
+      const last = t.groups[t.groups.length - 1][2];
+      const withQt = books.slice(first - 1, last).filter((b) => b.entries.length).length;
+      return h('section', { class: 'card kb-testament' },
+        h('div', { class: 'kb-testament-head' },
+          h('h2', null, `${t.label} ${last - first + 1}권`),
+          h('span', { class: 'muted small' }, `${withQt}권 진행 가능`)),
+        t.groups.map(([label, from, to]) => h('div', { class: 'kb-group' },
+          h('h3', null, label),
+          h('div', { class: 'kb-grid' }, Array.from({ length: to - from + 1 }, (_, i) => tile(from + i))))));
+    });
+
+    const noMatch = h('p', { class: 'muted empty-pad', hidden: true }, '찾는 책이 없어요.');
+    const filter = (q) => {
+      const term = q.replace(/\s+/g, '');
+      let shown = 0;
+      for (const el of tiles) {
+        const hit = !term || el.dataset.search.split(' ').some((w) => w.includes(term));
+        el.hidden = !hit;
+        if (hit) shown++;
+      }
+      for (const g of document.querySelectorAll('#page .kb-group')) g.hidden = ![...g.querySelectorAll('.kb-book')].some((b) => !b.hidden);
+      for (const s of document.querySelectorAll('#page .kb-testament')) s.hidden = ![...s.querySelectorAll('.kb-group')].some((g) => !g.hidden);
+      noMatch.hidden = shown > 0;
+    };
+    const search = h('input', {
+      type: 'search', class: 'kb-search', value: state.plan.query, 'aria-label': '성경 책 찾기',
+      placeholder: '책 이름으로 찾기 (예: 창세기, 시)', enterkeyhint: 'search',
+      oninput: (e) => { state.plan.query = e.target.value; filter(e.target.value); },
+    });
+    const subtitle = entryTotal
+      ? `올라온 QT ${entryTotal}개 · 완료 ${doneTotal}개 · 책을 눌러 내 속도로 QT하세요`
+      : '아직 올라온 QT가 없어요. 오늘 QT에 등록되면 여기 책별로 모여요.';
+    pageShell('권별 QT', subtitle, search, ...sections, noMatch);
+    if (state.plan.query) filter(state.plan.query);
+  }
+
+  function renderPlanBook(n) {
+    const name = bookName(n);
+    const b = state.plan.books[n - 1];
+    const done = state.plan.done;
+    // Previous / next book that has QT entries.
+    const has = (i) => state.plan.books[i - 1]?.entries.length;
+    let prev = n - 1; while (prev >= 1 && !has(prev)) prev--;
+    let next = n + 1; while (next <= 66 && !has(next)) next++;
+    const nav = h('div', { class: 'kb-nav' },
+      h('a', { class: 'kb-back', href: '#plan' }, icon('left'), '66권 목록'),
+      h('span', { class: 'spacer' }),
+      prev >= 1 ? h('a', { class: 'kb-step', href: `#plan/${prev}`, 'aria-label': `이전 책: ${bookName(prev)}` }, icon('left'), bookName(prev)) : null,
+      next <= 66 ? h('a', { class: 'kb-step', href: `#plan/${next}`, 'aria-label': `다음 책: ${bookName(next)}` }, bookName(next), icon('right')) : null);
+
+    const doneHere = b.entries.filter((e) => done[e.date]).length;
+    const subtitle = b.entries.length ? `${bookPlace(n)} · ${doneHere}/${b.entries.length} 완료` : bookPlace(n);
+
+    let body;
+    if (!b.entries.length) {
+      body = h('section', { class: 'card empty-state' }, h('p', null, `${name}의 QT는 아직 준비 중이에요.`));
+    } else {
+      body = h('section', { class: 'card plan-list', 'aria-label': `${name} QT 목록` },
+        h('ul', null, b.entries.map((e) => {
+          const isDone = !!done[e.date];
+          return h('li', null, h('a', { class: `plan-row${isDone ? ' done' : ''}`, href: `#plan/${n}/${e.date}` },
+            h('span', { class: 'plan-row-check', 'aria-hidden': 'true' }, isDone ? icon('check') : null),
+            h('span', { class: 'plan-row-ch' }, e.label || '—'),
+            h('span', { class: 'plan-row-title' }, e.title || '(제목 없음)'),
+            isDone ? h('span', { class: 'plan-row-done' }, `완료 ${formatDateShort(done[e.date])}`) : null));
+        })));
+    }
+    pageShell(name, subtitle, nav, body);
+  }
+
+  function renderPlanRead(n, date) {
+    const name = bookName(n);
+    const b = state.plan.books[n - 1];
+    const idx = b.entries.findIndex((e) => e.date === date);
+    const entry = b.entries[idx];
+    const day = state.plan.item[date];
+    const prev = idx > 0 ? b.entries[idx - 1] : null;
+    const next = idx >= 0 && idx < b.entries.length - 1 ? b.entries[idx + 1] : null;
+    const nav = h('div', { class: 'kb-nav' },
+      h('a', { class: 'kb-back', href: `#plan/${n}` }, icon('left'), `${name} 목록`),
+      h('span', { class: 'spacer' }),
+      prev ? h('a', { class: 'kb-step', href: `#plan/${n}/${prev.date}`, 'aria-label': `이전: ${prev.label}` }, icon('left'), prev.label || '이전') : null,
+      next ? h('a', { class: 'kb-step', href: `#plan/${n}/${next.date}`, 'aria-label': `다음: ${next.label}` }, next.label || '다음', icon('right')) : null);
+
+    if (!day) { pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, loadingCard()); return; }
+    const isDone = !!state.plan.done[date];
+    const completeBar = h('section', { class: `card plan-complete-bar${isDone ? ' is-done' : ''}` },
+      h('div', { class: 'plan-complete-text' },
+        isDone ? icon('check') : null,
+        h('span', null, isDone ? `${formatDateShort(state.plan.done[date])}에 완료했어요` : '이 QT를 다 읽으셨나요?')),
+      h('button', {
+        class: `btn ${isDone ? '' : 'btn-primary'}`, type: 'button', disabled: state.busy,
+        onclick: () => togglePlanCheck(n, date, !isDone),
+      }, isDone ? '완료 취소' : '권별 QT 완료'));
+
+    pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, ...qtCards(day, { readOnly: true }), completeBar);
+  }
+
+  function togglePlanCheck(n, date, done) {
+    return withBusy(async () => {
+      const data = await api('plan_check', { body: { date, done } });
+      state.plan.done = { ...state.plan.done };
+      if (data.done) state.plan.done[data.date] = data.done_at; else delete state.plan.done[data.date];
+      state.me.books = null; // 성경 읽기 folds these in
+      rerenderView();
+      toast(data.done ? '권별 QT 완료로 기록했어요.' : '완료를 취소했어요.');
+    });
+  }
 
   // ---------- "내 기록" page ----------
   function pageShell(title, subtitle, ...content) {
