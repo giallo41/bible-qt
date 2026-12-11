@@ -80,6 +80,18 @@ git push origin main
 ```
 GitHub 저장소 **Actions** 탭에서 진행상황 확인. 수동 실행은 *Run workflow* 버튼.
 
+## 보안
+- 상태 변경 요청(POST)은 `X-Requested-With: fetch` 헤더가 있어야 처리됩니다 (교차 사이트 폼으로는 보낼 수 없어 CSRF 차단). 모든 DB 접근은 prepared statement.
+- 세션 쿠키: HttpOnly, SameSite=Lax, HTTPS에서 Secure. 비밀번호는 bcrypt. 비밀번호 변경·재설정 시 `token_version`이 올라가 다른 기기 세션이 무효화됩니다.
+- 애플리케이션 레벨 남용·DoS 완화 (`rate_hits` 테이블, IP는 그날·배포별 해시로만 저장):
+  - 로그인: 이메일당 15분 10회 실패 제한 + IP당 15분 40회 제한(bcrypt 소모·크리덴셜 스터핑 방지)
+  - 가입: IP당 1시간 10회
+  - 비밀번호 찾기: 주소당 2분 1통·하루 5통, IP당 1시간 10회
+  - 방문 기록: IP당 1시간 120건까지만 새 행 생성(임의 방문자 ID로 테이블 채우기 방지)
+  - JSON 요청 본문 512KB 상한 (실제로는 Cafe24 프런트 프록시가 약 110KB에서 먼저 차단)
+- 보안 헤더(`public/.htaccess`): `Content-Security-Policy`(script-src 'self', 외부 스크립트·인라인 스크립트 차단, 임베드는 YouTube·이미지는 https만 허용), `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options`.
+- `api/lib/`와 `uploads/` 안의 스크립트 실행은 `.htaccess`로 차단. 업로드 이미지는 관리자만, GD로 재인코딩(메타데이터 제거).
+
 ## 참고
 - 기존 `/www/index.php` 등 Cafe24 기본 파일이 있으면 `index.html` 보다 우선될 수 있으니 SSH로 접속해 삭제하세요.
 - scp 는 파일을 덮어쓰기만 하므로, `public/` 에서 지운 파일은 서버에서 직접 삭제해야 합니다.

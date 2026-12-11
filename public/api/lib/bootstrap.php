@@ -55,7 +55,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 
 function migrate(PDO $pdo): void
 {
@@ -96,6 +96,9 @@ function migrate(PDO $pdo): void
         if ($version < 10) {
             migrate_v10($pdo);
         }
+        if ($version < 11) {
+            migrate_v11($pdo);
+        }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
     } catch (Throwable $e) {
@@ -125,6 +128,22 @@ function migrate_v10(PDO $pdo): void
             SELECT book, CASE WHEN trim(summary) <> '' THEN summary ELSE '개요' END, content, updated_at, updated_at, updated_by
             FROM bible_knowledge ORDER BY book;
         DROP TABLE bible_knowledge;
+        SQL);
+}
+
+/**
+ * Generic rate-limit ledger: one row per counted request (an IP hash or email in `key`,
+ * the endpoint family in `bucket`). Old rows are pruned as limits are checked.
+ */
+function migrate_v11(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE rate_hits (
+            bucket TEXT NOT NULL,
+            key TEXT NOT NULL,
+            at INTEGER NOT NULL
+        );
+        CREATE INDEX rate_hits_idx ON rate_hits(bucket, key, at);
         SQL);
 }
 
