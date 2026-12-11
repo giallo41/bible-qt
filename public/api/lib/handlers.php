@@ -91,17 +91,51 @@ function fail(string $message, int $status = 400): never
     json_out(['error' => $message], $status);
 }
 
+/** The largest JSON request body we accept. Longest legitimate field (knowledge content,
+ *  50k chars) is ~150 KB in UTF-8 Korean, so this is a comfortable ceiling. */
+const MAX_BODY_BYTES = 512 * 1024;
+
 function input(): array
 {
     static $in = null;
     if ($in === null) {
-        $raw = file_get_contents('php://input');
-        $in = $raw === '' ? [] : json_decode($raw, true);
+        if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > MAX_BODY_BYTES) {
+            fail('요청이 너무 큽니다.', 413);
+        }
+        $raw = file_get_contents('php://input', false, null, 0, MAX_BODY_BYTES + 1);
+        if ($raw !== false && strlen($raw) > MAX_BODY_BYTES) {
+            fail('요청이 너무 큽니다.', 413);
+        }
+        $in = ($raw === '' || $raw === false) ? [] : json_decode($raw, true);
         if (!is_array($in)) {
             fail('잘못된 요청입니다.');
         }
     }
     return $in;
+}
+
+/** A per-day, per-deployment hash of the caller's IP: a stable rate-limit key that stores no raw IP. */
+function ip_hash(): string
+{
+    return hash('sha256', ($_SERVER['REMOTE_ADDR'] ?? '') . '|' . date('Y-m-d') . '|' . data_dir());
+}
+
+/**
+ * Sliding-window rate limit. Records this call under ($bucket, $key) and fails with 429 once
+ * more than $max calls land within $window seconds. Used to blunt application-level floods
+ * (bursts of sign-ups, password hashing, visit rows) from a single source.
+ */
+function rate_limit(string $bucket, string $key, int $max, int $window, string $message): void
+{
+    $db = db();
+    $now = time();
+    $db->prepare('DELETE FROM rate_hits WHERE bucket = ? AND at < ?')->execute([$bucket, $now - $window]);
+    $st = $db->prepare('SELECT COUNT(*) FROM rate_hits WHERE bucket = ? AND key = ? AND at > ?');
+    $st->execute([$bucket, $key, $now - $window]);
+    if ((int) $st->fetchColumn() >= $max) {
+        fail($message, 429);
+    }
+    $db->prepare('INSERT INTO rate_hits (bucket, key, at) VALUES (?, ?, ?)')->execute([$bucket, $key, $now]);
 }
 
 function text_in(string $key, int $max, string $label): string
@@ -370,6 +404,8 @@ function route_day(): void
 
 function route_register(): void
 {
+    // Sign-ups run bcrypt and grow the users table, so cap how many one source can make.
+    rate_limit('register', ip_hash(), 10, 3600, '가입 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.');
     $name = name_in();
     $email = email_in();
     $password = input()['password'] ?? '';
@@ -404,6 +440,9 @@ function route_register(): void
 
 function route_login(): void
 {
+    // Each attempt runs bcrypt (even for unknown emails), so cap attempts per source to
+    // blunt credential-stuffing and CPU-exhaustion floods; the per-email limit is below.
+    rate_limit('login_ip', ip_hash(), 40, LOGIN_WINDOW_SECONDS, '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.');
     $email = strtolower(text_in('email', 254, '이메일'));
     $password = input()['password'] ?? '';
     if ($email === '' || !is_string($password) || $password === '') {
@@ -933,7 +972,7 @@ function route_password_forgot(): void
     $db = db();
     $now = time();
     $db->prepare('DELETE FROM password_reset_requests WHERE at < ?')->execute([$now - 86400]);
-    $ip = hash('sha256', ($_SERVER['REMOTE_ADDR'] ?? '') . '|' . date('Y-m-d') . '|' . data_dir());
+    $ip = ip_hash();
     $count = function (string $sql, array $p) use ($db): int {
         $st = $db->prepare($sql);
         $st->execute($p);
@@ -1527,6 +1566,17 @@ function route_visit(): void
         }
         json_out(['ok' => true, 'recorded' => false]);
     }
+    // Each new row costs a GeoIP lookup and disk, and the visitor id is client-chosen,
+    // so cap new rows per source to keep a flood of random ids from filling the table.
+    $ipKey = ip_hash();
+    $since = time() - 3600;
+    $db->prepare('DELETE FROM rate_hits WHERE bucket = ? AND at < ?')->execute(['visit', $since]);
+    $st = $db->prepare('SELECT COUNT(*) FROM rate_hits WHERE bucket = ? AND key = ? AND at > ?');
+    $st->execute(['visit', $ipKey, $since]);
+    if ((int) $st->fetchColumn() >= 120) {
+        json_out(['ok' => true, 'recorded' => false]);
+    }
+    $db->prepare('INSERT INTO rate_hits (bucket, key, at) VALUES (?, ?, ?)')->execute(['visit', $ipKey, time()]);
     $db->prepare('INSERT INTO visits (day, at, visitor, user_id, device, country) VALUES (?, ?, ?, ?, ?, ?)')
         ->execute([today(), now(), $visitor, $u['id'] ?? null, $device, ip_country((string) ($_SERVER['REMOTE_ADDR'] ?? ''))]);
     json_out(['ok' => true, 'recorded' => true]);
