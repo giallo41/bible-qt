@@ -39,6 +39,7 @@ Daily Bible reading and QT App
   - 국가 조회 표: `public/api/lib/geoip/ipv4.bin` (DB-IP Lite, CC BY 4.0). 한 달에 한 번쯤 `python3 tools/build_geoip.py` 로 갱신 후 커밋
 - 관리 > YouTube(`#admin/youtube`): 말씀별 재생/YouTube 열기 클릭 수, 일별 클릭
 - PC / 태블릿 / 스마트폰 반응형, 다크 모드 지원
+- 아이콘: 브라우저 탭(`favicon.ico`), iPhone·iPad 홈 화면(`icons/apple-touch-icon.png`), Android·갤럭시 홈 화면(`manifest.webmanifest`의 일반·maskable 아이콘). 원본은 `tools/icon/source.png`이고, 바꾸려면 원본을 교체한 뒤 `pip install Pillow && python3 tools/build_icons.py`로 다시 만들어 커밋. 홈 화면 아이콘을 누르면 지금처럼 브라우저에서 열림(`display: browser`)
 
 ## 구조
 ```
