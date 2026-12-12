@@ -335,7 +335,7 @@ function streak(int $uid): int
     $dates = $st->fetchAll(PDO::FETCH_COLUMN);
     $expect = today();
     if (($dates[0] ?? null) !== $expect) {
-        $expect = date('Y-m-d', strtotime('-1 day'));
+        $expect = date('Y-m-d', strtotime($expect . ' -1 day'));
     }
     $n = 0;
     foreach ($dates as $d) {
@@ -658,8 +658,9 @@ function route_qt_move(): void
     require_admin();
     $from = date_param(input()['from'] ?? null);
     $to = date_param(input()['to'] ?? null);
-    if ($from <= today()) {
-        fail('이미 공개된 QT는 날짜를 바꿀 수 없어요.');
+    // Released anywhere means members may already have notes, check-ins or highlights on it.
+    if ($from <= release_frontier()) {
+        fail('이미 공개된 QT는 날짜를 바꿀 수 없어요. (공개는 나라마다 현지 시간 00:00에 시작돼요)');
     }
     if ($to < today()) {
         fail('오늘 이후 날짜로만 옮길 수 있어요.');
@@ -1718,7 +1719,7 @@ function route_visit(): void
     }
     $db->prepare('INSERT INTO rate_hits (bucket, key, at) VALUES (?, ?, ?)')->execute(['visit', $ipKey, time()]);
     $db->prepare('INSERT INTO visits (day, at, visitor, user_id, device, country) VALUES (?, ?, ?, ?, ?, ?)')
-        ->execute([today(), now(), $visitor, $u['id'] ?? null, $device, ip_country((string) ($_SERVER['REMOTE_ADDR'] ?? ''))]);
+        ->execute([server_today(), now(), $visitor, $u['id'] ?? null, $device, ip_country((string) ($_SERVER['REMOTE_ADDR'] ?? ''))]);
     json_out(['ok' => true, 'recorded' => true]);
 }
 
@@ -1742,7 +1743,7 @@ function route_track_youtube(): void
     }
     $u = current_user();
     $db->prepare('INSERT INTO youtube_clicks (qt_date, day, at, visitor, user_id, action) VALUES (?, ?, ?, ?, ?, ?)')
-        ->execute([$qtDate, today(), now(), $visitor, $u['id'] ?? null, $action]);
+        ->execute([$qtDate, server_today(), now(), $visitor, $u['id'] ?? null, $action]);
     json_out(['ok' => true, 'recorded' => true]);
 }
 
@@ -1818,7 +1819,7 @@ function route_admin_visits(): void
         FROM {$anon} AS a WHERE day >= :since30
         GROUP BY country ORDER BY country = 'ZZ', visitors_30 DESC, visits_30 DESC, country"
     );
-    $st->execute([':today' => today(), ':since7' => $since7, ':since30' => $since30]);
+    $st->execute([':today' => server_today(), ':since7' => $since7, ':since30' => $since30]);
     $countries = array_map(fn ($r) => [
         'country' => $r['country'],
         'today' => (int) $r['today'],
@@ -1829,15 +1830,15 @@ function route_admin_visits(): void
 
     json_out([
         'anonymous' => [
-            'today' => $one("SELECT COUNT(DISTINCT visitor) FROM {$anon} AS a WHERE day = ?", [today()]),
+            'today' => $one("SELECT COUNT(DISTINCT visitor) FROM {$anon} AS a WHERE day = ?", [server_today()]),
             'visitors_30' => $one("SELECT COUNT(DISTINCT visitor) FROM {$anon} AS a WHERE day >= ?", [$since30]),
             'visits_30' => $one("SELECT COUNT(*) FROM {$anon} AS a WHERE day >= ?", [$since30]),
             'since' => $db->query('SELECT MIN(day) FROM visits WHERE country IS NOT NULL')->fetchColumn() ?: null,
             'countries' => $countries,
         ],
         'totals' => [
-            'today_visitors' => $one('SELECT COUNT(DISTINCT visitor) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day = ?', [today()]),
-            'today_visits' => $one('SELECT COUNT(*) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day = ?', [today()]),
+            'today_visitors' => $one('SELECT COUNT(DISTINCT visitor) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day = ?', [server_today()]),
+            'today_visits' => $one('SELECT COUNT(*) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day = ?', [server_today()]),
             'visitors_7' => $one('SELECT COUNT(DISTINCT visitor) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ?', [$since7]),
             'visitors_30' => $one('SELECT COUNT(DISTINCT visitor) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ?', [$since30]),
             'visits_30' => $one('SELECT COUNT(*) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ?', [$since30]),
