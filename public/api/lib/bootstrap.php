@@ -34,9 +34,48 @@ function now(): string
     return date('Y-m-d H:i:s');
 }
 
+/**
+ * The visitor's own time zone, from the X-Timezone header the app sends with every request
+ * (the browser's IANA zone, e.g. "America/New_York"). Missing or unusable → the server's
+ * zone (Asia/Seoul). Offsets are capped at what real zones use (UTC-12 … UTC+14).
+ */
+function viewer_timezone(): DateTimeZone
+{
+    static $tz = null;
+    if ($tz !== null) {
+        return $tz;
+    }
+    $name = (string) ($_SERVER['HTTP_X_TIMEZONE'] ?? '');
+    if ($name !== '' && strlen($name) <= 64 && preg_match('~^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$~', $name)) {
+        try {
+            $candidate = new DateTimeZone($name);
+            $offset = $candidate->getOffset(new DateTimeImmutable('now'));
+            if ($offset >= -12 * 3600 && $offset <= 14 * 3600) {
+                return $tz = $candidate;
+            }
+        } catch (Exception) {
+            // not a zone PHP knows: fall through to the server's
+        }
+    }
+    return $tz = new DateTimeZone(date_default_timezone_get());
+}
+
+/** The visitor's local date: QT days open at 00:00 where the visitor is. */
 function today(): string
 {
+    return (new DateTimeImmutable('now', viewer_timezone()))->format('Y-m-d');
+}
+
+/** The server's date (KST), for site-wide statistics that need one calendar for everyone. */
+function server_today(): string
+{
     return date('Y-m-d');
+}
+
+/** The newest date already open somewhere on Earth (UTC+14): a QT dated after it has no readers yet. */
+function release_frontier(): string
+{
+    return gmdate('Y-m-d', time() + 14 * 3600);
 }
 
 function db(): PDO

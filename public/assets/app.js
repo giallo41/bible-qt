@@ -2,6 +2,9 @@
 
 (() => {
   const API_URL = 'api/index.php';
+  // The browser's time zone goes with every request: QT days open at 00:00 local time.
+  const VIEWER_TZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; } })();
+  const tzHeader = () => (VIEWER_TZ ? { 'X-Timezone': VIEWER_TZ } : {});
   const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
   const KINDS = {
     meditation: { label: '묵상', placeholder: '오늘 말씀을 통해 받은 은혜와 깨달음을 적어 보세요.' },
@@ -82,7 +85,7 @@
       method: 'POST',
       credentials: 'same-origin',
       keepalive: true,
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch', ...tzHeader() },
       body: JSON.stringify({ visitor: visitorId(), ...payload }),
     }).catch(() => {});
   }
@@ -172,25 +175,36 @@
     const [y, m, d] = parts(s);
     return `${y}. ${m}. ${d}. (${WEEKDAYS[weekday(s)]})`;
   }
-  function formatStamp(stamp) {
-    // "YYYY-MM-DD HH:MM:SS" (KST, from server)
-    if (!stamp) return '-';
-    const [date, time = ''] = stamp.split(' ');
-    const [, m, d] = parts(date);
-    return `${m}.${d} ${time.slice(0, 5)}`;
+  /** Server timestamps are "YYYY-MM-DD HH:MM:SS" in KST: turn one into this browser's local time. */
+  function localParts(stamp) {
+    const t = new Date(`${stamp.replace(' ', 'T')}+09:00`);
+    if (Number.isNaN(t.getTime())) {
+      const [date, time = ''] = stamp.split(' ');
+      const [y, m, d] = parts(date);
+      return { y, m, d, hm: time.slice(0, 5) };
+    }
+    return { y: t.getFullYear(), m: t.getMonth() + 1, d: t.getDate(), hm: `${pad(t.getHours())}:${pad(t.getMinutes())}` };
   }
+  function formatStamp(stamp) {
+    if (!stamp) return '-';
+    const { m, d, hm } = localParts(stamp);
+    return `${m}.${d} ${hm}`;
+  }
+  /** "26.12.12" — a plain date as is, a server timestamp in local time. */
   function formatDateShort(stamp) {
     if (!stamp) return '-';
-    const [y, m, d] = parts(stamp.slice(0, 10));
+    const { y, m, d } = stamp.length > 10 ? localParts(stamp) : (([yy, mm, dd]) => ({ y: yy, m: mm, d: dd }))(parts(stamp));
     return `${String(y).slice(2)}.${pad(m)}.${pad(d)}`;
   }
+  /** The newest date already open somewhere on Earth (UTC+14), as the server reckons it. */
+  const releaseFrontier = () => new Date(Date.now() + 14 * 3600e3).toISOString().slice(0, 10);
 
   // ---------- API ----------
   async function api(route, { params, body } = {}) {
     const url = new URL(API_URL, location.href);
     url.searchParams.set('r', route);
     if (params) for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-    const opts = { method: body ? 'POST' : 'GET', credentials: 'same-origin', headers: { 'X-Requested-With': 'fetch' } };
+    const opts = { method: body ? 'POST' : 'GET', credentials: 'same-origin', headers: { 'X-Requested-With': 'fetch', ...tzHeader() } };
     if (body instanceof FormData) {
       opts.body = body; // multipart upload; the browser sets the boundary
     } else if (body) {
@@ -554,7 +568,7 @@
       head,
       state.user?.is_admin ? h('div', { class: 'admin-bar' },
         h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, day.qt ? '말씀·해설 편집' : '말씀·해설 등록'),
-        isFuture ? h('span', { class: 'admin-note' }, icon('lock'), `회원에게는 ${formatDay(date)}에 공개돼요`) : null) : null,
+        isFuture ? h('span', { class: 'admin-note' }, icon('lock'), `회원에게는 ${formatDay(date)} 현지 시간 00:00에 공개돼요`) : null) : null,
       ...qtCards(day),
       notesCard(day, isFuture),
       sharedCard(day),
@@ -1842,10 +1856,14 @@
       }, isDone ? '완료 취소' : '권별 QT 완료'));
 
     const upcoming = date > state.today;
+    // Opening rolls around the world from UTC+14: once it has begun anywhere, the date is fixed.
+    const movable = date > releaseFrontier();
     const adminBar = state.user.is_admin && day.qt ? h('div', { class: 'admin-bar' },
       h('span', { class: 'admin-note' }, upcoming ? icon('lock') : null,
-        upcoming ? `오늘 QT로 ${formatDay(date)}에 공개돼요` : `오늘 QT ${formatDay(date)} 공개됨`),
-      upcoming ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtMove(n, date) }, '공개일 변경') : null,
+        !upcoming ? `오늘 QT ${formatDay(date)} 공개됨`
+          : movable ? `오늘 QT로 ${formatDay(date)} 현지 시간 00:00에 공개돼요`
+            : `${formatDay(date)} 공개가 일부 나라에서 이미 시작됐어요 (날짜 변경 불가)`),
+      movable ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtMove(n, date) }, '공개일 변경') : null,
       h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, '말씀·해설 편집')) : null;
 
     pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, adminBar, ...qtCards(day, { readOnly: true }),
@@ -2253,7 +2271,7 @@
     btn.disabled = true;
     try {
       const params = new URLSearchParams({ r: route, ...extra });
-      const res = await fetch(`${API_URL}?${params}`, { credentials: 'same-origin' });
+      const res = await fetch(`${API_URL}?${params}`, { credentials: 'same-origin', headers: tzHeader() });
       if (!res.ok) {
         let message = '파일을 만들지 못했어요.';
         try { message = (await res.json()).error || message; } catch { /* not JSON */ }
@@ -3257,7 +3275,7 @@
     const t = state.plan.taken[date];
     if (t !== undefined) return `이 날짜에는 이미 QT가 있어요${t ? ` (${t})` : ''}. 다른 날짜를 골라 주세요.`;
     if (date <= state.today) return `${formatDay(date)}: 오늘이거나 지난 날짜라 저장하면 오늘 QT에 바로 보여요.`;
-    return `${formatDay(date)} 00:00에 오늘 QT로 공개돼요. 권별 QT에서는 회원에게 바로 보여요.`;
+    return `${formatDay(date)} 00:00(회원마다 현지 시간)에 오늘 QT로 공개돼요. 권별 QT에서는 회원에게 바로 보여요.`;
   }
 
   /** Change the date a not-yet-released QT opens as 오늘 QT (권별 QT completions move with it). */
@@ -3483,8 +3501,8 @@
   }
 
   // ---------- day rollover ----------
-  // A new day is released at 00:00 KST. An open tab learns the new date from the
-  // server at that moment (and whenever it comes back to the foreground).
+  // A new day is released at 00:00 in the visitor's own time zone. An open tab learns the
+  // new date from the server at that moment (and whenever it comes back to the foreground).
   async function refreshToday() {
     try {
       const me = await api('me');
@@ -3498,9 +3516,10 @@
   }
 
   function scheduleMidnight() {
-    const KST = 9 * 3600e3; // Korea has no daylight saving time
-    const untilMidnight = 86400e3 - ((Date.now() + KST) % 86400e3);
-    setTimeout(() => { refreshToday(); scheduleMidnight(); }, untilMidnight + 1500);
+    // Local midnight (daylight saving included): the next day opens for this visitor.
+    const now = new Date();
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    setTimeout(() => { refreshToday(); scheduleMidnight(); }, next - now + 1500);
   }
 
   // ---------- boot ----------
