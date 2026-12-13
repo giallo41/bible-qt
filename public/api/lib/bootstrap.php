@@ -94,7 +94,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 14;
+const SCHEMA_VERSION = 15;
 
 function migrate(PDO $pdo): void
 {
@@ -146,6 +146,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 14) {
             migrate_v14($pdo);
+        }
+        if ($version < 15) {
+            migrate_v15($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -209,6 +212,24 @@ function migrate_v12(PDO $pdo): void
             done_at TEXT NOT NULL,
             PRIMARY KEY (user_id, date)
         );
+        SQL);
+}
+
+/**
+ * Hearts on comments, and the newest comment each member has seen in 내 기록 > 받은 댓글
+ * (comment ids only grow, so a higher id is new; timestamps tie within a second).
+ */
+function migrate_v15(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        ALTER TABLE users ADD COLUMN comments_seen_id INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE comment_likes (
+            comment_id INTEGER NOT NULL REFERENCES note_comments(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (comment_id, user_id)
+        );
+        CREATE INDEX comment_likes_user ON comment_likes(user_id);
         SQL);
 }
 
