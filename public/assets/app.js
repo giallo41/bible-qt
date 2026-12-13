@@ -982,7 +982,7 @@
       }, v.label)));
 
     const shareHint = h('span', { class: 'share-hint' }, shareHintText(state.share, day.date));
-    form.append(seg, ta,
+    form.append(seg, quoteBar(day, ta, { hint: !ctx.plan }), ta,
       h('div', { class: 'form-row' },
         h('div', { class: 'share-row' },
           shareSwitch(state.share, (v) => {
@@ -993,6 +993,76 @@
           shareHint),
         h('div', { class: 'submit-row' }, counter, submit)));
     return form;
+  }
+
+  // ---------- quoting highlighted verses into a note ----------
+  /** The loaded day payload for a date (오늘 QT or 권별 QT), for its passage and highlights. */
+  const dayFor = (date) => (state.day?.date === date ? state.day : state.plan.item[date]) || null;
+
+  /** "시편 23:1" when the passage is one chapter, else "레위기 1, 2장 3절"; just the range if no verse number. */
+  function verseLabel(reference, verse) {
+    const ref = String(reference || '').trim();
+    if (!verse) return ref;
+    const ranges = parseReference(ref);
+    const one = ranges.length === 1 && ranges[0].from > 0 && ranges[0].from === ranges[0].to;
+    if (one) return `${bookName(ranges[0].book)} ${ranges[0].from}:${verse}`;
+    return ref ? `${ref} ${verse}절` : `${verse}절`;
+  }
+
+  /** The day's highlighted verses (still matching the passage), in passage order. */
+  function highlightQuotes(day) {
+    if (!day?.qt || !day.highlights?.length) return [];
+    const lines = passageLines(day.qt.passage);
+    return [...day.highlights]
+      .filter((hl) => lines[hl.line]?.text === hl.text)
+      .sort((a, b) => a.line - b.line)
+      .map((hl) => {
+        const { verse, text } = lines[hl.line];
+        return { verse, text, quote: `"${text}" (${verseLabel(day.qt.reference, verse)})` };
+      });
+  }
+
+  /** Insert a line at the cursor, on a line of its own, and leave the cursor after it. */
+  function insertQuote(ta, quote) {
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? start;
+    const before = ta.value.slice(0, start);
+    const after = ta.value.slice(end);
+    const lead = before && !before.endsWith('\n') ? '\n' : '';
+    const tail = after.startsWith('\n') ? '' : '\n';
+    const piece = `${lead}${quote}${tail}`;
+    if (ta.value.length - (end - start) + piece.length > NOTE_MAX) {
+      toast(`${NOTE_MAX.toLocaleString()}자를 넘어서 인용할 수 없어요.`);
+      return;
+    }
+    ta.value = before + piece + after;
+    const caret = before.length + piece.length;
+    ta.focus();
+    ta.setSelectionRange(caret, caret);
+    ta.dispatchEvent(new Event('input')); // keeps the draft, counter and buttons in step
+  }
+
+  /** Chips above a note box: press one to quote that highlighted verse. */
+  function quoteBar(day, ta, { hint = false } = {}) {
+    const quotes = highlightQuotes(day);
+    if (!quotes.length) {
+      return hint && day?.qt?.passage
+        ? h('p', { class: 'quote-hint' }, icon('marker'), '본문에서 구절을 하이라이트하면 여기서 바로 인용할 수 있어요.')
+        : null;
+    }
+    const chips = quotes.map((q) => h('button', {
+      class: 'quote-chip',
+      type: 'button',
+      title: q.quote,
+      'aria-label': `${q.verse ? `${q.verse}절 ` : ''}인용하기: ${q.text}`,
+      onclick: () => insertQuote(ta, q.quote),
+    }, q.verse ? h('span', { class: 'quote-verse' }, `${q.verse}절`) : null, h('span', { class: 'quote-text' }, q.text)));
+    const mark = () => quotes.forEach((q, i) => chips[i].classList.toggle('used', ta.value.includes(q.text)));
+    ta.addEventListener('input', mark);
+    mark();
+    return h('div', { class: 'quote-bar', role: 'group', 'aria-label': '하이라이트한 구절 인용' },
+      h('span', { class: 'quote-label' }, icon('marker'), '하이라이트 인용'),
+      h('div', { class: 'quote-chips' }, chips));
   }
 
   function visibilityBadge(isPublic, date = '') {
@@ -1017,6 +1087,9 @@
       const ta = h('textarea', { 'aria-label': '기록 수정', maxlength: NOTE_MAX, rows: 4, value: note.body });
       const save = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '저장');
       ta.addEventListener('input', () => { save.disabled = !ta.value.trim(); });
+      ta.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); ta.form?.requestSubmit(); }
+      });
       const form = h('form', {
         class: 'note-edit',
         onsubmit: async (e) => {
@@ -1026,7 +1099,7 @@
           await saveNote({ id: note.id, kind: note.kind, body, is_public: isPublic, ...(ctx.plan ? { source: 'plan' } : {}) },
             () => { state.editingId = null; });
         },
-      }, ta, h('div', { class: 'form-row' },
+      }, quoteBar(dayFor(date), ta), ta, h('div', { class: 'form-row' },
         shareSwitch(isPublic, (v) => { isPublic = v; }),
         h('div', { class: 'submit-row' },
           h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { state.editingId = null; rerenderView(); } }, '취소'),
