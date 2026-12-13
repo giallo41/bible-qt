@@ -1486,3 +1486,41 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
 .quote-verse { flex: none; font-weight: 700; color: var(--accent); }
 .quote-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quote-hint { display: flex; align-items: center; gap: 4px; margin: 10px 0 6px; font-size: .76rem; color: var(--muted); }
+
+/* ---------- reaction alerts: bell on 내 기록, new marks in 묵상·감사 기록 ---------- */
+.nav-bell {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 5px 0 3px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: .58rem;
+  font-weight: 800;
+  line-height: 1.6;
+  pointer-events: none;
+}
+.nav-bell .icon { width: 10px; height: 10px; stroke-width: 2.6; }
+.react-marks { display: inline-flex; gap: 6px; }
+.react-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 7px 0 5px;
+  border-radius: 999px;
+  font-size: .74rem;
+  font-weight: 700;
+  line-height: 1.7;
+  text-decoration: none;
+}
+.react-new .icon { width: 12px; height: 12px; }
+.react-heart { color: var(--heart); background: color-mix(in srgb, var(--heart) 12%, transparent); }
+.react-heart .icon path { fill: currentColor; }
+.react-comment { color: var(--primary); background: var(--primary-soft); }
+.reacted .card-title { display: inline-flex; align-items: center; gap: 6px; }
+.reacted .card-title .icon { width: 18px; height: 18px; color: var(--danger); }
+.reacted-body { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

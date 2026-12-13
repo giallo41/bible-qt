@@ -94,7 +94,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 15;
+const SCHEMA_VERSION = 16;
 
 function migrate(PDO $pdo): void
 {
@@ -149,6 +149,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 15) {
             migrate_v15($pdo);
+        }
+        if ($version < 16) {
+            migrate_v16($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -212,6 +215,31 @@ function migrate_v12(PDO $pdo): void
             done_at TEXT NOT NULL,
             PRIMARY KEY (user_id, date)
         );
+        SQL);
+}
+
+/**
+ * New-heart alerts: hearts on notes get an ever-growing id (the implicit rowid can be
+ * reused when the newest heart is taken back), and each member remembers the newest
+ * heart they have seen. Hearts given before this start out seen, so nobody is flooded.
+ */
+function migrate_v16(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE note_likes_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            UNIQUE (note_id, user_id)
+        );
+        INSERT INTO note_likes_new (note_id, user_id, created_at)
+            SELECT note_id, user_id, created_at FROM note_likes ORDER BY created_at, rowid;
+        DROP TABLE note_likes;
+        ALTER TABLE note_likes_new RENAME TO note_likes;
+        CREATE INDEX note_likes_user ON note_likes(user_id);
+        ALTER TABLE users ADD COLUMN likes_seen_id INTEGER NOT NULL DEFAULT 0;
+        UPDATE users SET likes_seen_id = (SELECT COALESCE(MAX(id), 0) FROM note_likes);
         SQL);
 }
 
