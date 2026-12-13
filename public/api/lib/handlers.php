@@ -20,6 +20,7 @@ function handle_request(): void
             'my_notes' => 'route_my_notes',
             'my_highlights' => 'route_my_highlights',
             'my_awards' => 'route_my_awards',
+            'my_comments' => 'route_my_comments',
             'my_books' => 'route_my_books',
             'plan' => 'route_plan',
             'qt_usage' => 'route_qt_usage',
@@ -54,6 +55,7 @@ function handle_request(): void
             'note_like' => 'route_note_like',
             'comment_save' => 'route_comment_save',
             'comment_delete' => 'route_comment_delete',
+            'comment_like' => 'route_comment_like',
             'account_update' => 'route_account_update',
             'account_password' => 'route_account_password',
             'account_email' => 'route_account_email',
@@ -350,14 +352,16 @@ function note_comments(array $noteIds, ?array $u): array
     $admin = $u !== null && (bool) $u['is_admin'];
     $in = implode(',', array_fill(0, count($noteIds), '?'));
     $st = db()->prepare(<<<SQL
-        SELECT c.id, c.note_id, c.user_id, c.body, c.created_at, u.name AS author, n.user_id AS note_user
+        SELECT c.id, c.note_id, c.user_id, c.body, c.created_at, u.name AS author, n.user_id AS note_user,
+            (SELECT COUNT(*) FROM comment_likes l WHERE l.comment_id = c.id) AS like_count,
+            EXISTS (SELECT 1 FROM comment_likes l WHERE l.comment_id = c.id AND l.user_id = ?) AS liked
         FROM note_comments c
         JOIN users u ON u.id = c.user_id
         JOIN notes n ON n.id = c.note_id
         WHERE c.note_id IN ({$in})
         ORDER BY c.created_at, c.id
         SQL);
-    $st->execute(array_map('intval', $noteIds));
+    $st->execute([$uid, ...array_map('intval', $noteIds)]);
     $out = [];
     foreach ($st->fetchAll() as $c) {
         $mine = (int) $c['user_id'] === $uid;
@@ -369,6 +373,8 @@ function note_comments(array $noteIds, ?array $u): array
             'by_author' => (int) $c['user_id'] === (int) $c['note_user'],
             'mine' => $mine,
             'can_delete' => $mine || $admin || (int) $c['note_user'] === $uid,
+            'like_count' => (int) $c['like_count'],
+            'liked' => (bool) $c['liked'],
         ];
     }
     return $out;
@@ -413,6 +419,7 @@ function route_me(): void
         'today' => today(),
         'must_change_password' => $u !== null && (bool) $u['must_change_password'],
         'guest_days' => GUEST_DAYS,
+        'new_comments' => $u === null ? 0 : count_new_comments((int) $u['id']),
     ]);
 }
 
@@ -1282,6 +1289,87 @@ function route_comment_delete(): void
     json_out(['note_id' => $noteId, 'comments' => note_comments([$noteId], $u)[$noteId] ?? []]);
 }
 
+/** Heart (or un-heart) someone else's comment on a shared note. */
+function route_comment_like(): void
+{
+    $u = require_user();
+    $id = (int) (input()['id'] ?? 0);
+    $st = db()->prepare('SELECT note_id, user_id FROM note_comments WHERE id = ?');
+    $st->execute([$id]);
+    $c = $st->fetch();
+    if (!$c) {
+        fail('댓글을 찾을 수 없습니다. 삭제되었을 수 있어요.', 404);
+    }
+    commentable_note((int) $c['note_id']);
+    if ((int) $c['user_id'] === (int) $u['id']) {
+        fail('내 댓글에는 좋아요를 누를 수 없어요.');
+    }
+    if (!empty(input()['liked'])) {
+        db()->prepare('INSERT OR IGNORE INTO comment_likes (comment_id, user_id, created_at) VALUES (?, ?, ?)')
+            ->execute([$id, $u['id'], now()]);
+    } else {
+        db()->prepare('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?')->execute([$id, $u['id']]);
+    }
+    $st = db()->prepare('SELECT COUNT(*), EXISTS (SELECT 1 FROM comment_likes WHERE comment_id = ? AND user_id = ?) FROM comment_likes WHERE comment_id = ?');
+    $st->execute([$id, $u['id'], $id]);
+    [$count, $liked] = $st->fetch(PDO::FETCH_NUM);
+    json_out(['id' => $id, 'note_id' => (int) $c['note_id'], 'like_count' => (int) $count, 'liked' => (bool) $liked]);
+}
+
+/** Comments by others on my notes that are shared and released (the ones I can see on screen). */
+const RECEIVED_COMMENTS_SQL = <<<'SQL'
+    FROM note_comments c
+    JOIN notes n ON n.id = c.note_id
+    JOIN users u ON u.id = c.user_id
+    WHERE n.user_id = :uid AND c.user_id <> :uid AND n.is_public = 1 AND n.date <= :today
+    SQL;
+
+/** How many of those came after the newest one the member saw in 내 기록 > 받은 댓글. */
+function count_new_comments(int $uid): int
+{
+    $st = db()->prepare('SELECT COUNT(*) ' . RECEIVED_COMMENTS_SQL
+        . ' AND c.id > (SELECT comments_seen_id FROM users WHERE id = :uid)');
+    $st->execute([':uid' => $uid, ':today' => today()]);
+    return (int) $st->fetchColumn();
+}
+
+/** 내 기록 > 받은 댓글: newest first, `is_new` for ones not seen before. Opening it marks all seen. */
+function route_my_comments(): void
+{
+    $u = require_user();
+    $uid = (int) $u['id'];
+    $offset = max(0, (int) ($_GET['offset'] ?? 0));
+    $limit = 20;
+    $st = db()->prepare('SELECT comments_seen_id FROM users WHERE id = ?');
+    $st->execute([$uid]);
+    $seen = (int) $st->fetchColumn();
+    $st = db()->prepare(
+        'SELECT c.id, c.body, c.created_at, u.name AS author, n.id AS note_id, n.date, n.kind, n.body AS note_body,
+            (SELECT reference FROM qt_days q WHERE q.date = n.date) AS reference '
+        . RECEIVED_COMMENTS_SQL
+        . ' ORDER BY c.created_at DESC, c.id DESC LIMIT :limit OFFSET :offset');
+    $st->bindValue(':uid', $uid, PDO::PARAM_INT);
+    $st->bindValue(':today', today());
+    $st->bindValue(':limit', $limit + 1, PDO::PARAM_INT);
+    $st->bindValue(':offset', $offset, PDO::PARAM_INT);
+    $st->execute();
+    $rows = $st->fetchAll();
+    if ($offset === 0 && $rows) {
+        // Up to the newest one listed: a comment arriving meanwhile stays new.
+        $top = max(array_map(fn ($c) => (int) $c['id'], $rows));
+        db()->prepare('UPDATE users SET comments_seen_id = MAX(comments_seen_id, ?) WHERE id = ?')->execute([$top, $uid]);
+    }
+    json_out([
+        'comments' => array_map(fn ($c) => [
+            'id' => (int) $c['id'],
+            'note_id' => (int) $c['note_id'],
+            'note_body' => mb_substr($c['note_body'], 0, 80),
+            'is_new' => (int) $c['id'] > $seen,
+        ] + $c, array_slice($rows, 0, $limit)),
+        'has_more' => count($rows) > $limit,
+    ]);
+}
+
 // ---------- statistics ----------
 
 function longest_streak(int $uid): int
@@ -1364,7 +1452,8 @@ function route_my_notes(): void
     $limit = 20;
     $sql = <<<'SQL'
         SELECT n.id, n.date, n.kind, n.body, n.is_public, n.created_at, n.updated_at, q.title, q.reference,
-            (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count
+            (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count,
+            (SELECT COUNT(*) FROM note_comments c WHERE c.note_id = n.id) AS comment_count
         FROM notes n LEFT JOIN qt_days q ON q.date = n.date
         WHERE n.user_id = ?
         SQL;
@@ -1383,6 +1472,7 @@ function route_my_notes(): void
             'id' => (int) $n['id'],
             'is_public' => (bool) $n['is_public'],
             'like_count' => (int) $n['like_count'],
+            'comment_count' => (int) $n['comment_count'],
         ] + $n, array_slice($rows, 0, $limit)),
         'has_more' => count($rows) > $limit,
     ]);

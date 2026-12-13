@@ -919,6 +919,51 @@ th[aria-sort] .sort-btn { color: var(--text); }
 }
 .comment-del { margin-left: auto; min-height: 24px; padding: 0 6px; font-size: .74rem; }
 .comment-body { margin-top: 3px; white-space: pre-wrap; line-height: 1.6; font-size: .9rem; overflow-wrap: anywhere; }
+.comment-like {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 4px;
+  min-height: 26px;
+  padding: 0 8px 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: .76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.comment-like .icon { width: 14px; height: 14px; }
+button.comment-like:hover { color: var(--heart); background: color-mix(in srgb, var(--heart) 8%, transparent); }
+.comment-like[aria-pressed="true"], .comment-like.static { color: var(--heart); }
+.comment-like[aria-pressed="true"] .icon path, .comment-like.static .icon path { fill: currentColor; }
+.comment-like[aria-pressed="true"] .icon { animation: like-pop .28s ease-out; }
+.comment-like.static { cursor: default; padding-left: 0; }
+@media (prefers-reduced-motion: reduce) { .comment-like[aria-pressed="true"] .icon { animation: none; } }
+.comment-static { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-weight: 600; }
+.comment-static .icon { width: 13px; height: 13px; }
+/* 내 기록 > 받은 댓글 */
+.tab-count { margin-left: 5px; vertical-align: 1px; }
+.received-intro { margin: -4px 0 8px; }
+.row-new { margin-left: 2px; }
+.received-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: .84rem;
+  text-decoration: none;
+  min-width: 0;
+}
+.received-note:hover { color: var(--text); }
+.received-note-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-item.received .comment-body { font-size: .95rem; }
 .comment-form { display: flex; align-items: flex-end; gap: 8px; margin-top: 10px; }
 .comment-input {
   flex: 1;

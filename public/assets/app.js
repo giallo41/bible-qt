@@ -43,7 +43,8 @@
     commentsOpen: new Set(), // note ids whose comments are shown
     commentDrafts: {}, // note id -> comment being typed
     commenting: false, // a comment request in flight
-    me: { tab: 'stats', books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
+    newComments: 0, // comments by others on my notes since I last opened 내 기록 > 받은 댓글
+    me: { tab: 'stats', comments: null, commentsMore: false, books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
     kb: { list: null, listTried: false, recentBooks: new Set(), book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
     plan: { book: 0, date: '', query: '', days: null, books: null, done: {}, item: {}, taken: {}, error: '' }, // 권별 QT
@@ -296,7 +297,7 @@
       return;
     }
     if (hash === 'me' || hash.startsWith('me/')) {
-      const tab = { 'me/notes': 'notes', 'me/highlights': 'highlights', 'me/awards': 'awards', 'me/books': 'books' }[hash] || 'stats';
+      const tab = { 'me/notes': 'notes', 'me/comments': 'comments', 'me/highlights': 'highlights', 'me/awards': 'awards', 'me/books': 'books' }[hash] || 'stats';
       showPage('me');
       openMe(tab);
       return;
@@ -376,11 +377,12 @@
   // ---------- account / navigation ----------
   function renderAccount() {
     const el = $('#account');
-    const navLink = (href, label, view, fresh = false) => h('a', {
+    const navLink = (href, label, view, fresh = false, count = 0) => h('a', {
       class: `nav-link${state.view === view ? ' active' : ''}`,
       href,
       'aria-current': state.view === view ? 'page' : null,
-    }, label, fresh ? newMark('nav-new') : null);
+    }, label, fresh ? newMark('nav-new') : null,
+    count ? h('span', { class: 'new-mark nav-new', 'aria-label': `새 댓글 ${count}개` }, count > 99 ? '99+' : String(count)) : null);
     if (!state.user) {
       el.replaceChildren(
         h('nav', { class: 'nav', 'aria-label': '메뉴' },
@@ -395,7 +397,7 @@
         navLink(`#${state.today}`, '오늘 QT', 'day'),
         navLink('#plan', '권별 QT', 'plan'),
         navLink('#bible', '성경 지식', 'bible', kbNewBooks().length > 0),
-        navLink('#me', '내 기록', 'me'),
+        navLink(state.newComments ? '#me/comments' : '#me', '내 기록', 'me', false, state.newComments),
         state.user.is_admin ? navLink('#admin', '관리', 'admin') : null),
       h('button', {
         class: `account-btn${state.mustChangePassword ? ' needs-attention' : ''}`,
@@ -420,7 +422,7 @@
   }
 
   function resetUserCaches() {
-    state.me = { ...state.me, stats: null, notes: null, highlights: null, awards: null, books: null, bookSel: 0, error: '' };
+    state.me = { ...state.me, comments: null, commentsMore: false, stats: null, notes: null, highlights: null, awards: null, books: null, bookSel: 0, error: '' };
     state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, error: '' };
     state.kb = { ...state.kb, list: null, listTried: false, recentBooks: new Set(), items: {}, error: '' };
     state.plan = { ...state.plan, days: null, books: null, done: {}, item: {}, error: '' };
@@ -432,6 +434,7 @@
     renderAccount();
     reloadCurrent();
     refreshKbNew();
+    refreshNewComments();
     trackVisit(); // attaches this visit to the account
     toast(message);
   }
@@ -1147,7 +1150,8 @@
           class: 'btn btn-ghost btn-danger comment-del', type: 'button',
           onclick: () => deleteComment(note, c),
         }, '삭제') : null),
-      h('p', { class: 'comment-body' }, c.body)))) : null;
+      h('p', { class: 'comment-body' }, c.body),
+      commentLike(c)))) : null;
 
     if (!state.user) {
       return h('div', { class: 'comments' }, list,
@@ -1183,6 +1187,43 @@
     });
     if (draft) requestAnimationFrame(grow);
     return h('div', { class: 'comments' }, list, form);
+  }
+
+  /** A small heart under a comment: a button on others' comments, a count on my own. */
+  function commentLike(c) {
+    const count = c.like_count || 0;
+    if (c.mine) {
+      return count ? h('span', { class: 'comment-like static', 'aria-label': `좋아요 ${count}개` }, icon('heart'), count) : null;
+    }
+    return h('button', {
+      class: 'comment-like',
+      type: 'button',
+      'aria-pressed': String(!!c.liked),
+      'aria-label': `${c.author}님의 댓글에 좋아요${c.liked ? ' 취소' : ''}, 현재 ${count}개`,
+      onclick: () => (state.user ? toggleCommentLike(c) : openAuth('login')),
+    }, icon('heart'), count > 0 ? h('span', null, count) : null);
+  }
+
+  /** Optimistic, like the hearts on notes. */
+  async function toggleCommentLike(c) {
+    const key = `c${c.id}`;
+    if (state.liking.has(key)) return;
+    const before = { liked: c.liked, like_count: c.like_count };
+    c.liked = !c.liked;
+    c.like_count = Math.max(0, (c.like_count || 0) + (c.liked ? 1 : -1));
+    state.liking.add(key);
+    rerenderView();
+    try {
+      const data = await api('comment_like', { body: { id: c.id, liked: c.liked } });
+      c.liked = data.liked;
+      c.like_count = data.like_count;
+    } catch (e) {
+      Object.assign(c, before);
+      toast(e.message);
+    } finally {
+      state.liking.delete(key);
+      rerenderView();
+    }
   }
 
   /** Put a note's fresh comment list on every loaded copy of it (오늘 QT and 권별 QT). */
@@ -2046,6 +2087,7 @@
     try {
       if (tab === 'stats' && !state.me.stats) state.me.stats = await api('my_stats');
       if (tab === 'notes' && !state.me.notes) await loadMyNotes(true);
+      if (tab === 'comments') await loadMyComments(true); // always: opening it marks them seen
       if (tab === 'highlights' && !state.me.highlights) await loadMyHighlights(true);
       if (tab === 'awards' && !state.me.awards) state.me.awards = await api('my_awards');
       if (tab === 'books' && !state.me.books) state.me.books = await api('my_books');
@@ -2065,6 +2107,27 @@
     state.me.notesMore = data.has_more;
   }
 
+  async function loadMyComments(reset) {
+    const offset = reset ? 0 : state.me.comments.length;
+    const data = await api('my_comments', { params: { offset } });
+    state.me.comments = reset ? data.comments : [...state.me.comments, ...data.comments];
+    state.me.commentsMore = data.has_more;
+    if (reset) setNewComments(0);
+  }
+
+  function setNewComments(n) {
+    n = n || 0;
+    if (n === state.newComments) return;
+    state.newComments = n;
+    renderAccount();
+    if (state.view === 'me') renderMe();
+  }
+
+  async function refreshNewComments() {
+    if (!state.user) return;
+    try { setNewComments((await api('me')).new_comments); } catch { /* next time */ }
+  }
+
   async function loadMyHighlights(reset) {
     const offset = reset ? 0 : state.me.highlights.length;
     const data = await api('my_highlights', { params: { offset } });
@@ -2076,8 +2139,9 @@
     if (state.view !== 'me' || !state.user) return;
     const tab = state.me.tab;
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '내 기록 메뉴' },
-      [['stats', '통계', '#me'], ['awards', 'Awards', '#me/awards'], ['books', '성경 읽기', '#me/books'], ['notes', '묵상·감사 기록', '#me/notes'], ['highlights', '하이라이트', '#me/highlights']]
-        .map(([k, label, href]) => h('a', { href, class: tab === k ? 'active' : null, 'aria-current': tab === k ? 'page' : null }, label)));
+      [['stats', '통계', '#me'], ['awards', 'Awards', '#me/awards'], ['books', '성경 읽기', '#me/books'], ['notes', '묵상·감사 기록', '#me/notes'], ['comments', '받은 댓글', '#me/comments'], ['highlights', '하이라이트', '#me/highlights']]
+        .map(([k, label, href]) => h('a', { href, class: tab === k ? 'active' : null, 'aria-current': tab === k ? 'page' : null }, label,
+          k === 'comments' && state.newComments ? h('span', { class: 'new-mark tab-count', 'aria-label': `새 댓글 ${state.newComments}개` }, String(state.newComments)) : null)));
 
     let body;
     if (state.me.error) {
@@ -2091,6 +2155,8 @@
       body = state.me.books ? meBooks(state.me.books) : loadingCard();
     } else if (tab === 'notes') {
       body = state.me.notes ? meNotes() : loadingCard();
+    } else if (tab === 'comments') {
+      body = state.me.comments ? meComments() : loadingCard();
     } else {
       body = state.me.highlights ? meHighlights() : loadingCard();
     }
@@ -2382,7 +2448,8 @@
           h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
           visibilityBadge(n.is_public, n.date),
           h('time', null, formatStamp(n.created_at)),
-          likeCount(n)),
+          likeCount(n),
+          n.is_public && n.comment_count ? h('span', { class: 'comment-static', 'aria-label': `댓글 ${n.comment_count}개` }, icon('comment'), n.comment_count) : null),
         h('p', { class: 'note-body' }, n.body))))
       : h('p', { class: 'muted empty-pad' }, '아직 작성한 기록이 없어요. 오늘의 말씀을 읽고 첫 묵상을 남겨 보세요.');
     const kindLabel = { meditation: '묵상', thanks: '감사' }[state.me.notesKind] || '묵상·감사';
@@ -2396,6 +2463,30 @@
       exportBar,
       list,
       state.me.notesMore ? moreButton(async () => { await loadMyNotes(false); renderMe(); }) : null);
+  }
+
+  /** 내 기록 > 받은 댓글: others' comments on my shared notes, newest first; new ones marked. */
+  function meComments() {
+    const rows = state.me.comments;
+    const open = (c) => { state.commentsOpen.add(c.note_id); };
+    const list = rows.length ? h('ul', { class: 'history' }, rows.map((c) => h('li', { class: `history-item received${c.is_new ? ' is-new' : ''}` },
+      h('div', { class: 'history-head' },
+        h('a', { class: 'history-date', href: noteHref(c), onclick: () => open(c) }, formatFullDay(c.date)),
+        c.reference ? h('span', { class: 'muted' }, c.reference) : null),
+      h('a', { class: 'received-note', href: noteHref(c), onclick: () => open(c) },
+        h('span', { class: `kind kind-${c.kind}` }, KINDS[c.kind]?.label ?? c.kind),
+        h('span', { class: 'received-note-text' }, c.note_body)),
+      h('div', { class: 'comment-meta' },
+        h('strong', { class: 'comment-author' }, c.author),
+        h('time', { datetime: c.created_at.replace(' ', 'T') }, formatStamp(c.created_at)),
+        c.is_new ? newMark('row-new') : null),
+      h('p', { class: 'comment-body' }, c.body))))
+      : h('p', { class: 'muted empty-pad' }, '아직 받은 댓글이 없어요. 묵상·감사를 "공유"로 남기면 다른 회원들이 댓글로 마음을 나눌 수 있어요.');
+    return h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '받은 댓글')),
+      h('p', { class: 'muted small received-intro' }, '내가 공유한 나눔에 달린 댓글이에요. 누르면 그 나눔으로 가서 답글을 달 수 있어요.'),
+      list,
+      state.me.commentsMore ? moreButton(async () => { await loadMyComments(false); renderMe(); }) : null);
   }
 
   /** Download all my notes (current kind filter) as an Excel or Word file. */
@@ -3645,6 +3736,7 @@
   async function refreshToday() {
     try {
       const me = await api('me');
+      setNewComments(me.new_comments);
       refreshKbNew();
       if (me.today === state.today) return;
       state.today = me.today;
@@ -3671,6 +3763,7 @@
       state.today = me.today;
       state.guestDays = me.guest_days || state.guestDays;
       state.mustChangePassword = !!me.must_change_password;
+      state.newComments = me.new_comments || 0;
     } catch {
       const now = new Date();
       state.today = ymd(now.getFullYear(), now.getMonth() + 1, now.getDate());
