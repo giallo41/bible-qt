@@ -13,6 +13,10 @@ if (!defined('BIBLEQT')) {
 
 const KNOWLEDGE_TITLE_MAX = 120;
 const KNOWLEDGE_CONTENT_MAX = 50000;
+/** A new post shows as NEW for this long, until the member opens its book. */
+const KNOWLEDGE_NEW_DAYS = 3;
+/** "The books being read in 오늘 QT": books of the QTs released in this many days (today included). */
+const KNOWLEDGE_NEW_QT_DAYS = 7;
 
 function book_param(mixed $v): int
 {
@@ -45,36 +49,59 @@ function find_post(int $id): ?array
     return $row;
 }
 
-/** Books that have posts: how many, and the newest post's title and date. */
+/**
+ * Books that have posts: how many, the newest post's title and date, and `unread`
+ * (the newest post is under KNOWLEDGE_NEW_DAYS old and was written after this member
+ * last opened the book). `recent_refs` are the references of the recent 오늘 QTs: the
+ * client parses them into books and shows NEW only for those.
+ */
 function route_knowledge_list(): void
 {
-    require_user();
-    $rows = db()->query(<<<'SQL'
-        SELECT book, title AS latest_title, created_at AS latest_at, count
+    $u = require_user();
+    $st = db()->prepare(<<<'SQL'
+        SELECT k.book, k.title AS latest_title, k.created_at AS latest_at, k.count,
+            CASE WHEN k.created_at >= :fresh AND (r.read_at IS NULL OR k.created_at > r.read_at) THEN 1 ELSE 0 END AS unread
         FROM (
             SELECT book, title, created_at,
                 COUNT(*) OVER (PARTITION BY book) AS count,
                 ROW_NUMBER() OVER (PARTITION BY book ORDER BY created_at DESC, id DESC) AS rn
             FROM bible_knowledge_posts
-        )
-        WHERE rn = 1
-        ORDER BY book
-        SQL)->fetchAll(PDO::FETCH_ASSOC);
+        ) k
+        LEFT JOIN kb_book_reads r ON r.user_id = :uid AND r.book = k.book
+        WHERE k.rn = 1
+        ORDER BY k.book
+        SQL);
+    $st->execute([
+        ':fresh' => date('Y-m-d H:i:s', time() - KNOWLEDGE_NEW_DAYS * 86400),
+        ':uid' => (int) $u['id'],
+    ]);
+    $rows = $st->fetchAll(PDO::FETCH_ASSOC);
     foreach ($rows as &$r) {
         $r['book'] = (int) $r['book'];
         $r['count'] = (int) $r['count'];
+        $r['unread'] = (bool) $r['unread'];
     }
-    json_out(['books' => $rows]);
+    unset($r);
+    $st = db()->prepare("SELECT reference FROM qt_days WHERE date BETWEEN ? AND ? AND reference <> ''");
+    $st->execute([date('Y-m-d', strtotime(today() . ' -' . (KNOWLEDGE_NEW_QT_DAYS - 1) . ' days')), today()]);
+    json_out(['books' => $rows, 'recent_refs' => $st->fetchAll(PDO::FETCH_COLUMN)]);
 }
 
 /** A book's post list (titles and dates) plus one full post: ?post=ID, or the newest. */
 function route_knowledge_book(): void
 {
-    require_user();
+    $u = require_user();
     $book = book_param($_GET['book'] ?? null);
     $st = db()->prepare('SELECT id, title, created_at, updated_at FROM bible_knowledge_posts WHERE book = ? ORDER BY created_at DESC, id DESC');
     $st->execute([$book]);
     $posts = array_map(fn ($p) => ['id' => (int) $p['id']] + $p, $st->fetchAll(PDO::FETCH_ASSOC));
+    if ($posts) {
+        // Opening the book clears its NEW mark for this member.
+        db()->prepare(<<<'SQL'
+            INSERT INTO kb_book_reads (user_id, book, read_at) VALUES (?, ?, ?)
+            ON CONFLICT (user_id, book) DO UPDATE SET read_at = excluded.read_at
+            SQL)->execute([(int) $u['id'], $book, now()]);
+    }
     $post = null;
     if (isset($_GET['post'])) {
         $post = find_post(post_id_param($_GET['post']));

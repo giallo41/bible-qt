@@ -484,6 +484,23 @@ textarea:focus, input:focus { outline: none; border-color: var(--primary); box-s
 }
 .nav-link:hover { background: var(--surface-2); color: var(--text); }
 .nav-link.active { color: var(--primary); background: var(--primary-soft); }
+/* NEW: a fresh 성경 지식 post for a book being read in 오늘 QT, not opened yet. */
+.new-mark {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: .58rem;
+  font-weight: 800;
+  line-height: 1.6;
+  letter-spacing: .02em;
+  vertical-align: 2px;
+}
+.nav-link { position: relative; }
+.nav-new { position: absolute; top: -5px; right: -4px; font-size: .52rem; padding: 0 4px; line-height: 1.5; pointer-events: none; }
+.tile-new { margin-left: 6px; }
+.chip-new { margin-left: 2px; vertical-align: 0; }
 @media (max-width: 639px) {
   .account-name { display: none; }
   .account .logout-btn { display: none; }

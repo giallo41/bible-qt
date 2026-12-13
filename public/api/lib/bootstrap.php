@@ -94,7 +94,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
 
 function migrate(PDO $pdo): void
 {
@@ -140,6 +140,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 12) {
             migrate_v12($pdo);
+        }
+        if ($version < 13) {
+            migrate_v13($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -202,6 +205,22 @@ function migrate_v12(PDO $pdo): void
             date TEXT NOT NULL,
             done_at TEXT NOT NULL,
             PRIMARY KEY (user_id, date)
+        );
+        SQL);
+}
+
+/**
+ * 성경 지식 NEW: when a member last opened each book's posts. A book's newest post
+ * written after that (and in the last few days) shows as NEW for them.
+ */
+function migrate_v13(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE kb_book_reads (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            book INTEGER NOT NULL CHECK (book BETWEEN 1 AND 66),
+            read_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, book)
         );
         SQL);
 }
