@@ -420,6 +420,7 @@ function route_me(): void
         'must_change_password' => $u !== null && (bool) $u['must_change_password'],
         'guest_days' => GUEST_DAYS,
         'new_comments' => $u === null ? 0 : count_new_comments((int) $u['id']),
+        'new_likes' => $u === null ? 0 : count_new_likes((int) $u['id']),
     ]);
 }
 
@@ -1333,6 +1334,18 @@ function count_new_comments(int $uid): int
     return (int) $st->fetchColumn();
 }
 
+/** Hearts on my shared, released notes given after the newest one I saw in 묵상·감사 기록. */
+function count_new_likes(int $uid): int
+{
+    $st = db()->prepare(<<<'SQL'
+        SELECT COUNT(*) FROM note_likes l JOIN notes n ON n.id = l.note_id
+        WHERE n.user_id = :uid AND n.is_public = 1 AND n.date <= :today
+          AND l.id > (SELECT likes_seen_id FROM users WHERE id = :uid)
+        SQL);
+    $st->execute([':uid' => $uid, ':today' => today()]);
+    return (int) $st->fetchColumn();
+}
+
 /** 내 기록 > 받은 댓글: newest first, `is_new` for ones not seen before. Opening it marks all seen. */
 function route_my_comments(): void
 {
@@ -1447,35 +1460,83 @@ function route_my_stats(): void
 function route_my_notes(): void
 {
     $u = require_user();
+    $uid = (int) $u['id'];
     $kind = $_GET['kind'] ?? '';
     $offset = max(0, (int) ($_GET['offset'] ?? 0));
     $limit = 20;
-    $sql = <<<'SQL'
+    $st = db()->prepare('SELECT likes_seen_id, comments_seen_id FROM users WHERE id = ?');
+    $st->execute([$uid]);
+    [$likesSeen, $commentsSeen] = array_map('intval', $st->fetch(PDO::FETCH_NUM));
+    // The newest heart on my notes right now: what opening the list marks seen (a heart
+    // arriving while this runs stays new for next time).
+    $st = db()->prepare('SELECT COALESCE(MAX(l.id), 0) FROM note_likes l JOIN notes n ON n.id = l.note_id WHERE n.user_id = ?');
+    $st->execute([$uid]);
+    $likesTop = (int) $st->fetchColumn();
+    // New hearts / comments per note (released shared notes only; others' comments only).
+    $fresh = <<<'SQL'
+        (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id AND l.id > :likes_seen
+            AND n.is_public = 1 AND n.date <= :today) AS new_likes,
+        (SELECT COUNT(*) FROM note_comments c WHERE c.note_id = n.id AND c.id > :comments_seen AND c.user_id <> n.user_id
+            AND n.is_public = 1 AND n.date <= :today) AS new_comments
+        SQL;
+    $freshParams = [':likes_seen' => $likesSeen, ':comments_seen' => $commentsSeen, ':today' => today()];
+    $shape = fn ($n) => [
+        'id' => (int) $n['id'],
+        'is_public' => (bool) $n['is_public'],
+        'like_count' => (int) $n['like_count'],
+        'comment_count' => (int) $n['comment_count'],
+        'new_likes' => (int) $n['new_likes'],
+        'new_comments' => (int) $n['new_comments'],
+    ] + $n;
+    $sql = <<<SQL
         SELECT n.id, n.date, n.kind, n.body, n.is_public, n.created_at, n.updated_at, q.title, q.reference,
             (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count,
-            (SELECT COUNT(*) FROM note_comments c WHERE c.note_id = n.id) AS comment_count
+            (SELECT COUNT(*) FROM note_comments c WHERE c.note_id = n.id) AS comment_count,
+            {$fresh}
         FROM notes n LEFT JOIN qt_days q ON q.date = n.date
-        WHERE n.user_id = ?
+        WHERE n.user_id = :uid
         SQL;
-    $params = [$u['id']];
+    $params = [':uid' => $uid] + $freshParams;
     if (in_array($kind, NOTE_KINDS, true)) {
-        $sql .= ' AND n.kind = ?';
-        $params[] = $kind;
+        $sql .= ' AND n.kind = :kind';
+        $params[':kind'] = $kind;
     }
-    $sql .= ' ORDER BY n.date DESC, n.created_at DESC, n.id DESC LIMIT ? OFFSET ?';
-    array_push($params, $limit + 1, $offset);
+    $sql .= ' ORDER BY n.date DESC, n.created_at DESC, n.id DESC LIMIT :limit OFFSET :offset';
+    $params[':limit'] = $limit + 1;
+    $params[':offset'] = $offset;
     $st = db()->prepare($sql);
-    $st->execute($params);
+    foreach ($params as $k => $v) {
+        $st->bindValue($k, $v, is_int($v) ? PDO::PARAM_INT : PDO::PARAM_STR);
+    }
+    $st->execute();
     $rows = $st->fetchAll();
-    json_out([
-        'notes' => array_map(fn ($n) => [
-            'id' => (int) $n['id'],
-            'is_public' => (bool) $n['is_public'],
-            'like_count' => (int) $n['like_count'],
-            'comment_count' => (int) $n['comment_count'],
-        ] + $n, array_slice($rows, 0, $limit)),
-        'has_more' => count($rows) > $limit,
-    ]);
+    $out = ['notes' => array_map($shape, array_slice($rows, 0, $limit)), 'has_more' => count($rows) > $limit];
+    if ($offset === 0) {
+        // Every note (any kind, any page) with something new, latest reaction first: shown on top,
+        // since the plain list is by date and filtered. Opening the list marks the hearts seen
+        // (comments are marked seen in 받은 댓글).
+        $st = db()->prepare(<<<SQL
+            SELECT * FROM (
+                SELECT n.id, n.date, n.kind, n.body, n.is_public, n.created_at, n.updated_at, q.title, q.reference,
+                    (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count,
+                    (SELECT COUNT(*) FROM note_comments c WHERE c.note_id = n.id) AS comment_count,
+                    {$fresh},
+                    MAX(
+                        COALESCE((SELECT MAX(l.created_at) FROM note_likes l WHERE l.note_id = n.id AND l.id > :likes_seen), ''),
+                        COALESCE((SELECT MAX(c.created_at) FROM note_comments c WHERE c.note_id = n.id AND c.id > :comments_seen AND c.user_id <> n.user_id), '')
+                    ) AS last_at
+                FROM notes n LEFT JOIN qt_days q ON q.date = n.date
+                WHERE n.user_id = :uid AND n.is_public = 1 AND n.date <= :today
+            )
+            WHERE new_likes > 0 OR new_comments > 0
+            ORDER BY last_at DESC, id DESC
+            LIMIT 20
+            SQL);
+        $st->execute([':uid' => $uid] + $freshParams);
+        $out['reacted'] = array_map($shape, $st->fetchAll());
+        db()->prepare('UPDATE users SET likes_seen_id = MAX(likes_seen_id, ?) WHERE id = ?')->execute([$likesTop, $uid]);
+    }
+    json_out($out);
 }
 
 function route_admin_stats(): void
