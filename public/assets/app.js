@@ -42,7 +42,7 @@
     liking: new Set(), // note ids with a like request in flight
     me: { tab: 'stats', books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
-    kb: { list: null, listTried: false, book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
+    kb: { list: null, listTried: false, recentBooks: new Set(), book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
     plan: { book: 0, date: '', query: '', days: null, books: null, done: {}, item: {}, taken: {}, error: '' }, // 권별 QT
     guestDays: 7, // days a visitor who isn't signed in can read (server says how many)
     mustChangePassword: false, // signed in with a temporary password (emailed or from an admin)
@@ -372,11 +372,11 @@
   // ---------- account / navigation ----------
   function renderAccount() {
     const el = $('#account');
-    const navLink = (href, label, view) => h('a', {
+    const navLink = (href, label, view, fresh = false) => h('a', {
       class: `nav-link${state.view === view ? ' active' : ''}`,
       href,
       'aria-current': state.view === view ? 'page' : null,
-    }, label);
+    }, label, fresh ? newMark('nav-new') : null);
     if (!state.user) {
       el.replaceChildren(
         h('nav', { class: 'nav', 'aria-label': '메뉴' },
@@ -390,7 +390,7 @@
       h('nav', { class: 'nav', 'aria-label': '메뉴' },
         navLink(`#${state.today}`, '오늘 QT', 'day'),
         navLink('#plan', '권별 QT', 'plan'),
-        navLink('#bible', '성경 지식', 'bible'),
+        navLink('#bible', '성경 지식', 'bible', kbNewBooks().length > 0),
         navLink('#me', '내 기록', 'me'),
         state.user.is_admin ? navLink('#admin', '관리', 'admin') : null),
       h('button', {
@@ -418,7 +418,7 @@
   function resetUserCaches() {
     state.me = { ...state.me, stats: null, notes: null, highlights: null, awards: null, books: null, bookSel: 0, error: '' };
     state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, error: '' };
-    state.kb = { ...state.kb, list: null, listTried: false, items: {}, error: '' };
+    state.kb = { ...state.kb, list: null, listTried: false, recentBooks: new Set(), items: {}, error: '' };
     state.plan = { ...state.plan, days: null, books: null, done: {}, item: {}, error: '' };
   }
 
@@ -427,6 +427,7 @@
     state.user = user;
     renderAccount();
     reloadCurrent();
+    refreshKbNew();
     trackVisit(); // attaches this visit to the account
     toast(message);
   }
@@ -1334,6 +1335,24 @@
     state.kb.listTried = true;
     const data = await api('knowledge_list');
     state.kb.list = new Map(data.books.map((b) => [b.book, b]));
+    state.kb.recentBooks = new Set((data.recent_refs || []).flatMap((ref) => parseReference(ref).map((r) => r.book)));
+  }
+
+  // NEW: a book being read in 오늘 QT lately whose newest post (from the last 3 days)
+  // this member hasn't opened yet. Opening the book clears it (the server records it).
+  const kbIsNew = (n) => !!state.kb.list?.get(n)?.unread && state.kb.recentBooks.has(n);
+  const kbNewBooks = () => (state.user && state.kb.list ? [...state.kb.list.keys()].filter(kbIsNew) : []);
+  const newMark = (cls) => h('span', { class: `new-mark ${cls}`, 'aria-label': '새 글' }, 'NEW');
+
+  /** Refetch the list so the tab's NEW mark is current (sign-in, start-up, a new day). */
+  async function refreshKbNew() {
+    if (!state.user) return;
+    const before = state.kb.list ? kbNewBooks().join() : null;
+    try { await loadKbList(); } catch { return; }
+    if (kbNewBooks().join() === before) return; // nothing to redraw (don't disturb a note being typed)
+    renderAccount();
+    if (state.view === 'day') renderDay();
+    else if (state.view === 'bible') renderBible();
   }
 
   /** "📖 시편 성경 지식" under the QT reference, when that book has an article. */
@@ -1345,7 +1364,7 @@
     }
     const n = bookFromReference(reference);
     if (!n || !state.kb.list.has(n)) return null;
-    return h('a', { class: 'kb-chip', href: `#bible/${n}` }, icon('book'), `${bookName(n)} 성경 지식`);
+    return h('a', { class: 'kb-chip', href: `#bible/${n}` }, icon('book'), `${bookName(n)} 성경 지식`, kbIsNew(n) ? newMark('chip-new') : null);
   }
 
   /** Cache key for one screen: a book's newest post ("19") or a given post ("19/7"). */
@@ -1369,7 +1388,12 @@
         loadKbList(),
         book ? api('knowledge_book', { params: post ? { book, post } : { book } }) : null,
       ]);
-      if (book) state.kb.items[key] = one;
+      if (book) {
+        state.kb.items[key] = one;
+        // The server marked the book read; the list may have been fetched just before that.
+        const entry = state.kb.list?.get(book);
+        if (entry?.unread) { entry.unread = false; renderAccount(); }
+      }
       state.kb.error = '';
     } catch (e) {
       state.kb.error = e.message;
@@ -1403,7 +1427,8 @@
       const [name, abbr] = BOOKS[n - 1];
       const sub = k ? k.latest_title : (admin ? '작성하기' : '준비 중');
       const kids = [
-        h('span', { class: 'kb-book-name' }, name, k?.count > 1 ? h('span', { class: 'kb-book-count', 'aria-label': `글 ${k.count}개` }, String(k.count)) : null),
+        h('span', { class: 'kb-book-name' }, name, k?.count > 1 ? h('span', { class: 'kb-book-count', 'aria-label': `글 ${k.count}개` }, String(k.count)) : null,
+          kbIsNew(n) ? newMark('tile-new') : null),
         h('span', { class: 'kb-book-sub' }, sub)];
       const el = k || admin
         ? h('a', { class: `kb-book${k ? ' ready' : ' empty'}`, href: `#bible/${n}`, title: k ? `최신 글: ${k.latest_title}` : null }, kids)
@@ -3506,6 +3531,7 @@
   async function refreshToday() {
     try {
       const me = await api('me');
+      refreshKbNew();
       if (me.today === state.today) return;
       state.today = me.today;
       renderAccount();
@@ -3538,6 +3564,7 @@
     renderAccount();
     window.addEventListener('hashchange', route);
     route();
+    refreshKbNew();
     trackVisit();
     scheduleMidnight();
     if (state.mustChangePassword) openAccount();
