@@ -4,6 +4,7 @@ defined('BIBLEQT') or exit;
 
 const NOTE_KINDS = ['meditation', 'thanks'];
 const NOTE_MAX = 2000;
+const COMMENT_MAX = 500;
 const MAX_QUESTIONS = 2;
 const LOGIN_MAX_FAILURES = 10;
 const LOGIN_WINDOW_SECONDS = 900;
@@ -51,6 +52,8 @@ function handle_request(): void
             'highlight_delete' => 'route_highlight_delete',
             'note_unshare' => 'route_note_unshare',
             'note_like' => 'route_note_like',
+            'comment_save' => 'route_comment_save',
+            'comment_delete' => 'route_comment_delete',
             'account_update' => 'route_account_update',
             'account_password' => 'route_account_password',
             'account_email' => 'route_account_email',
@@ -309,6 +312,20 @@ function day_payload(string $date, ?array $u): array
         'like_count' => (int) $n['like_count'],
         'liked' => (bool) $n['liked'],
     ] + $n, $st->fetchAll());
+    // Comments go with every note on screen that is shared and released: others' and my own.
+    $open = array_merge(
+        array_column($shared, 'id'),
+        array_column(array_filter($notes, fn ($n) => $n['is_public'] && $date <= today()), 'id'),
+    );
+    $comments = note_comments($open, $u);
+    foreach ($shared as &$n) {
+        $n['comments'] = $comments[$n['id']] ?? [];
+    }
+    unset($n);
+    foreach ($notes as &$n) {
+        $n['comments'] = $comments[$n['id']] ?? [];
+    }
+    unset($n);
     return [
         'date' => $date,
         'qt' => find_qt($date),
@@ -317,6 +334,44 @@ function day_payload(string $date, ?array $u): array
         'highlights' => $highlights,
         'shared' => $shared,
     ];
+}
+
+/**
+ * Comments on the given notes, oldest first, grouped by note id. `mine` and `can_delete`
+ * are said for the viewer (a comment can be removed by its writer, the note's writer or an
+ * admin); `by_author` marks a reply from the note's own writer.
+ */
+function note_comments(array $noteIds, ?array $u): array
+{
+    if (!$noteIds) {
+        return [];
+    }
+    $uid = $u === null ? 0 : (int) $u['id'];
+    $admin = $u !== null && (bool) $u['is_admin'];
+    $in = implode(',', array_fill(0, count($noteIds), '?'));
+    $st = db()->prepare(<<<SQL
+        SELECT c.id, c.note_id, c.user_id, c.body, c.created_at, u.name AS author, n.user_id AS note_user
+        FROM note_comments c
+        JOIN users u ON u.id = c.user_id
+        JOIN notes n ON n.id = c.note_id
+        WHERE c.note_id IN ({$in})
+        ORDER BY c.created_at, c.id
+        SQL);
+    $st->execute(array_map('intval', $noteIds));
+    $out = [];
+    foreach ($st->fetchAll() as $c) {
+        $mine = (int) $c['user_id'] === $uid;
+        $out[(int) $c['note_id']][] = [
+            'id' => (int) $c['id'],
+            'body' => $c['body'],
+            'author' => $c['author'],
+            'created_at' => $c['created_at'],
+            'by_author' => (int) $c['user_id'] === (int) $c['note_user'],
+            'mine' => $mine,
+            'can_delete' => $mine || $admin || (int) $c['note_user'] === $uid,
+        ];
+    }
+    return $out;
 }
 
 /** Highlighted passage lines (0-based index of non-empty lines) for one day. */
@@ -1178,6 +1233,53 @@ function route_note_like(): void
     $st = db()->prepare('SELECT 1 FROM note_likes WHERE note_id = ? AND user_id = ?');
     $st->execute([$id, $u['id']]);
     json_out(['id' => $id, 'like_count' => $count, 'liked' => (bool) $st->fetchColumn()]);
+}
+
+// ---------- comments ----------
+
+/** A note that can take comments: shared and its day released. Returns its id. */
+function commentable_note(int $id): int
+{
+    $st = db()->prepare('SELECT id FROM notes WHERE id = ? AND is_public = 1 AND date <= ?');
+    $st->execute([$id, today()]);
+    if ($st->fetchColumn() === false) {
+        fail('공유 중인 나눔을 찾을 수 없습니다. 공유가 해제되었거나 삭제되었을 수 있어요.', 404);
+    }
+    return $id;
+}
+
+/** Comment on a shared note (anyone signed in, the note's writer included). */
+function route_comment_save(): void
+{
+    $u = require_user();
+    rate_limit('comment', 'u' . $u['id'], 30, 600, '댓글을 너무 많이 달았어요. 잠시 후 다시 시도해 주세요.');
+    $noteId = commentable_note((int) (input()['note_id'] ?? 0));
+    $body = text_in('body', COMMENT_MAX, '댓글');
+    if ($body === '') {
+        fail('댓글 내용을 입력해 주세요.');
+    }
+    db()->prepare('INSERT INTO note_comments (note_id, user_id, body, created_at) VALUES (?, ?, ?, ?)')
+        ->execute([$noteId, $u['id'], $body, now()]);
+    json_out(['note_id' => $noteId, 'comments' => note_comments([$noteId], $u)[$noteId] ?? []]);
+}
+
+/** The commenter, the note's writer or an admin removes a comment. */
+function route_comment_delete(): void
+{
+    $u = require_user();
+    $st = db()->prepare('SELECT c.note_id, c.user_id, n.user_id AS note_user FROM note_comments c JOIN notes n ON n.id = c.note_id WHERE c.id = ?');
+    $st->execute([(int) (input()['id'] ?? 0)]);
+    $c = $st->fetch();
+    if (!$c) {
+        fail('댓글을 찾을 수 없습니다. 이미 삭제되었을 수 있어요.', 404);
+    }
+    $uid = (int) $u['id'];
+    if ((int) $c['user_id'] !== $uid && (int) $c['note_user'] !== $uid && !$u['is_admin']) {
+        fail('이 댓글을 삭제할 수 없어요.', 403);
+    }
+    db()->prepare('DELETE FROM note_comments WHERE id = ?')->execute([(int) (input()['id'] ?? 0)]);
+    $noteId = (int) $c['note_id'];
+    json_out(['note_id' => $noteId, 'comments' => note_comments([$noteId], $u)[$noteId] ?? []]);
 }
 
 // ---------- statistics ----------

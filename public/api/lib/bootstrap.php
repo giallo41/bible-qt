@@ -94,7 +94,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 13;
+const SCHEMA_VERSION = 14;
 
 function migrate(PDO $pdo): void
 {
@@ -143,6 +143,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 13) {
             migrate_v13($pdo);
+        }
+        if ($version < 14) {
+            migrate_v14($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -206,6 +209,25 @@ function migrate_v12(PDO $pdo): void
             done_at TEXT NOT NULL,
             PRIMARY KEY (user_id, date)
         );
+        SQL);
+}
+
+/**
+ * Comments on shared meditation/thanks notes. Shown only while the note is shared;
+ * they go with the note (or the commenter's account) when either is deleted.
+ */
+function migrate_v14(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE note_comments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX note_comments_note ON note_comments(note_id, created_at, id);
+        CREATE INDEX note_comments_user ON note_comments(user_id);
         SQL);
 }
 

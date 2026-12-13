@@ -878,6 +878,68 @@ th[aria-sort] .sort-btn { color: var(--text); }
 .like-btn[aria-pressed="true"] .icon { animation: like-pop .28s ease-out; }
 @keyframes like-pop { 50% { transform: scale(1.25); } }
 @media (prefers-reduced-motion: reduce) { .like-btn[aria-pressed="true"] .icon { animation: none; } }
+/* Comments on shared notes */
+.note-foot { gap: 6px; }
+.comment-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: .82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.comment-btn .icon { width: 16px; height: 16px; }
+.comment-btn:hover { color: var(--text); border-color: var(--muted); }
+.comment-btn[aria-expanded="true"] { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 40%, transparent); background: var(--primary-soft); }
+.comments {
+  margin-top: 10px;
+  padding: 4px 12px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.comment-list { list-style: none; margin: 0; padding: 0; }
+.comment { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.comment-meta { display: flex; align-items: center; gap: 6px; font-size: .76rem; color: var(--muted); }
+.comment-author { color: var(--text); font-weight: 700; font-size: .8rem; }
+.comment-writer {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: .68rem;
+  font-weight: 700;
+  line-height: 1.6;
+}
+.comment-del { margin-left: auto; min-height: 24px; padding: 0 6px; font-size: .74rem; }
+.comment-body { margin-top: 3px; white-space: pre-wrap; line-height: 1.6; font-size: .9rem; overflow-wrap: anywhere; }
+.comment-form { display: flex; align-items: flex-end; gap: 8px; margin-top: 10px; }
+.comment-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  max-height: 160px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: .9rem;
+  line-height: 1.5;
+  resize: none;
+}
+.comment-input:focus { outline: 2px solid color-mix(in srgb, var(--primary) 45%, transparent); outline-offset: 0; border-color: var(--primary); }
+.comment-form .btn { flex: none; min-height: 38px; }
+.comment-login { margin-top: 10px; }
+.comments > .comment-list:only-child .comment:last-child { border-bottom: 0; }
+
 .like-static { display: inline-flex; align-items: center; gap: 3px; color: var(--heart); font-weight: 600; }
 .like-static .icon { width: 13px; height: 13px; }
 .like-static .icon path { fill: currentColor; }

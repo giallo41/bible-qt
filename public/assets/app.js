@@ -40,6 +40,9 @@
     sharedAll: false,
     playing: '', // date whose YouTube player is open
     liking: new Set(), // note ids with a like request in flight
+    commentsOpen: new Set(), // note ids whose comments are shown
+    commentDrafts: {}, // note id -> comment being typed
+    commenting: false, // a comment request in flight
     me: { tab: 'stats', books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
     kb: { list: null, listTried: false, recentBooks: new Set(), book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
@@ -130,6 +133,7 @@
     download: '<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/>',
     book: '<path d="M12 6.5C10 5 7 4.6 3.5 5v13c3.5-.4 6.5.1 8.5 1.5 2-1.4 5-1.9 8.5-1.5V5C17 4.6 14 5 12 6.5zM12 6.5v13"/>',
+    comment: '<path d="M20 11.5a7.5 7 0 01-10.6 6.4L4.5 19.5l1.4-3.9A7 7 0 014.5 11.5a7.5 7 0 0115.5 0z"/>',
     heart: '<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0112 7.2a4.3 4.3 0 017.5 2.6C19.5 15.4 12 20 12 20z"/>',
   };
   function icon(name) {
@@ -1031,7 +1035,10 @@
     meta.append(h('span', { class: 'note-actions' },
       h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => { state.editingId = note.id; rerenderView(); } }, '수정'),
       h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => deleteNote(note) }, '삭제')));
-    return h('li', { class: 'note-item' }, meta, h('p', { class: 'note-body' }, note.body));
+    const released = note.is_public && date <= state.today;
+    return h('li', { class: 'note-item' }, meta, h('p', { class: 'note-body' }, note.body),
+      released ? h('div', { class: 'note-foot' }, commentToggle(note)) : null,
+      released ? commentBlock(note) : null);
   }
 
   function sharedCard(day) {
@@ -1058,7 +1065,8 @@
         state.user?.is_admin ? h('span', { class: 'note-actions' },
           h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => unshareNote(n) }, '공유 해제')) : null),
       h('p', { class: 'note-body' }, n.body),
-      h('div', { class: 'note-foot' }, likeButton(n))))));
+      h('div', { class: 'note-foot' }, likeButton(n), commentToggle(n)),
+      commentBlock(n)))));
     if (shared.length > SHARED_PREVIEW) {
       card.append(h('button', {
         class: 'more-btn',
@@ -1104,6 +1112,112 @@
     } finally {
       state.liking.delete(note.id);
       rerenderView();
+    }
+  }
+
+  // ---------- comments on shared notes ----------
+  const COMMENT_MAX = 500;
+
+  /** "💬 댓글 3": opens or closes the comments under a shared note. */
+  function commentToggle(note) {
+    const count = note.comments?.length || 0;
+    const open = state.commentsOpen.has(note.id);
+    return h('button', {
+      class: 'comment-btn',
+      type: 'button',
+      'aria-expanded': String(open),
+      'aria-label': `댓글 ${count}개 ${open ? '접기' : '보기'}`,
+      onclick: () => {
+        if (open) state.commentsOpen.delete(note.id); else state.commentsOpen.add(note.id);
+        rerenderView();
+        if (!open && state.user) requestAnimationFrame(() => $(`#comment-input-${note.id}`)?.focus({ preventScroll: true }));
+      },
+    }, icon('comment'), h('span', null, count > 0 ? `댓글 ${count}` : '댓글'));
+  }
+
+  function commentBlock(note) {
+    if (!state.commentsOpen.has(note.id)) return null;
+    const comments = note.comments || [];
+    const list = comments.length ? h('ul', { class: 'comment-list' }, comments.map((c) => h('li', { class: 'comment' },
+      h('div', { class: 'comment-meta' },
+        h('strong', { class: 'comment-author' }, c.author),
+        c.by_author ? h('span', { class: 'comment-writer' }, '작성자') : null,
+        h('time', { datetime: c.created_at.replace(' ', 'T') }, formatStamp(c.created_at)),
+        c.can_delete ? h('button', {
+          class: 'btn btn-ghost btn-danger comment-del', type: 'button',
+          onclick: () => deleteComment(note, c),
+        }, '삭제') : null),
+      h('p', { class: 'comment-body' }, c.body)))) : null;
+
+    if (!state.user) {
+      return h('div', { class: 'comments' }, list,
+        h('button', { class: 'btn btn-sm comment-login', type: 'button', onclick: () => openAuth('login') }, '로그인하고 댓글 쓰기'));
+    }
+    const draft = state.commentDrafts[note.id] || '';
+    const ta = h('textarea', {
+      id: `comment-input-${note.id}`,
+      class: 'comment-input',
+      'aria-label': `${note.author ? `${note.author}님의 나눔에` : '내 나눔에'} 댓글`,
+      placeholder: '따뜻한 마음을 나눠 주세요.',
+      maxlength: COMMENT_MAX,
+      rows: 1,
+      value: draft,
+    });
+    const send = h('button', { class: 'btn btn-primary btn-sm', type: 'submit', disabled: !draft.trim() }, '등록');
+    const form = h('form', {
+      class: 'comment-form',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const body = ta.value.trim();
+        if (body) addComment(note, body);
+      },
+    }, ta, send);
+    const grow = () => { ta.style.height = 'auto'; ta.style.height = `${ta.scrollHeight}px`; };
+    ta.addEventListener('input', () => {
+      state.commentDrafts[note.id] = ta.value;
+      send.disabled = !ta.value.trim();
+      grow();
+    });
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); form.requestSubmit(); }
+    });
+    if (draft) requestAnimationFrame(grow);
+    return h('div', { class: 'comments' }, list, form);
+  }
+
+  /** Put a note's fresh comment list on every loaded copy of it (오늘 QT and 권별 QT). */
+  function storeComments(noteId, comments) {
+    for (const d of [state.day, ...Object.values(state.plan.item)]) {
+      for (const n of [...(d?.shared || []), ...(d?.notes || [])]) if (n.id === noteId) n.comments = comments;
+    }
+  }
+
+  async function addComment(note, body) {
+    if (state.commenting) return;
+    state.commenting = true;
+    try {
+      const data = await api('comment_save', { body: { note_id: note.id, body } });
+      delete state.commentDrafts[note.id];
+      storeComments(data.note_id, data.comments);
+      rerenderView();
+      requestAnimationFrame(() => $(`#comment-input-${note.id}`)?.focus({ preventScroll: true }));
+    } catch (e) {
+      toast(e.message);
+      if (e.status === 401) reloadCurrent();
+    } finally {
+      state.commenting = false;
+    }
+  }
+
+  async function deleteComment(note, c) {
+    if (!confirm(c.mine ? '내 댓글을 삭제할까요?' : `${c.author}님의 댓글을 삭제할까요?`)) return;
+    try {
+      const data = await api('comment_delete', { body: { id: c.id } });
+      storeComments(data.note_id, data.comments);
+      rerenderView();
+      toast('댓글을 삭제했어요.');
+    } catch (e) {
+      toast(e.message);
     }
   }
 
