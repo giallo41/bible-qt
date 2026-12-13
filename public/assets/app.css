@@ -1457,3 +1457,32 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
 
 /* v17: 권별 QT notes — shared notes wait for the day's release */
 .vis.vis-scheduled { color: var(--accent); }
+
+/* ---------- quoting highlighted verses into a note ---------- */
+.quote-bar { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 8px; }
+.quote-label { display: inline-flex; align-items: center; gap: 4px; font-size: .76rem; font-weight: 700; color: var(--muted); }
+.quote-label .icon, .quote-hint .icon { width: 14px; height: 14px; }
+.quote-chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+.quote-chips::-webkit-scrollbar { display: none; }
+.quote-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(320px, 80vw);
+  min-height: 32px;
+  padding: 0 12px 0 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: .82rem;
+  cursor: pointer;
+}
+.quote-chip:hover { border-color: var(--accent); }
+.quote-chip.used { opacity: .6; }
+.quote-chip.used .quote-verse::after { content: ' ✓'; }
+.quote-verse { flex: none; font-weight: 700; color: var(--accent); }
+.quote-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quote-hint { display: flex; align-items: center; gap: 4px; margin: 10px 0 6px; font-size: .76rem; color: var(--muted); }
