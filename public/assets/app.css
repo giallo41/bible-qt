@@ -1524,3 +1524,24 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
 .reacted .card-title { display: inline-flex; align-items: center; gap: 6px; }
 .reacted .card-title .icon { width: 18px; height: 18px; color: var(--danger); }
 .reacted-body { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* ---------- admin: 사용자별 활동 period ---------- */
+.period-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 10px; }
+.period-seg { flex-wrap: wrap; }
+.period-seg button:disabled { opacity: .6; cursor: default; }
+.period-custom { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.period-custom .period-date {
+  width: auto;
+  flex: none;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: .85rem;
+  color-scheme: light dark;
+}
+.period-summary { margin: 0 0 10px; font-size: .88rem; }
+.table-scroll.is-loading { opacity: .45; pointer-events: none; transition: opacity .15s; }

@@ -46,7 +46,8 @@
     newComments: 0, // comments by others on my notes since I last opened 내 기록 > 받은 댓글
     newLikes: 0, // hearts on my notes since I last opened 내 기록 > 묵상·감사 기록 (who gave them isn't shown)
     me: { tab: 'stats', reacted: [], comments: null, commentsMore: false, books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
-    admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, error: '', sort: { key: 'last_seen_at', dir: -1 } },
+    admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, error: '', sort: { key: 'last_seen_at', dir: -1 },
+      period: { key: '30', from: '', to: '' }, periodLoading: false, customOpen: false }, // 사용자별 활동 기간
     kb: { list: null, listTried: false, recentBooks: new Set(), book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
     plan: { book: 0, date: '', query: '', days: null, books: null, done: {}, item: {}, taken: {}, error: '' }, // 권별 QT
     guestDays: 7, // days a visitor who isn't signed in can read (server says how many)
@@ -2714,7 +2715,7 @@
     renderAdmin();
     try {
       // Always refetch so numbers are current when switching tabs.
-      state.admin[key] = await api(route);
+      state.admin[key] = await api(route, tab === 'overview' ? { params: periodParams() } : {});
     } catch (e) {
       state.admin.error = e.message;
     }
@@ -2727,21 +2728,91 @@
     pageShell('관리', state.admin.tab === 'members' ? '회원 계정 관리' : '회원 활동 통계 (관리자 계정 제외)', tabs, ...content);
   }
 
+  // Counts (num) are for the chosen period; the dates are always as they are.
   const USER_COLUMNS = [
     { key: 'name', label: '이름' },
     { key: 'created_at', label: '가입일', fmt: formatDateShort },
     { key: 'last_seen_at', label: '최근 접속', fmt: formatDateShort },
-    { key: 'visit_days_30', label: '30일 접속일', num: true },
     { key: 'last_active_at', label: '최근 활동', fmt: formatDateShort },
-    { key: 'checked_days', label: 'QT 완료', num: true },
-    { key: 'checked_30', label: '30일 완료', num: true },
+    { key: 'visit_days', label: '접속일', num: true },
+    { key: 'checked', label: 'QT 완료', num: true },
+    { key: 'plan_done', label: '권별 QT', num: true },
     { key: 'meditation', label: '묵상', num: true },
     { key: 'thanks', label: '감사', num: true },
     { key: 'shared', label: '공유', num: true },
     { key: 'highlights', label: '하이라이트', num: true },
+    { key: 'comments', label: '댓글', num: true },
     { key: 'likes_received', label: '받은 좋아요', num: true },
     { key: 'likes_given', label: '누른 좋아요', num: true },
   ];
+  const ACTIVITY_COLUMNS = USER_COLUMNS.filter((c) => c.num && c.key !== 'visit_days' && c.key !== 'likes_received');
+
+  // ---------- 사용자별 활동: period ----------
+  const PERIODS = [['today', '오늘'], ['7', '최근 7일'], ['30', '최근 30일'], ['all', '전체'], ['custom', '기간 지정']];
+
+  function periodParams(p = state.admin.period) {
+    if (p.key === 'custom') return { from: p.from, to: p.to };
+    return { period: p.key };
+  }
+
+  async function loadUserActivity(period) {
+    const before = state.admin.period;
+    state.admin.period = period;
+    state.admin.periodLoading = true;
+    renderAdmin();
+    try {
+      const data = await api('admin_user_activity', { params: periodParams(period) });
+      if (state.admin.stats) Object.assign(state.admin.stats, { users: data.users, period: data.period });
+    } catch (e) {
+      state.admin.period = before;
+      toast(e.message);
+    } finally {
+      state.admin.periodLoading = false;
+      renderAdmin();
+    }
+  }
+
+  /** "12.8 ~ 12.14 (7일)", "12.14 하루", "전체 기간" */
+  function periodText(p) {
+    if (!p?.from) return '전체 기간';
+    if (p.from === p.to) return `${formatDateShort(p.from)} 하루`;
+    const days = Math.round((Date.parse(p.to) - Date.parse(p.from)) / 86400000) + 1;
+    return `${formatDateShort(p.from)} ~ ${formatDateShort(p.to)} (${days}일)`;
+  }
+
+  function periodBar(served) {
+    const cur = state.admin.period;
+    const busy = state.admin.periodLoading;
+    const seg = h('div', { class: 'seg period-seg', role: 'group', 'aria-label': '활동 기간' },
+      PERIODS.map(([k, label]) => h('button', {
+        type: 'button',
+        disabled: busy,
+        'aria-pressed': String(k === 'custom' ? cur.key === 'custom' || state.admin.customOpen : cur.key === k && !state.admin.customOpen),
+        onclick: () => {
+          if (k === 'custom') { state.admin.customOpen = true; renderAdmin(); return; }
+          state.admin.customOpen = false;
+          if (k !== cur.key) loadUserActivity({ key: k, from: '', to: '' }); else renderAdmin();
+        },
+      }, label)));
+    let custom = null;
+    if (state.admin.customOpen || cur.key === 'custom') {
+      const today = served?.to && served.key !== 'all' ? served.to : state.today;
+      const from = h('input', { type: 'date', class: 'period-date', 'aria-label': '시작일', max: today, value: cur.from || served?.from || addDays(today, -29) });
+      const to = h('input', { type: 'date', class: 'period-date', 'aria-label': '종료일', max: today, value: cur.to || served?.to || today });
+      custom = h('form', {
+        class: 'period-custom',
+        onsubmit: (e) => {
+          e.preventDefault();
+          if (!from.value || !to.value) { toast('시작일과 종료일을 골라 주세요.'); return; }
+          const [a, b] = from.value <= to.value ? [from.value, to.value] : [to.value, from.value];
+          state.admin.customOpen = false;
+          loadUserActivity({ key: 'custom', from: a, to: b });
+        },
+      }, from, h('span', { class: 'muted' }, '~'), to,
+      h('button', { class: 'btn btn-sm btn-primary', type: 'submit', disabled: busy }, '조회'));
+    }
+    return h('div', { class: 'period-bar' }, seg, custom);
+  }
 
   function renderAdmin() {
     if (state.view !== 'admin' || !state.user?.is_admin) return;
@@ -2954,11 +3025,19 @@
         renderAdmin();
       },
     }, c.label, c.key === key ? icon(dir > 0 ? 'up' : 'down') : null));
+    const served = state.admin.stats?.period;
+    const active = users.filter((u) => ACTIVITY_COLUMNS.some((c) => u[c.key] > 0)).length;
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' },
         h('h2', { class: 'card-title' }, '사용자별 활동'),
         h('span', { class: 'muted small' }, '관리자 계정은 제외돼요. 행을 누르면 월별 활동을 볼 수 있어요. 비공개 기록 내용은 표시되지 않아요.')),
-      users.length === 0 ? h('p', { class: 'muted empty-pad' }, '아직 가입한 회원이 없어요.') : h('div', { class: 'table-scroll' }, h('table', { class: 'data-table' },
+      periodBar(served),
+      h('p', { class: 'period-summary', 'aria-live': 'polite' },
+        state.admin.periodLoading ? '불러오는 중…' : [
+          h('strong', null, periodText(served)),
+          ` · 이 기간에 활동한 회원 ${active.toLocaleString()}명 / ${users.length.toLocaleString()}명`,
+          h('span', { class: 'muted small' }, ' (숫자는 이 기간에 한 활동, 서버 시간 KST 기준)')]),
+      users.length === 0 ? h('p', { class: 'muted empty-pad' }, '아직 가입한 회원이 없어요.') : h('div', { class: `table-scroll${state.admin.periodLoading ? ' is-loading' : ''}` }, h('table', { class: 'data-table' },
         h('thead', null, h('tr', null, USER_COLUMNS.map(th))),
         h('tbody', null, sorted.map((u) => h('tr', {
           tabindex: '0',

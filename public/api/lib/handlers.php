@@ -26,6 +26,7 @@ function handle_request(): void
             'qt_usage' => 'route_qt_usage',
             'admin_stats' => 'route_admin_stats',
             'admin_user' => 'route_admin_user',
+            'admin_user_activity' => 'route_admin_user_activity',
             'admin_visits' => 'route_admin_visits',
             'admin_youtube' => 'route_admin_youtube',
             'admin_members' => 'route_admin_members',
@@ -1585,38 +1586,7 @@ function route_admin_stats(): void
         }
     }
 
-    $users = $db->prepare(<<<SQL
-        SELECT u.id, u.name, u.email, u.is_admin, u.created_at, u.last_login_at, u.last_seen_at,
-            (SELECT COUNT(DISTINCT v.day) FROM visits v WHERE v.user_id = u.id AND v.day >= :since30) AS visit_days_30,
-            (SELECT COUNT(*) FROM checks c WHERE c.user_id = u.id) AS checked_days,
-            (SELECT COUNT(*) FROM checks c WHERE c.user_id = u.id AND c.date >= :since30) AS checked_30,
-            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.kind = 'meditation') AS meditation,
-            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.kind = 'thanks') AS thanks,
-            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.is_public = 1) AS shared,
-            (SELECT COUNT(*) FROM highlights h WHERE h.user_id = u.id) AS highlights,
-            (SELECT COUNT(*) FROM {$memberLikes} l JOIN notes n ON n.id = l.note_id WHERE n.user_id = u.id) AS likes_received,
-            (SELECT COUNT(*) FROM {$memberLikes} l WHERE l.user_id = u.id) AS likes_given,
-            NULLIF(MAX(
-                COALESCE((SELECT MAX(created_at) FROM notes WHERE user_id = u.id), ''),
-                COALESCE((SELECT MAX(created_at) FROM checks WHERE user_id = u.id), ''),
-                COALESCE((SELECT MAX(created_at) FROM highlights WHERE user_id = u.id), ''),
-                COALESCE((SELECT MAX(created_at) FROM note_likes WHERE user_id = u.id), '')
-            ), '') AS last_active_at
-        FROM users u
-        WHERE u.is_admin = 0
-        ORDER BY u.created_at DESC
-        SQL);
-    $users->execute([':since30' => $since30]);
-    $intCols = ['id', 'visit_days_30', 'checked_days', 'checked_30', 'meditation', 'thanks', 'shared', 'highlights',
-        'likes_received', 'likes_given'];
-    $userRows = array_map(function ($r) use ($intCols) {
-        foreach ($intCols as $c) {
-            $r[$c] = (int) $r[$c];
-        }
-        $r['is_admin'] = (bool) $r['is_admin'];
-        return $r;
-    }, $users->fetchAll());
-
+    [$from, $to, $period] = admin_period('30');
     json_out([
         'totals' => [
             'users' => $one('SELECT COUNT(*) FROM users WHERE is_admin = 0'),
@@ -1632,8 +1602,95 @@ function route_admin_stats(): void
         ],
         'daily' => array_values($daily),
         'top_liked' => top_liked_notes($memberLikes, $members),
-        'users' => $userRows,
+        'users' => admin_user_rows($from, $to),
+        'period' => ['key' => $period, 'from' => $from, 'to' => $to],
     ]);
+}
+
+/**
+ * The period for 사용자별 활동, in server (KST) dates like the rest of the admin stats:
+ * ?period=today|7|30|all, or ?from=YYYY-MM-DD&to=YYYY-MM-DD. Returns [from, to, key];
+ * from/to are null for "all".
+ */
+function admin_period(string $default): array
+{
+    $today = server_today();
+    $from = $_GET['from'] ?? '';
+    $to = $_GET['to'] ?? '';
+    if (!is_string($from) || !is_string($to)) {
+        fail('기간이 올바르지 않습니다.');
+    }
+    if ($from !== '' || $to !== '') {
+        $from = date_param($from);
+        $to = date_param($to);
+        if ($from > $to) {
+            [$from, $to] = [$to, $from];
+        }
+        return [$from, $to, 'custom'];
+    }
+    $key = is_string($_GET['period'] ?? null) ? $_GET['period'] : $default;
+    return match ($key) {
+        'today' => [$today, $today, 'today'],
+        '7' => [date('Y-m-d', strtotime('-6 days')), $today, '7'],
+        'all' => [null, null, 'all'],
+        default => [date('Y-m-d', strtotime('-29 days')), $today, '30'],
+    };
+}
+
+/** 사용자별 활동 for another period, without the rest of the overview. */
+function route_admin_user_activity(): void
+{
+    require_admin();
+    [$from, $to, $period] = admin_period('30');
+    json_out(['users' => admin_user_rows($from, $to), 'period' => ['key' => $period, 'from' => $from, 'to' => $to]]);
+}
+
+/**
+ * One row per member: what they did between $from and $to (KST dates, inclusive; null = ever),
+ * counted by when they did it. Sign-up, last visit and last activity are always shown as is.
+ */
+function admin_user_rows(?string $from, ?string $to): array
+{
+    // Hearts from members on notes still shared (what readers can see), as in the overview.
+    $memberLikes = '(SELECT l.* FROM note_likes l JOIN notes n ON n.id = l.note_id
+        WHERE n.is_public = 1 AND l.user_id IN (SELECT id FROM users WHERE is_admin = 0))';
+    $in = fn (string $col) => $from === null ? '1' : "substr({$col}, 1, 10) BETWEEN :from AND :to";
+    [$inV, $inC, $inP, $inN, $inH, $inL] = array_map($in, ['v.day', 'c.created_at', 'p.done_at', 'n.created_at', 'h.created_at', 'l.created_at']);
+    $sql = <<<SQL
+        SELECT u.id, u.name, u.email, u.is_admin, u.created_at, u.last_login_at, u.last_seen_at,
+            (SELECT COUNT(DISTINCT v.day) FROM visits v WHERE v.user_id = u.id AND {$inV}) AS visit_days,
+            (SELECT COUNT(*) FROM checks c WHERE c.user_id = u.id AND {$inC}) AS checked,
+            (SELECT COUNT(*) FROM plan_checks p WHERE p.user_id = u.id AND {$inP}) AS plan_done,
+            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.kind = 'meditation' AND {$inN}) AS meditation,
+            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.kind = 'thanks' AND {$inN}) AS thanks,
+            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.is_public = 1 AND {$inN}) AS shared,
+            (SELECT COUNT(*) FROM highlights h WHERE h.user_id = u.id AND {$inH}) AS highlights,
+            (SELECT COUNT(*) FROM note_comments c WHERE c.user_id = u.id AND {$inC}) AS comments,
+            (SELECT COUNT(*) FROM {$memberLikes} l JOIN notes n ON n.id = l.note_id WHERE n.user_id = u.id AND {$inL}) AS likes_received,
+            (SELECT COUNT(*) FROM {$memberLikes} l WHERE l.user_id = u.id AND {$inL}) AS likes_given,
+            NULLIF(MAX(
+                COALESCE((SELECT MAX(created_at) FROM notes WHERE user_id = u.id), ''),
+                COALESCE((SELECT MAX(created_at) FROM checks WHERE user_id = u.id), ''),
+                COALESCE((SELECT MAX(done_at) FROM plan_checks WHERE user_id = u.id), ''),
+                COALESCE((SELECT MAX(created_at) FROM highlights WHERE user_id = u.id), ''),
+                COALESCE((SELECT MAX(created_at) FROM note_comments WHERE user_id = u.id), ''),
+                COALESCE((SELECT MAX(created_at) FROM note_likes WHERE user_id = u.id), '')
+            ), '') AS last_active_at
+        FROM users u
+        WHERE u.is_admin = 0
+        ORDER BY u.created_at DESC
+        SQL;
+    $st = db()->prepare($sql);
+    $st->execute($from === null ? [] : [':from' => $from, ':to' => $to]);
+    $intCols = ['id', 'visit_days', 'checked', 'plan_done', 'meditation', 'thanks', 'shared', 'highlights', 'comments',
+        'likes_received', 'likes_given'];
+    return array_map(function ($r) use ($intCols) {
+        foreach ($intCols as $c) {
+            $r[$c] = (int) $r[$c];
+        }
+        $r['is_admin'] = (bool) $r['is_admin'];
+        return $r;
+    }, $st->fetchAll());
 }
 
 /** Members' shared notes with the most hearts from members. */
