@@ -46,7 +46,7 @@
     newComments: 0, // comments by others on my notes since I last opened 내 기록 > 받은 댓글
     newLikes: 0, // hearts on my notes since I last opened 내 기록 > 묵상·감사 기록 (who gave them isn't shown)
     me: { tab: 'stats', reacted: [], comments: null, commentsMore: false, books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
-    admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, error: '', sort: { key: 'last_seen_at', dir: -1 },
+    admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, hosting: null, error: '', sort: { key: 'last_seen_at', dir: -1 },
       period: { key: '30', from: '', to: '' }, periodLoading: false, customOpen: false }, // 사용자별 활동 기간
     kb: { list: null, listTried: false, recentBooks: new Set(), book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
     plan: { book: 0, date: '', query: '', days: null, books: null, done: {}, item: {}, taken: {}, error: '' }, // 권별 QT
@@ -97,6 +97,34 @@
   }
 
   const trackVisit = () => track('visit', { device: deviceType() });
+
+  // ---------- traffic estimate (관리 > 호스팅) ----------
+  // The host has no way to read its traffic counter, so browsers add up what they actually
+  // downloaded from this site (cached files count as ~0, other sites like YouTube not at all)
+  // and report it now and then. Bots and link previews aren't counted: it's an estimate.
+  (() => {
+    let total = 0;
+    let sent = 0;
+    const own = (e) => e.name.startsWith(location.origin) && !e.name.includes('r=traffic');
+    const size = (e) => (typeof e.transferSize === 'number' ? e.transferSize : 0);
+    const flush = () => {
+      const bytes = Math.round(total - sent);
+      if (bytes <= 0) return;
+      sent += bytes;
+      track('traffic', { bytes });
+    };
+    try {
+      const nav = performance.getEntriesByType('navigation')[0];
+      if (nav) total += size(nav);
+      new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) if (own(e)) total += size(e);
+      }).observe({ type: 'resource', buffered: true });
+      document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+      window.addEventListener('pagehide', flush);
+      setInterval(flush, 5 * 60 * 1000);
+      setTimeout(flush, 15 * 1000); // the first page load, soon after it settles
+    } catch { /* an old browser: no estimate from it */ }
+  })();
   const trackYouTube = (date, action) => track('track_youtube', { date, action });
 
   // ---------- DOM helpers ----------
@@ -307,7 +335,7 @@
     }
     if (hash === 'admin' || hash.startsWith('admin/')) {
       showPage('admin');
-      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube', 'admin/members': 'members' }[hash] || 'overview');
+      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube', 'admin/members': 'members', 'admin/hosting': 'hosting' }[hash] || 'overview');
       return;
     }
     let date = isValidDate(hash) ? hash : state.today;
@@ -428,7 +456,7 @@
 
   function resetUserCaches() {
     state.me = { ...state.me, comments: null, commentsMore: false, stats: null, notes: null, highlights: null, awards: null, books: null, bookSel: 0, error: '' };
-    state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, error: '' };
+    state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, hosting: null, error: '' };
     state.kb = { ...state.kb, list: null, listTried: false, recentBooks: new Set(), items: {}, error: '' };
     state.plan = { ...state.plan, days: null, books: null, done: {}, item: {}, error: '' };
   }
@@ -2695,12 +2723,14 @@
     ['visits', '접속 통계', '#admin/visits'],
     ['youtube', 'YouTube', '#admin/youtube'],
     ['members', '회원 관리', '#admin/members'],
+    ['hosting', '호스팅', '#admin/hosting'],
   ];
   const ADMIN_SOURCES = {
     overview: ['stats', 'admin_stats'],
     visits: ['visits', 'admin_visits'],
     youtube: ['youtube', 'admin_youtube'],
     members: ['members', 'admin_members'],
+    hosting: ['hosting', 'admin_hosting'],
   };
 
   async function openAdmin(tab = state.admin.tab) {
@@ -2725,7 +2755,8 @@
   function adminShell(...content) {
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '관리 메뉴' },
       ADMIN_TABS.map(([k, label, href]) => h('a', { href, class: state.admin.tab === k ? 'active' : null, 'aria-current': state.admin.tab === k ? 'page' : null }, label)));
-    pageShell('관리', state.admin.tab === 'members' ? '회원 계정 관리' : '회원 활동 통계 (관리자 계정 제외)', tabs, ...content);
+    const subtitle = { members: '회원 계정 관리', hosting: 'Cafe24 호스팅 용량과 트래픽' }[state.admin.tab] || '회원 활동 통계 (관리자 계정 제외)';
+    pageShell('관리', subtitle, tabs, ...content);
   }
 
   // Counts (num) are for the chosen period; the dates are always as they are.
@@ -2827,6 +2858,7 @@
     if (tab === 'visits') { adminShell(...adminVisits(data)); return; }
     if (tab === 'youtube') { adminShell(...adminYouTube(data)); return; }
     if (tab === 'members') { adminShell(adminMembers(data.members)); return; }
+    if (tab === 'hosting') { adminShell(...adminHosting(data)); return; }
     const s = data;
     const t = s.totals;
     const daily = (key) => s.daily.map((d) => {
@@ -2967,6 +2999,80 @@
         h('span', { class: 'muted small' },
           `오늘 ${a.today.toLocaleString()}명 · 30일 ${a.visitors_30.toLocaleString()}명(방문 ${a.visits_30.toLocaleString()}회) · ${known}개 국가`)),
       body);
+  }
+
+  // ---------- 관리 > 호스팅 ----------
+  /** 1,234,567 bytes → "1.2MB"; KB under 1MB; MB all the way up, as the Cafe24 plan says (1,400MB). */
+  function formatBytes(n) {
+    const mb = n / 1048576;
+    if (mb >= 100) return `${Math.round(mb).toLocaleString()}MB`;
+    if (mb >= 1) return `${mb.toFixed(1)}MB`;
+    return `${Math.round(n / 1024).toLocaleString()}KB`;
+  }
+
+  /** Used / limit as a bar: amber from 80%, red from 95%. */
+  function usageMeter(label, used, limit, note) {
+    const pct = limit ? (used / limit) * 100 : 0;
+    const level = pct >= 95 ? ' is-danger' : pct >= 80 ? ' is-warn' : '';
+    const shown = pct > 0 && pct < 0.1 ? '<0.1' : pct < 10 ? pct.toFixed(1) : Math.round(pct);
+    return h('div', { class: `usage${level}` },
+      h('div', { class: 'usage-head' },
+        h('span', { class: 'usage-label' }, label),
+        h('span', { class: 'usage-pct' }, `${shown}%`)),
+      h('div', {
+        class: 'usage-track', role: 'meter', 'aria-label': label,
+        'aria-valuemin': '0', 'aria-valuemax': String(limit), 'aria-valuenow': String(Math.min(used, limit)),
+        'aria-valuetext': `${formatBytes(used)} / ${formatBytes(limit)}`,
+      }, h('span', { style: `width:${Math.min(100, Math.max(pct, used > 0 ? 0.6 : 0)).toFixed(2)}%` })),
+      h('div', { class: 'usage-foot' },
+        h('span', null, h('strong', null, formatBytes(used)), ` / ${formatBytes(limit)}`),
+        h('span', { class: 'muted' }, `남은 용량 ${formatBytes(Math.max(0, limit - used))}`)),
+      note ? h('p', { class: 'muted small usage-note' }, note) : null);
+  }
+
+  function adminHosting(d) {
+    const { disk, traffic } = d;
+    const today = traffic.today;
+    const pieces = [...disk.parts].filter((p) => p.bytes > 0).sort((a, b) => b.bytes - a.bytes);
+    const avg7 = traffic.daily.slice(-8, -1).reduce((t, x) => t + x.bytes, 0) / 7;
+    const peak = traffic.daily.reduce((m, x) => (x.bytes > m.bytes ? x : m), traffic.daily[0]);
+    const mb = (b) => Math.round((b / 1048576) * 10) / 10;
+    const since = traffic.since && traffic.since > traffic.daily[0].date ? `${formatDateShort(traffic.since)}부터 측정` : null;
+    return [
+      d.instance === 'staging' ? h('p', { class: 'card muted small' }, '스테이징 화면이에요. 용량은 호스팅 계정 전체, 트래픽은 스테이징에서 측정한 것만 보여요.') : null,
+      h('div', { class: 'chart-grid-2' },
+        h('section', { class: 'card' },
+          h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '하드 용량')),
+          usageMeter('사용 중 / 제공 용량', disk.used, disk.limit),
+          h('ul', { class: 'usage-parts' }, pieces.map((p) => h('li', null,
+            h('span', null, p.label),
+            h('span', { class: 'usage-part-bar' }, h('span', { style: `width:${disk.used ? Math.max(1, (p.bytes / disk.used) * 100).toFixed(1) : 0}%` })),
+            h('strong', null, formatBytes(p.bytes))))),
+          h('p', { class: 'muted small' }, '서버에서 직접 잰 값이에요 (홈 폴더 전체). 제공 용량 1,400MB는 요금제 기준이에요.')),
+        h('section', { class: 'card' },
+          h('div', { class: 'card-head' },
+            h('h2', { class: 'card-title' }, '오늘 트래픽'),
+            h('span', { class: 'badge badge-muted' }, '추정치')),
+          usageMeter(`오늘(${formatDateShort(today.date)}) 사용 / 하루 제공량`, today.bytes, traffic.limit),
+          statTiles([
+            ['최근 7일 평균', formatBytes(avg7), '오늘 제외'],
+            ['30일 중 최대', formatBytes(peak.bytes), peak.bytes ? formatDateShort(peak.date) : null],
+            ['오늘 보고 수', today.reports, '브라우저가 보낸 측정'],
+          ]),
+          h('p', { class: 'muted small' },
+            '방문자 브라우저가 이 사이트에서 실제로 받은 양을 더한 추정치예요. 캐시된 파일은 거의 0으로, YouTube 등 다른 사이트는 세지 않아요. ',
+            '검색엔진 봇·링크 미리보기는 빠지므로 Cafe24 실제 수치보다 조금 작을 수 있어요. 하루 제공량 4,000MB는 요금제 기준이며 매일 0시(KST)에 초기화돼요.'))),
+      h('div', { class: 'card' }, barChart({
+        title: `일별 트래픽 추정 (최근 30일${since ? `, ${since}` : ''})`,
+        unit: 'MB',
+        data: traffic.daily.map((x) => {
+          const [, m, dd] = parts(x.date);
+          return { label: `${m}/${dd}`, full: formatDay(x.date), value: mb(x.bytes) };
+        }),
+        labelEvery: 7,
+      })),
+      h('p', { class: 'muted small' }, '정확한 수치는 ', h('a', { href: 'https://hosting.cafe24.com/', target: '_blank', rel: 'noopener' }, 'Cafe24 호스팅 관리'), '에서 확인할 수 있어요.'),
+    ];
   }
 
   function adminYouTube(y) {

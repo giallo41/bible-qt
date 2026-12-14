@@ -1545,3 +1545,20 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
 }
 .period-summary { margin: 0 0 10px; font-size: .88rem; }
 .table-scroll.is-loading { opacity: .45; pointer-events: none; transition: opacity .15s; }
+
+/* ---------- 관리 > 호스팅 ---------- */
+.usage { --usage: var(--primary); margin: 4px 0 14px; }
+.usage.is-warn { --usage: var(--accent); }
+.usage.is-danger { --usage: var(--danger); }
+.usage-head, .usage-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.usage-label { font-size: .84rem; color: var(--muted); font-weight: 600; }
+.usage-pct { font-size: 1.5rem; font-weight: 800; color: var(--usage); font-variant-numeric: tabular-nums; }
+.usage-track { height: 12px; margin: 6px 0; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.usage-track > span { display: block; height: 100%; border-radius: 999px; background: var(--usage); }
+.usage-foot { font-size: .86rem; }
+.usage-note { margin-top: 6px; }
+.usage-parts { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: .84rem; }
+.usage-parts li { display: grid; grid-template-columns: minmax(0, 1fr) 90px auto; align-items: center; gap: 10px; }
+.usage-part-bar { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.usage-part-bar > span { display: block; height: 100%; background: color-mix(in srgb, var(--primary) 70%, transparent); }
+.usage-parts strong { font-variant-numeric: tabular-nums; text-align: right; min-width: 56px; }

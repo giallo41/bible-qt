@@ -94,7 +94,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 16;
+const SCHEMA_VERSION = 17;
 
 function migrate(PDO $pdo): void
 {
@@ -152,6 +152,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 16) {
             migrate_v16($pdo);
+        }
+        if ($version < 17) {
+            migrate_v17($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -214,6 +217,21 @@ function migrate_v12(PDO $pdo): void
             date TEXT NOT NULL,
             done_at TEXT NOT NULL,
             PRIMARY KEY (user_id, date)
+        );
+        SQL);
+}
+
+/**
+ * 관리 > 호스팅: bytes visitors' browsers downloaded from this site, per server (KST) day.
+ * An estimate (browsers report it), since the host offers no way to read its traffic counter.
+ */
+function migrate_v17(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE traffic_daily (
+            day TEXT PRIMARY KEY,
+            bytes INTEGER NOT NULL DEFAULT 0,
+            reports INTEGER NOT NULL DEFAULT 0
         );
         SQL);
 }
