@@ -27,6 +27,7 @@ function handle_request(): void
             'admin_stats' => 'route_admin_stats',
             'admin_user' => 'route_admin_user',
             'admin_user_activity' => 'route_admin_user_activity',
+            'admin_hosting' => 'route_admin_hosting',
             'admin_visits' => 'route_admin_visits',
             'admin_youtube' => 'route_admin_youtube',
             'admin_members' => 'route_admin_members',
@@ -65,6 +66,7 @@ function handle_request(): void
             'admin_member_delete' => 'route_admin_member_delete',
             'visit' => 'route_visit',
             'track_youtube' => 'route_track_youtube',
+            'traffic' => 'route_traffic',
         ],
     ];
     $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -1381,6 +1383,122 @@ function route_my_comments(): void
             'is_new' => (int) $c['id'] > $seen,
         ] + $c, array_slice($rows, 0, $limit)),
         'has_more' => count($rows) > $limit,
+    ]);
+}
+
+// ---------- hosting (disk / traffic) ----------
+
+/** The Cafe24 plan: disk space and daily traffic, in MB (the host doesn't let the app read them). */
+const HOSTING_DISK_MB = 1400;
+const HOSTING_TRAFFIC_MB = 4000;
+/** One browser report can't add more than this (a page plus a long session is far below it). */
+const TRAFFIC_REPORT_MAX = 20 * 1024 * 1024;
+
+/** A browser reports how many bytes it downloaded from this site since its last report. */
+function route_traffic(): void
+{
+    if (is_bot_request()) {
+        json_out(['ok' => true]);
+    }
+    $bytes = input()['bytes'] ?? 0;
+    if (!is_int($bytes) || $bytes <= 0) {
+        json_out(['ok' => true]);
+    }
+    rate_limit('traffic', ip_hash(), 120, 3600, '요청이 너무 많습니다.');
+    db()->prepare(<<<'SQL'
+        INSERT INTO traffic_daily (day, bytes, reports) VALUES (?, ?, 1)
+        ON CONFLICT (day) DO UPDATE SET bytes = bytes + excluded.bytes, reports = reports + 1
+        SQL)->execute([server_today(), min($bytes, TRAFFIC_REPORT_MAX)]);
+    json_out(['ok' => true]);
+}
+
+/** Disk space a path takes (allocated blocks, as quotas count it), following no links. */
+function disk_bytes(string $path): int
+{
+    if (is_link($path) || !file_exists($path)) {
+        return 0;
+    }
+    $size = fn (string $p) => (($st = @lstat($p)) && $st['blocks'] > 0) ? $st['blocks'] * 512 : (int) @filesize($p);
+    if (!is_dir($path)) {
+        return $size($path);
+    }
+    $total = $size($path);
+    try {
+        $it = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::SELF_FIRST,
+            RecursiveIteratorIterator::CATCH_GET_CHILD,
+        );
+        foreach ($it as $f) {
+            if (!$f->isLink()) {
+                $total += $size($f->getPathname());
+            }
+        }
+    } catch (Throwable $e) {
+        // An unreadable folder: count what could be read.
+    }
+    return $total;
+}
+
+/** 관리 > 호스팅: disk used out of the plan, and today's (estimated) traffic out of the daily limit. */
+function route_admin_hosting(): void
+{
+    require_admin();
+    $data = data_dir();
+    $home = dirname($data);
+    $www = realpath($_SERVER['DOCUMENT_ROOT'] ?? '') ?: dirname(__DIR__, 3);
+    // The site's own files and their staging copies, the databases, sessions and the rest.
+    $parts = [];
+    $add = function (string $key, string $label, int $bytes) use (&$parts) {
+        $parts[] = ['key' => $key, 'label' => $label, 'bytes' => $bytes];
+    };
+    $uploads = disk_bytes($www . '/uploads');
+    $stage = disk_bytes($www . '/_stage');
+    $wwwAll = disk_bytes($www);
+    $add('site', '웹사이트 파일', max(0, $wwwAll - $uploads - $stage));
+    $add('uploads', '올린 이미지', $uploads);
+    $add('stage', '스테이징 사본', $stage);
+    $db = 0;
+    $stageDb = 0;
+    foreach (glob($data . '/bibleqt*.sqlite*') ?: [] as $f) {
+        $b = disk_bytes($f);
+        if (preg_match('~/bibleqt\.sqlite(-wal|-shm|-journal)?$~', $f)) {
+            $db += $b;
+        } else {
+            $stageDb += $b;
+        }
+    }
+    $add('db', '데이터베이스', $db);
+    $add('stage_db', '스테이징 데이터베이스', $stageDb);
+    $add('sessions', '로그인 세션', disk_bytes($data . '/sessions'));
+    $homeAll = disk_bytes($home);
+    $known = array_sum(array_column($parts, 'bytes'));
+    $add('other', '기타 (메일 기록·설정 파일 등)', max(0, $homeAll - $known));
+    $used = max($homeAll, $known);
+
+    // Traffic: the last 30 days, today included (KST, the day Cafe24's daily limit resets).
+    $since = date('Y-m-d', strtotime('-29 days'));
+    $st = db()->prepare('SELECT day, bytes, reports FROM traffic_daily WHERE day >= ?');
+    $st->execute([$since]);
+    $byDay = [];
+    foreach ($st->fetchAll() as $r) {
+        $byDay[$r['day']] = ['bytes' => (int) $r['bytes'], 'reports' => (int) $r['reports']];
+    }
+    $daily = [];
+    for ($i = 29; $i >= 0; $i--) {
+        $d = date('Y-m-d', strtotime("-{$i} days"));
+        $daily[] = ['date' => $d] + ($byDay[$d] ?? ['bytes' => 0, 'reports' => 0]);
+    }
+    $firstDay = db()->query('SELECT MIN(day) FROM traffic_daily')->fetchColumn() ?: null;
+    json_out([
+        'disk' => ['limit' => HOSTING_DISK_MB * 1024 * 1024, 'used' => $used, 'parts' => $parts],
+        'traffic' => [
+            'limit' => HOSTING_TRAFFIC_MB * 1024 * 1024,
+            'today' => end($daily),
+            'daily' => $daily,
+            'since' => $firstDay,
+        ],
+        'instance' => instance_suffix() === '' ? 'production' : 'staging',
     ]);
 }
 

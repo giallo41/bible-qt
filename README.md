@@ -44,6 +44,9 @@ Daily Bible reading and QT App
 - 관리 > 회원 관리(`#admin/members`): 회원 이름·이메일 변경, 임시 비밀번호 발급(로그인 후 변경 요구), 관리자 지정/해제, 계정 삭제(이메일 확인). 여기서 발급한 임시 비밀번호는 관리자가 직접 전달
 - 관리 > 접속 통계(`#admin/visits`): 일별 방문자·로그인 회원 접속, 시간대·기기별 방문, 비로그인 방문자 국가별 통계 (브라우저별 익명 ID, IP는 국가만 조회하고 미저장, 봇 제외, 30분 1회)
   - 국가 조회 표: `public/api/lib/geoip/ipv4.bin` (DB-IP Lite, CC BY 4.0). 한 달에 한 번쯤 `python3 tools/build_geoip.py` 로 갱신 후 커밋
+- 관리 > 호스팅(`#admin/hosting`): Cafe24 요금제(하드 1,400MB, 하루 트래픽 4,000MB: `HOSTING_DISK_MB`·`HOSTING_TRAFFIC_MB`) 대비 사용량
+  - 하드 용량: 서버가 홈 폴더 전체를 직접 재서 표시(웹사이트 파일·올린 이미지·스테이징 사본·DB·스테이징 DB·세션·기타). Cafe24 셸에는 `quota`·`df`가 없어 제공 용량은 요금제 값을 씀
+  - 오늘 트래픽(추정치): Cafe24는 트래픽 수치를 읽을 방법(API·접속 로그)을 주지 않아서, 방문자 브라우저가 이 사이트에서 실제로 받은 바이트(Resource Timing `transferSize`, 캐시는 ≈0, YouTube 등 다른 사이트 제외)를 5분마다·탭을 떠날 때 `traffic`으로 보내 KST 날짜별로 합산(`traffic_daily`). 봇·링크 미리보기는 빠져 실제보다 조금 작게 나옴. 한 번에 최대 20MB, IP당 시간당 120회. 최근 30일 일별 차트
 - 관리 > YouTube(`#admin/youtube`): 말씀별 재생/YouTube 열기 클릭 수, 일별 클릭
 - PC / 태블릿 / 스마트폰 반응형, 다크 모드 지원
 - 아이콘: 브라우저 탭(`favicon.ico`), iPhone·iPad 홈 화면(`icons/apple-touch-icon.png`), Android·갤럭시 홈 화면(`manifest.webmanifest`의 일반·maskable 아이콘). 원본은 `tools/icon/source.png`이고, 바꾸려면 원본을 교체한 뒤 `pip install Pillow && python3 tools/build_icons.py`로 다시 만들어 커밋. 홈 화면 아이콘을 누르면 지금처럼 브라우저에서 열림(`display: browser`)
