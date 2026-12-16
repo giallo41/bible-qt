@@ -506,30 +506,30 @@ textarea:focus, input:focus { outline: none; border-color: var(--primary); box-s
   .account .logout-btn { display: none; }
   .account .btn-ghost { padding: 0 8px; }
 }
-/* Phones and narrow tablets: two rows. Brand + account on top; the menu gets its own
-   full-width row so every tab (up to six for an admin) shows without hiding any. */
+/* Phones and narrow tablets: one row. The logo shrinks to its mark and the account
+   button + 로그아웃 move into 내 기록 (계정 관리), so the menu gets the rest of the bar.
+   If it still can't fit (an admin's six tabs on a very narrow phone) it scrolls sideways. */
 @media (max-width: 819px) {
-  .topbar-inner { height: auto; flex-wrap: wrap; column-gap: 8px; row-gap: 0; }
-  .brand { height: 50px; }
-  .account { display: contents; }
-  .account > :nth-child(2) { margin-left: auto; }
+  .topbar-inner { gap: 6px; padding-right: max(10px, env(safe-area-inset-right)); }
+  .brand > span:last-child { display: none; }
+  .account { flex: 1; min-width: 0; justify-content: flex-end; gap: 6px; }
+  .account .account-btn, .account .logout-btn { display: none; }
   .nav {
-    order: 3;
+    flex: 1;
+    min-width: 0;
     justify-content: space-between;
     gap: 0;
     overflow-x: auto;
     scrollbar-width: none;
-    margin: 0 -6px;
-    padding: 8px 6px 8px; /* room above for the NEW / bell badges */
-    width: calc(100% + 12px);
-    border-top: 1px solid var(--line);
+    padding: 8px 4px; /* room above for the NEW / bell badges */
   }
   .nav::-webkit-scrollbar { display: none; }
-  .nav-link { padding: 6px 9px; font-size: .86rem; }
-  .kb-content h3, .kb-content h4, .kb-content h5 { scroll-margin-top: 116px; }
+  .nav-link { padding: 6px 7px; font-size: .86rem; letter-spacing: -.02em; }
+  .account > .btn { flex: none; }
+  .nav-link:last-child .nav-bell { right: -3px; } /* keep the last tab's badge inside the bar */
 }
 @media (max-width: 400px) {
-  .nav-link { padding: 6px 6px; font-size: .82rem; letter-spacing: -.02em; }
+  .nav-link { padding: 6px 5px; font-size: .82rem; }
   .nav-bell { right: -6px; }
 }
 
@@ -1603,3 +1603,12 @@ body[data-view="guide"] #page { max-width: 860px; width: 100%; margin-inline: au
 .contact-form .form-actions a { overflow-wrap: anywhere; }
 .contact-done { margin: 0; padding: 14px 16px; border-radius: 12px; background: var(--primary-soft); line-height: 1.6; }
 .hp-field { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+
+/* 내 기록 > 계정: on phones the top bar has no account button, so it lives here. */
+.me-account { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.me-account .who { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .9rem; }
+.me-account .who strong { color: var(--text); }
+.me-account .who .icon { width: 18px; height: 18px; flex: none; }
+.me-account .who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 479px) { .me-account .who .email { display: none; } }
+.me-account .btn.needs-attention { box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--accent); }

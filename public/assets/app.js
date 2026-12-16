@@ -2527,7 +2527,15 @@
     } else {
       body = state.me.highlights ? meHighlights() : loadingCard();
     }
-    pageShell('내 기록', `${state.user.name}님의 QT 여정`, tabs, body);
+    const account = h('div', { class: 'me-account' },
+      h('div', { class: 'who' }, icon('user'), h('span', null, h('strong', null, state.user.name), '님', h('span', { class: 'email' }, ` · ${state.user.email}`))),
+      h('button', {
+        class: `btn btn-sm${state.mustChangePassword ? ' needs-attention' : ''}`, type: 'button',
+        // Name, email or password may change in the dialog: redraw this header when it closes.
+        onclick: () => { openAccount(); $('#account-dialog').addEventListener('close', () => renderMe(), { once: true }); },
+      }, state.mustChangePassword ? '비밀번호 바꾸기' : '계정 관리'),
+      h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: logout }, '로그아웃'));
+    pageShell('내 기록', `${state.user.name}님의 QT 여정`, account, tabs, body);
   }
 
   const loadingCard = () => h('section', { class: 'card', 'aria-busy': 'true' },
