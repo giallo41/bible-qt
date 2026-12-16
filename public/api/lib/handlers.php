@@ -21,6 +21,8 @@ function handle_request(): void
             'my_highlights' => 'route_my_highlights',
             'my_awards' => 'route_my_awards',
             'my_comments' => 'route_my_comments',
+            'my_reports' => 'route_my_reports',
+            'my_report' => 'route_my_report',
             'my_books' => 'route_my_books',
             'plan' => 'route_plan',
             'qt_usage' => 'route_qt_usage',
@@ -37,6 +39,8 @@ function handle_request(): void
             'knowledge_book' => 'route_knowledge_book',
             'guide_list' => 'route_guide_list',
             'guide_post' => 'route_guide_post',
+            'admin_report' => 'route_admin_report',
+            'admin_report_preview' => 'route_admin_report_preview',
         ],
         'POST' => [
             'register' => 'route_register',
@@ -56,6 +60,10 @@ function handle_request(): void
             'guide_save' => 'route_guide_save',
             'guide_delete' => 'route_guide_delete',
             'contact' => 'route_contact',
+            'report_cron' => 'route_report_cron',
+            'admin_report_set' => 'route_admin_report_set',
+            'admin_report_message' => 'route_admin_report_message',
+            'admin_report_test' => 'route_admin_report_test',
             'highlight_toggle' => 'route_highlight_toggle',
             'highlight_delete' => 'route_highlight_delete',
             'note_unshare' => 'route_note_unshare',
@@ -429,6 +437,7 @@ function route_me(): void
         'guest_days' => GUEST_DAYS,
         'new_comments' => $u === null ? 0 : count_new_comments((int) $u['id']),
         'new_likes' => $u === null ? 0 : count_new_likes((int) $u['id']),
+        'new_reports' => $u === null ? 0 : count_new_reports((int) $u['id']),
     ]);
 }
 
@@ -1105,8 +1114,13 @@ function site_url(): string
  * message to data/mail-outbox-<instance>.log and only really sends to @bibleqt.org.
  */
 /** $replyTo: where a reply goes (a checked address; otherwise MAIL_FROM). */
-function send_mail(string $to, string $subject, string $body, ?string $replyTo = null): bool
+function send_mail(string $to, string $subject, string $body, ?string $replyTo = null, ?string $html = null, array $extraHeaders = []): bool
 {
+    foreach ($extraHeaders as $hdr) {
+        if (!is_string($hdr) || preg_match('/[\r\n]/', $hdr) || !preg_match('/^[A-Za-z-]+: [\x20-\x7E]+$/', $hdr)) {
+            return false; // ASCII "Name: value" only, one line each
+        }
+    }
     if (!filter_var($to, FILTER_VALIDATE_EMAIL) || preg_match('/[\r\n]/', $to)) {
         return false;
     }
@@ -1119,19 +1133,46 @@ function send_mail(string $to, string $subject, string $body, ?string $replyTo =
         'Date: ' . date('r'),
         'Message-ID: <' . bin2hex(random_bytes(12)) . '@bibleqt.org>',
         'MIME-Version: 1.0',
-        'Content-Type: text/plain; charset=UTF-8',
-        'Content-Transfer-Encoding: base64',
+        ...$extraHeaders,
     ]);
+    if ($html === null) {
+        $headers .= "\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64";
+        $payload = chunk_split(base64_encode($body));
+    } else {
+        // Text and HTML versions of the same message; mail apps show the richest they can.
+        $boundary = 'bqt-' . bin2hex(random_bytes(10));
+        $headers .= "\r\nContent-Type: multipart/alternative; boundary=\"$boundary\"";
+        $part = fn (string $type, string $content) => "--$boundary\r\nContent-Type: $type; charset=UTF-8\r\n"
+            . "Content-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($content));
+        $payload = $part('text/plain', $body) . $part('text/html', $html) . "--$boundary--\r\n";
+    }
     $encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
     if (instance_suffix() !== '') {
         file_put_contents(data_dir() . '/mail-outbox' . instance_suffix() . '.log',
             json_encode(['at' => now(), 'to' => $to, 'subject' => $subject, 'body' => $body], JSON_UNESCAPED_UNICODE) . "\n",
             FILE_APPEND | LOCK_EX);
-        if (!str_ends_with(strtolower($to), '@bibleqt.org')) {
+        if ($html !== null) {
+            file_put_contents(data_dir() . '/mail-outbox' . instance_suffix() . '-last.html', $html, LOCK_EX);
+        }
+        if (!str_ends_with(strtolower($to), '@bibleqt.org') && !staging_mail_allowed($to)) {
             return true;
         }
     }
-    return mail($to, $encodedSubject, chunk_split(base64_encode($body)), $headers, '-f' . MAIL_FROM);
+    return mail($to, $encodedSubject, $payload, $headers, '-f' . MAIL_FROM);
+}
+
+/**
+ * Staging only: extra real recipients, one address per line in
+ * data/mail-allow-<instance>.txt (kept on the server, not in the repo).
+ */
+function staging_mail_allowed(string $to): bool
+{
+    $file = data_dir() . '/mail-allow' . instance_suffix() . '.txt';
+    if (!is_file($file)) {
+        return false;
+    }
+    $list = array_map(fn ($l) => strtolower(trim($l)), file($file, FILE_IGNORE_NEW_LINES) ?: []);
+    return in_array(strtolower($to), $list, true);
 }
 
 function route_password_forgot(): void
@@ -2124,6 +2165,7 @@ function route_visit(): void
     if (is_bot_request()) {
         json_out(['ok' => true, 'recorded' => false]);
     }
+    report_nudge(); // Sunday/Monday: send any weekly reports the scheduled call missed
     $visitor = visitor_in();
     $device = input()['device'] ?? 'desktop';
     if (!in_array($device, DEVICES, true)) {

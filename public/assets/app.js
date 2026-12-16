@@ -45,6 +45,7 @@
     commenting: false, // a comment request in flight
     newComments: 0, // comments by others on my notes since I last opened 내 기록 > 받은 댓글
     newLikes: 0, // hearts on my notes since I last opened 내 기록 > 묵상·감사 기록 (who gave them isn't shown)
+    newReports: 0, // weekly reports in 내 기록 > 메시지 수신함 not opened yet
     me: { tab: 'stats', reacted: [], comments: null, commentsMore: false, books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, hosting: null, error: '', sort: { key: 'last_seen_at', dir: -1 },
       period: { key: '30', from: '', to: '' }, periodLoading: false, customOpen: false }, // 사용자별 활동 기간
@@ -335,6 +336,13 @@
       openBible(n, n && /^\d{1,9}$/.test(p) ? Number(p) : 0);
       return;
     }
+    if (hash.startsWith('me/inbox')) {
+      const [, , w = ''] = hash.split('/');
+      showPage('me');
+      state.me.report = isValidDate(w) ? w : '';
+      openMe('inbox');
+      return;
+    }
     if (hash === 'me' || hash.startsWith('me/')) {
       const tab = { 'me/notes': 'notes', 'me/comments': 'comments', 'me/highlights': 'highlights', 'me/awards': 'awards', 'me/books': 'books' }[hash] || 'stats';
       showPage('me');
@@ -343,7 +351,7 @@
     }
     if (hash === 'admin' || hash.startsWith('admin/')) {
       showPage('admin');
-      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube', 'admin/members': 'members', 'admin/hosting': 'hosting' }[hash] || 'overview');
+      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube', 'admin/members': 'members', 'admin/hosting': 'hosting', 'admin/report': 'report' }[hash] || 'overview');
       return;
     }
     let date = isValidDate(hash) ? hash : state.today;
@@ -440,8 +448,8 @@
         navLink('#guide', '이용 안내', 'guide', guideNewCount() > 0),
         navLink('#plan', '권별 QT', 'plan'),
         navLink('#bible', '성경 지식', 'bible', kbNewBooks().length > 0),
-        navLink(state.newLikes ? '#me/notes' : state.newComments ? '#me/comments' : '#me', '내 기록', 'me', false,
-          state.newLikes + state.newComments),
+        navLink(state.newLikes ? '#me/notes' : state.newComments ? '#me/comments' : state.newReports ? '#me/inbox' : '#me', '내 기록', 'me',
+          state.newReports > 0, state.newLikes + state.newComments),
         state.user.is_admin ? navLink('#admin', '관리', 'admin') : null),
       h('button', {
         class: `account-btn${state.mustChangePassword ? ' needs-attention' : ''}`,
@@ -2448,6 +2456,7 @@
       if (tab === 'stats' && !state.me.stats) state.me.stats = await api('my_stats');
       if (tab === 'notes') await loadMyNotes(true); // always: shows what's new, then marks hearts seen
       if (tab === 'comments') await loadMyComments(true); // always: opening it marks them seen
+      if (tab === 'inbox') await loadInbox();
       if (tab === 'highlights' && !state.me.highlights) await loadMyHighlights(true);
       if (tab === 'awards' && !state.me.awards) state.me.awards = await api('my_awards');
       if (tab === 'books' && !state.me.books) state.me.books = await api('my_books');
@@ -2478,16 +2487,18 @@
   }
 
   /** New hearts / comments on my notes: the bell on 내 기록 and the counts on its tabs. */
-  function setAlerts({ likes = state.newLikes, comments = state.newComments } = {}) {
+  function setAlerts({ likes = state.newLikes, comments = state.newComments, reports = state.newReports } = {}) {
     likes = likes || 0;
     comments = comments || 0;
-    if (likes === state.newLikes && comments === state.newComments) return;
+    reports = reports || 0;
+    if (likes === state.newLikes && comments === state.newComments && reports === state.newReports) return;
     state.newLikes = likes;
     state.newComments = comments;
+    state.newReports = reports;
     renderAccount();
     if (state.view === 'me') renderMe();
   }
-  const alertsFrom = (me) => ({ likes: me.new_likes, comments: me.new_comments });
+  const alertsFrom = (me) => ({ likes: me.new_likes, comments: me.new_comments, reports: me.new_reports });
 
   async function refreshAlerts() {
     if (!state.user) return;
@@ -2505,10 +2516,11 @@
     if (state.view !== 'me' || !state.user) return;
     const tab = state.me.tab;
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '내 기록 메뉴' },
-      [['stats', '통계', '#me'], ['awards', 'Awards', '#me/awards'], ['books', '성경 읽기', '#me/books'], ['notes', '묵상·감사 기록', '#me/notes'], ['comments', '받은 댓글', '#me/comments'], ['highlights', '하이라이트', '#me/highlights']]
+      [['stats', '통계', '#me'], ['awards', 'Awards', '#me/awards'], ['books', '성경 읽기', '#me/books'], ['notes', '묵상·감사 기록', '#me/notes'], ['comments', '받은 댓글', '#me/comments'], ['highlights', '하이라이트', '#me/highlights'], ['inbox', '메시지 수신함', '#me/inbox']]
         .map(([k, label, href]) => h('a', { href, class: tab === k ? 'active' : null, 'aria-current': tab === k ? 'page' : null }, label,
           k === 'comments' && state.newComments ? h('span', { class: 'new-mark tab-count', 'aria-label': `새 댓글 ${state.newComments}개` }, String(state.newComments)) : null,
-          k === 'notes' && state.newLikes ? h('span', { class: 'new-mark tab-count', 'aria-label': `새 하트 ${state.newLikes}개` }, String(state.newLikes)) : null)));
+          k === 'notes' && state.newLikes ? h('span', { class: 'new-mark tab-count', 'aria-label': `새 하트 ${state.newLikes}개` }, String(state.newLikes)) : null,
+          k === 'inbox' && state.newReports ? h('span', { class: 'new-mark tab-count', 'aria-label': `새 메시지 ${state.newReports}개` }, 'NEW') : null)));
 
     let body;
     if (state.me.error) {
@@ -2524,6 +2536,8 @@
       body = state.me.notes ? meNotes() : loadingCard();
     } else if (tab === 'comments') {
       body = state.me.comments ? meComments() : loadingCard();
+    } else if (tab === 'inbox') {
+      body = meInbox();
     } else {
       body = state.me.highlights ? meHighlights() : loadingCard();
     }
@@ -2871,6 +2885,59 @@
   }
 
   /** 내 기록 > 받은 댓글: others' comments on my shared notes, newest first; new ones marked. */
+  // ---------- 내 기록 > 메시지 수신함 (weekly reports kept as messages) ----------
+  async function loadInbox() {
+    const week = state.me.report;
+    if (!week) {
+      const data = await api('my_reports');
+      state.me.reports = data.reports;
+      state.me.reportView = null;
+      return;
+    }
+    if (state.me.reportView?.week === week) return;
+    state.me.reportView = null;
+    const r = await api('my_report', { params: { week } });
+    state.me.reportView = r;
+    const row = state.me.reports?.find((x) => x.week === week);
+    if (row) row.is_new = false;
+    setAlerts({ reports: r.new_reports });
+  }
+
+  const reportRange = (from, to) => `${Number(from.slice(5, 7))}월 ${Number(from.slice(8))}일 ~ ${Number(to.slice(5, 7))}월 ${Number(to.slice(8))}일`;
+
+  function meInbox() {
+    const r = state.me.reportView;
+    if (state.me.report) {
+      if (!r) return loadingCard();
+      const frame = h('iframe', { class: 'report-frame inbox-frame', title: r.title, sandbox: 'allow-same-origin' }); // no scripts; same origin only so its height can be read
+      frame.addEventListener('load', () => {
+        try { frame.style.height = `${frame.contentDocument.documentElement.scrollHeight + 4}px`; } catch { /* keep the default height */ }
+      });
+      frame.srcdoc = r.html;
+      return h('section', { class: 'card inbox-view' },
+        h('div', { class: 'inbox-view-head' },
+          h('a', { class: 'btn btn-ghost btn-sm', href: '#me/inbox' }, '← 목록'),
+          h('div', null,
+            h('h2', { class: 'card-title' }, r.title),
+            h('p', { class: 'muted small' }, `${reportRange(r.week, r.to)} · ${formatStamp(r.at)} 도착`))),
+        frame);
+    }
+    const rows = state.me.reports;
+    if (!rows) return loadingCard();
+    const list = rows.length ? h('ul', { class: 'inbox-list' }, rows.map((m) => h('li', null,
+      h('a', { class: `inbox-item${m.is_new ? ' is-new' : ''}`, href: `#me/inbox/${m.week}` },
+        h('span', { class: 'inbox-icon', 'aria-hidden': 'true' }, icon('mail')),
+        h('span', { class: 'inbox-main' },
+          h('span', { class: 'inbox-title' }, m.title, m.is_new ? newMark('row-new') : null),
+          h('span', { class: 'muted small' }, `주간 묵상 리포트 · ${reportRange(m.week, m.to)}`)),
+        h('time', { class: 'muted small inbox-time', datetime: m.at.replace(' ', 'T') }, formatStamp(m.at))))))
+      : h('p', { class: 'muted empty-pad' }, '아직 받은 메시지가 없어요. 주간 묵상 리포트를 받으면 메일과 함께 이곳에도 차곡차곡 쌓여요.');
+    return h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '메시지 수신함')),
+      h('p', { class: 'muted small received-intro' }, '매주 일요일에 받은 주간 묵상 리포트예요. 누르면 리포트 전체를 볼 수 있어요.'),
+      list);
+  }
+
   function meComments() {
     const rows = state.me.comments;
     const open = (c) => { state.commentsOpen.add(c.note_id); };
@@ -2985,6 +3052,7 @@
     ['visits', '접속 통계', '#admin/visits'],
     ['youtube', 'YouTube', '#admin/youtube'],
     ['members', '회원 관리', '#admin/members'],
+    ['report', '주간 리포트', '#admin/report'],
     ['hosting', '호스팅', '#admin/hosting'],
   ];
   const ADMIN_SOURCES = {
@@ -2993,6 +3061,7 @@
     youtube: ['youtube', 'admin_youtube'],
     members: ['members', 'admin_members'],
     hosting: ['hosting', 'admin_hosting'],
+    report: ['report', 'admin_report'],
   };
 
   async function openAdmin(tab = state.admin.tab) {
@@ -3017,7 +3086,7 @@
   function adminShell(...content) {
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '관리 메뉴' },
       ADMIN_TABS.map(([k, label, href]) => h('a', { href, class: state.admin.tab === k ? 'active' : null, 'aria-current': state.admin.tab === k ? 'page' : null }, label)));
-    const subtitle = { members: '회원 계정 관리', hosting: 'Cafe24 호스팅 용량과 트래픽' }[state.admin.tab] || '회원 활동 통계 (관리자 계정 제외)';
+    const subtitle = { members: '회원 계정 관리', hosting: 'Cafe24 호스팅 용량과 트래픽', report: '선택한 회원에게 매주 보내는 묵상 리포트 메일' }[state.admin.tab] || '회원 활동 통계 (관리자 계정 제외)';
     pageShell('관리', subtitle, tabs, ...content);
   }
 
@@ -3121,6 +3190,7 @@
     if (tab === 'youtube') { adminShell(...adminYouTube(data)); return; }
     if (tab === 'members') { adminShell(adminMembers(data.members)); return; }
     if (tab === 'hosting') { adminShell(...adminHosting(data)); return; }
+    if (tab === 'report') { adminShell(...adminReport(data)); return; }
     const s = data;
     const t = s.totals;
     const daily = (key) => s.daily.map((d) => {
@@ -3700,6 +3770,177 @@
   }
 
   // ---------- member management (admin) ----------
+  // ---------- 관리 > 주간 리포트 ----------
+  // Who gets the Sunday mail (checkbox per member, saved at once), and a preview / test send
+  // of any member's report. The preview is the mail's own HTML in a sandboxed frame.
+  function adminReport(data) {
+    const st = state.admin;
+    st.reportQuery ??= '';
+    st.reportUser ??= state.user.id;
+    st.reportWeek ??= 'last';
+    const members = data.members;
+    const chosen = members.filter((m) => m.weekly_report);
+
+    const toggle = async (m, box) => {
+      box.disabled = true;
+      try {
+        await api('admin_report_set', { body: { id: m.id, on: box.checked } });
+        m.weekly_report = box.checked;
+        toast(box.checked ? `${m.name}님에게 주간 리포트를 보내요.` : `${m.name}님은 주간 리포트를 받지 않아요.`);
+        renderAdmin();
+      } catch (ex) {
+        box.checked = !box.checked;
+        toast(ex.message);
+      } finally {
+        box.disabled = false;
+      }
+    };
+    const status = (m) => {
+      if (!m.last_week) return h('span', { class: 'muted' }, '—');
+      const label = `${formatDateShort(m.last_week)} 주`;
+      if (m.last_status === 'sent') return h('span', null, label, h('span', { class: 'muted' }, ' · 보냄'));
+      if (m.last_status === 'failed') return h('span', { class: 'status-temp' }, `${label} · 실패`);
+      return h('span', { class: 'muted' }, `${label} · 보내는 중`);
+    };
+    const search = h('input', {
+      type: 'search', class: 'report-search', placeholder: '이름·이메일로 찾기', value: st.reportQuery,
+      oninput: (e) => { st.reportQuery = e.target.value; renderReportRows(); },
+    });
+    const tbody = h('tbody');
+    function renderReportRows() {
+      const qq = st.reportQuery.trim().toLowerCase();
+      const list = qq ? members.filter((m) => `${m.name} ${m.email}`.toLowerCase().includes(qq)) : members;
+      tbody.replaceChildren(...list.map((m) => {
+        const box = h('input', { type: 'checkbox', checked: m.weekly_report, 'aria-label': `${m.name}님에게 주간 리포트 보내기` });
+        box.addEventListener('change', () => toggle(m, box));
+        return h('tr', null,
+          h('td', { class: 'check-cell' }, box),
+          h('td', null, h('div', { class: 'user-cell' },
+            h('strong', null, m.name, m.is_admin ? h('span', { class: 'badge' }, '관리자') : null),
+            h('span', { class: 'muted small' }, m.email))),
+          h('td', null, status(m)),
+          h('td', null, h('button', {
+            class: 'btn btn-sm', type: 'button',
+            onclick: () => { st.reportUser = m.id; renderAdmin(); $('#report-preview-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
+          }, '미리보기')));
+      }));
+      if (!list.length) tbody.append(h('tr', null, h('td', { colspan: 4, class: 'muted' }, '찾는 회원이 없어요.')));
+    }
+    renderReportRows();
+
+    // Select / clear everyone in the current search at once.
+    const bulk = async (on) => {
+      const qq = st.reportQuery.trim().toLowerCase();
+      const list = (qq ? members.filter((m) => `${m.name} ${m.email}`.toLowerCase().includes(qq)) : members).filter((m) => m.weekly_report !== on);
+      if (!list.length) return;
+      if (!confirm(on ? `${list.length}명을 받는 회원으로 추가할까요?` : `${list.length}명을 받는 회원에서 뺄까요?`)) return;
+      try {
+        await api('admin_report_set', { body: { ids: list.map((m) => m.id), on } });
+        list.forEach((m) => { m.weekly_report = on; });
+        toast(on ? `${list.length}명을 추가했어요.` : `${list.length}명을 뺐어요.`);
+        renderAdmin();
+      } catch (ex) { toast(ex.message); }
+    };
+
+    // The admin's title and greeting, shown at the top of every chosen member's mail.
+    const msg = data.message;
+    const titleIn = h('input', { type: 'text', maxlength: msg.max_title, value: st.reportTitle ?? msg.title, placeholder: '예: {이름}님, 이번 주도 말씀과 함께해 주셔서 감사해요' });
+    const greetIn = h('textarea', { rows: 4, maxlength: msg.max_greeting, placeholder: '예: 한 주 동안 수고 많으셨어요. 다음 주에는 레위기를 마무리하고 민수기로 넘어갑니다. 함께 기도하며 걸어가요.' });
+    greetIn.value = st.reportGreeting ?? msg.greeting;
+    const counter = h('span', { class: 'counter' });
+    const count = () => { counter.textContent = `${greetIn.value.length}/${msg.max_greeting}`; };
+    count();
+    titleIn.addEventListener('input', () => { st.reportTitle = titleIn.value; });
+    greetIn.addEventListener('input', () => { st.reportGreeting = greetIn.value; count(); });
+    const saveMsg = h('button', { class: 'btn btn-primary btn-sm', type: 'button' }, '저장');
+    saveMsg.addEventListener('click', async () => {
+      saveMsg.disabled = true;
+      try {
+        const r = await api('admin_report_message', { body: { title: titleIn.value, greeting: greetIn.value } });
+        data.message = r.message;
+        st.reportTitle = st.reportGreeting = undefined;
+        toast('제목과 인사말을 저장했어요. 미리보기에 반영했어요.');
+        renderAdmin();
+      } catch (ex) { toast(ex.message); } finally { saveMsg.disabled = false; }
+    });
+    const dirty = (st.reportTitle !== undefined && st.reportTitle !== msg.title) || (st.reportGreeting !== undefined && st.reportGreeting !== msg.greeting);
+
+    // preview + test
+    const userSel = h('select', { 'aria-label': '리포트 회원' },
+      members.map((m) => h('option', { value: m.id, selected: m.id === st.reportUser }, `${m.name} (${m.email})`)));
+    userSel.addEventListener('change', () => { st.reportUser = Number(userSel.value); loadPreview(); });
+    const weekSel = h('select', { 'aria-label': '기간' },
+      h('option', { value: 'last', selected: st.reportWeek === 'last' }, `지난주 (${formatDateShort(data.last_week.from)} ~ ${formatDateShort(data.last_week.to)})`),
+      h('option', { value: 'this', selected: st.reportWeek === 'this' }, '이번 주 (일요일부터 오늘까지)'));
+    weekSel.addEventListener('change', () => { st.reportWeek = weekSel.value; loadPreview(); });
+    const frame = h('iframe', { class: 'report-frame', title: '주간 리포트 미리보기', sandbox: 'allow-same-origin' }); // no scripts; same origin only so its height can be read
+    const subject = h('p', { class: 'muted small report-subject' });
+    async function loadPreview() {
+      subject.textContent = '불러오는 중…';
+      try {
+        const d = await api('admin_report_preview', { params: { id: st.reportUser, week: st.reportWeek } });
+        subject.textContent = `제목: ${d.subject}`;
+        frame.srcdoc = d.html;
+      } catch (ex) {
+        subject.textContent = ex.message;
+      }
+    }
+    frame.addEventListener('load', () => {
+      try { frame.style.height = `${frame.contentDocument.documentElement.scrollHeight + 4}px`; } catch { /* keep the default height */ }
+    });
+    loadPreview();
+
+    const toInput = h('input', { type: 'email', value: st.reportTo ?? state.user.email, 'aria-label': '테스트 메일 받을 주소', oninput: (e) => { st.reportTo = e.target.value; } });
+    const sendBtn = h('button', { class: 'btn btn-primary', type: 'button' }, '테스트 메일 보내기');
+    sendBtn.addEventListener('click', async () => {
+      sendBtn.disabled = true;
+      try {
+        const r = await api('admin_report_test', { body: { id: st.reportUser, week: st.reportWeek, to: toInput.value } });
+        toast(`${r.to}(으)로 테스트 메일을 보냈어요.`);
+      } catch (ex) {
+        toast(ex.message);
+      } finally {
+        sendBtn.disabled = false;
+      }
+    });
+
+    return [
+      statTiles([
+        ['받는 회원', `${chosen.length.toLocaleString()}명`, `전체 ${members.length.toLocaleString()}명 중`],
+        ['다음 발송', (([, m, d]) => `${m}월 ${d}일 (일)`)(parts(data.next_send)), '0시 (한국 시간)'],
+        ['담기는 기간', '지난 한 주', '일요일 ~ 토요일'],
+      ]),
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '메일 제목과 인사말')),
+        h('div', { class: 'form' },
+          field('제목', titleIn),
+          field('인사말', greetIn),
+          h('div', { class: 'form-row' },
+            h('span', { class: 'muted small' }, `{이름}은 받는 분 이름으로 바뀌어요. 비워 두면 기본 문구로 보내요. 저장하면 ${(([, m, d]) => `${m}월 ${d}일`)(parts(data.next_send))} 발송부터 적용돼요.`),
+            h('span', { class: 'report-msg-actions' }, counter, dirty ? h('span', { class: 'status-temp small' }, '저장 안 됨') : null, saveMsg)))),
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h2', { class: 'card-title' }, '받는 회원'),
+          h('div', { class: 'report-bulk' },
+            search,
+            h('button', { class: 'btn btn-sm', type: 'button', onclick: () => bulk(true) }, '모두 선택'),
+            h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => bulk(false) }, '모두 해제'))),
+        h('p', { class: 'muted small' }, '체크하면 바로 저장돼요. 검색한 상태에서 "모두 선택/해제"를 누르면 검색된 회원에게만 적용돼요. 리포트에는 QT 완료, 묵상한 본문, 감사·댓글·하트 수, 하이라이트한 구절이 담기고, 묵상·감사 글의 내용은 담기지 않아요.'),
+        h('div', { class: 'table-scroll' }, h('table', { class: 'data-table report-table' },
+          h('thead', null, h('tr', null, ['받기', '회원', '최근 발송', ''].map((t) => h('th', { scope: 'col' }, t)))),
+          tbody))),
+      h('section', { class: 'card', id: 'report-preview-card' },
+        h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '미리보기 · 테스트 발송')),
+        h('div', { class: 'report-controls' }, userSel, weekSel),
+        subject,
+        frame,
+        h('div', { class: 'report-test' },
+          h('label', { class: 'muted small' }, '테스트 메일 받을 주소'),
+          h('div', { class: 'report-test-row' }, toInput, sendBtn)),
+        h('p', { class: 'muted small' }, '테스트 메일은 제목에 [테스트]가 붙고, 실제 발송 기록에는 남지 않아요.')),
+    ];
+  }
+
   function adminMembers(members) {
     const me = state.user.id;
     const row = (m) => h('tr', { class: 'row-link', tabindex: '0',
@@ -4326,6 +4567,7 @@
       state.mustChangePassword = !!me.must_change_password;
       state.newComments = me.new_comments || 0;
       state.newLikes = me.new_likes || 0;
+      state.newReports = me.new_reports || 0;
     } catch {
       const now = new Date();
       state.today = ymd(now.getFullYear(), now.getMonth() + 1, now.getDate());
