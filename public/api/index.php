@@ -8,5 +8,6 @@ require __DIR__ . '/lib/export.php';
 require __DIR__ . '/lib/images.php';
 require __DIR__ . '/lib/knowledge.php';
 require __DIR__ . '/lib/guide.php';
+require __DIR__ . '/lib/report.php';
 
 handle_request();

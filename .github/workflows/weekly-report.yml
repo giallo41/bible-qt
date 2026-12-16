@@ -1,0 +1,31 @@
+name: Weekly report (주간 묵상 리포트)
+
+# Sunday 00:00 KST = Saturday 15:00 UTC. GitHub may start scheduled runs late, so two
+# later runs follow as a safety net; the server sends each member's week only once, so
+# extra calls do nothing. Site visits on Sunday/Monday also send anything still pending.
+on:
+  schedule:
+    - cron: '0 15 * * 6'
+    - cron: '40 15 * * 6'
+    - cron: '30 17 * * 6'
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-report
+  cancel-in-progress: false
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send due reports
+        run: |
+          for i in $(seq 1 15); do
+            body=$(curl -fsS --max-time 120 -X POST \
+              -H 'X-Requested-With: fetch' -H 'Content-Type: application/json' -d '{}' \
+              'https://bibleqt.org/api/index.php?r=report_cron') || { echo "::error::report_cron call failed"; exit 1; }
+            echo "$body"
+            pending=$(echo "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("pending", 0))')
+            [ "$pending" = "0" ] && break
+            sleep 5
+          done

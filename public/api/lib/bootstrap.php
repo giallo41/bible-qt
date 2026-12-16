@@ -94,7 +94,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 18;
+const SCHEMA_VERSION = 19;
 
 function migrate(PDO $pdo): void
 {
@@ -159,6 +159,9 @@ function migrate(PDO $pdo): void
         if ($version < 18) {
             migrate_v18($pdo);
         }
+        if ($version < 19) {
+            migrate_v19($pdo);
+        }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
     } catch (Throwable $e) {
@@ -220,6 +223,33 @@ function migrate_v12(PDO $pdo): void
             date TEXT NOT NULL,
             done_at TEXT NOT NULL,
             PRIMARY KEY (user_id, date)
+        );
+        SQL);
+}
+
+/**
+ * 주간 묵상 리포트: members an admin chose get a weekly email; report_sends records each
+ * (member, week) once, claimed before sending so no week goes out twice. app_settings keeps
+ * small site-wide values (the report's title and greeting).
+ */
+function migrate_v19(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        ALTER TABLE users ADD COLUMN weekly_report INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE report_sends (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            week TEXT NOT NULL,
+            status TEXT NOT NULL,
+            at TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            html TEXT NOT NULL DEFAULT '',
+            read_at TEXT,
+            PRIMARY KEY (user_id, week)
+        );
+        CREATE TABLE app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         );
         SQL);
 }
