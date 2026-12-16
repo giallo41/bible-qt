@@ -429,7 +429,7 @@
       class: `nav-link${state.view === view ? ' active' : ''}`,
       href,
       'aria-current': state.view === view ? 'page' : null,
-    }, label, fresh ? newMark('nav-new') : null,
+    }, label, fresh ? newMark(count ? 'nav-new nav-new-left' : 'nav-new') : null, // with the bell on the right, NEW sits on the left
     count ? h('span', { class: 'nav-bell', 'aria-label': `새 알림 ${count}개` }, icon('bell'),
       h('span', { class: 'nav-bell-count' }, count > 99 ? '99+' : String(count))) : null);
     if (!state.user) {
@@ -2437,6 +2437,39 @@
   }
 
   // ---------- "내 기록" page ----------
+  /**
+   * Tabs that may not fit (내 기록, 관리 on a phone): ‹ › buttons show when more tabs are hidden on
+   * that side, and the chosen tab is scrolled to the middle so it's always in view.
+   */
+  function scrollTabs(nav) {
+    const old = document.querySelector(`.page-tabs[aria-label="${nav.getAttribute('aria-label')}"]`);
+    const from = old ? old.scrollLeft : 0;
+    const arrow = (dir) => h('button', {
+      class: `tabs-arrow tabs-${dir}`, type: 'button', tabindex: '-1', 'aria-hidden': 'true', hidden: true,
+      onclick: () => nav.scrollBy({ left: (dir === 'left' ? -1 : 1) * nav.clientWidth * 0.7, behavior: 'smooth' }),
+    }, icon(dir));
+    const left = arrow('left');
+    const right = arrow('right');
+    const update = () => {
+      const max = nav.scrollWidth - nav.clientWidth;
+      left.hidden = nav.scrollLeft <= 2;
+      right.hidden = nav.scrollLeft >= max - 2;
+    };
+    nav.addEventListener('scroll', update, { passive: true });
+    if (window.ResizeObserver) new ResizeObserver(update).observe(nav);
+    requestAnimationFrame(() => {
+      if (!nav.isConnected) return;
+      nav.scrollLeft = from; // start where the tabs were, then glide to the chosen one
+      const a = nav.querySelector('a.active');
+      if (a) {
+        const to = Math.max(0, Math.min(nav.scrollWidth - nav.clientWidth, a.offsetLeft - (nav.clientWidth - a.offsetWidth) / 2));
+        if (Math.abs(to - nav.scrollLeft) > 1) nav.scrollTo({ left: to, behavior: old ? 'smooth' : 'auto' });
+      }
+      update();
+    });
+    return h('div', { class: 'tabs-scroll' }, nav, left, right);
+  }
+
   function pageShell(title, subtitle, ...content) {
     replaceKeepingPlayer($('#page'), [h('div', { class: 'page-head' },
       h('h1', null, title), subtitle ? h('p', { class: 'muted' }, subtitle) : null), ...content.filter(Boolean)]);
@@ -2549,7 +2582,7 @@
         onclick: () => { openAccount(); $('#account-dialog').addEventListener('close', () => renderMe(), { once: true }); },
       }, state.mustChangePassword ? '비밀번호 바꾸기' : '계정 관리'),
       h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: logout }, '로그아웃'));
-    pageShell('내 기록', `${state.user.name}님의 QT 여정`, account, tabs, body);
+    pageShell('내 기록', `${state.user.name}님의 QT 여정`, account, scrollTabs(tabs), body);
   }
 
   const loadingCard = () => h('section', { class: 'card', 'aria-busy': 'true' },
@@ -3087,7 +3120,7 @@
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '관리 메뉴' },
       ADMIN_TABS.map(([k, label, href]) => h('a', { href, class: state.admin.tab === k ? 'active' : null, 'aria-current': state.admin.tab === k ? 'page' : null }, label)));
     const subtitle = { members: '회원 계정 관리', hosting: 'Cafe24 호스팅 용량과 트래픽', report: '선택한 회원에게 매주 보내는 묵상 리포트 메일' }[state.admin.tab] || '회원 활동 통계 (관리자 계정 제외)';
-    pageShell('관리', subtitle, tabs, ...content);
+    pageShell('관리', subtitle, scrollTabs(tabs), ...content);
   }
 
   // Counts (num) are for the chosen period; the dates are always as they are.
