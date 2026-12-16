@@ -35,6 +35,8 @@ function handle_request(): void
             'export_highlights' => 'route_export_highlights',
             'knowledge_list' => 'route_knowledge_list',
             'knowledge_book' => 'route_knowledge_book',
+            'guide_list' => 'route_guide_list',
+            'guide_post' => 'route_guide_post',
         ],
         'POST' => [
             'register' => 'route_register',
@@ -51,6 +53,9 @@ function handle_request(): void
             'qt_image_upload' => 'route_qt_image_upload',
             'knowledge_save' => 'route_knowledge_save',
             'knowledge_delete' => 'route_knowledge_delete',
+            'guide_save' => 'route_guide_save',
+            'guide_delete' => 'route_guide_delete',
+            'contact' => 'route_contact',
             'highlight_toggle' => 'route_highlight_toggle',
             'highlight_delete' => 'route_highlight_delete',
             'note_unshare' => 'route_note_unshare',
@@ -1099,14 +1104,18 @@ function site_url(): string
  * The domain's SPF record authorises this server. A staging copy also writes each
  * message to data/mail-outbox-<instance>.log and only really sends to @bibleqt.org.
  */
-function send_mail(string $to, string $subject, string $body): bool
+/** $replyTo: where a reply goes (a checked address; otherwise MAIL_FROM). */
+function send_mail(string $to, string $subject, string $body, ?string $replyTo = null): bool
 {
     if (!filter_var($to, FILTER_VALIDATE_EMAIL) || preg_match('/[\r\n]/', $to)) {
         return false;
     }
+    if ($replyTo === null || !filter_var($replyTo, FILTER_VALIDATE_EMAIL) || preg_match('/[\r\n]/', $replyTo)) {
+        $replyTo = MAIL_FROM;
+    }
     $headers = implode("\r\n", [
         'From: ' . MAIL_FROM_NAME . ' <' . MAIL_FROM . '>',
-        'Reply-To: ' . MAIL_FROM,
+        'Reply-To: ' . $replyTo,
         'Date: ' . date('r'),
         'Message-ID: <' . bin2hex(random_bytes(12)) . '@bibleqt.org>',
         'MIME-Version: 1.0',
