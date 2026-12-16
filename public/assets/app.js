@@ -3896,7 +3896,9 @@
       sendBtn.disabled = true;
       try {
         const r = await api('admin_report_test', { body: { id: st.reportUser, week: st.reportWeek, to: toInput.value } });
-        toast(`${r.to}(으)로 테스트 메일을 보냈어요.`);
+        toast(r.inbox ? `${r.to}(으)로 테스트 메일을 보냈고, ${r.name}님의 메시지 수신함에도 넣었어요.`
+          : `${r.to}(으)로 테스트 메일을 보냈어요. ${r.name}님의 수신함에는 이미 그 주 리포트가 있어요.`);
+        if (r.inbox && Number(st.reportUser) === state.user.id) refreshAlerts();
       } catch (ex) {
         toast(ex.message);
       } finally {
@@ -3937,7 +3939,7 @@
         h('div', { class: 'report-test' },
           h('label', { class: 'muted small' }, '테스트 메일 받을 주소'),
           h('div', { class: 'report-test-row' }, toInput, sendBtn)),
-        h('p', { class: 'muted small' }, '테스트 메일은 제목에 [테스트]가 붙고, 실제 발송 기록에는 남지 않아요.')),
+        h('p', { class: 'muted small' }, '테스트 메일은 제목에 [테스트]가 붙고, 고른 회원의 메시지 수신함에도 [테스트]로 들어가요. 실제 발송 기록에는 남지 않고, 그 주의 실제 리포트가 나가면 그것으로 바뀌어요.')),
     ];
   }
 

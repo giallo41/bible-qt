@@ -510,14 +510,19 @@ function report_run(int $limit = REPORT_BATCH, ?string $today = null): array
     $pending = function () use ($db, $from): array {
         $st = $db->prepare(<<<'SQL'
             SELECT id, name, email FROM users
-            WHERE weekly_report = 1 AND id NOT IN (SELECT user_id FROM report_sends WHERE week = ?)
+            WHERE weekly_report = 1 AND id NOT IN (SELECT user_id FROM report_sends WHERE week = ? AND status <> 'test')
             ORDER BY id
             SQL);
         $st->execute([$from]);
         return $st->fetchAll();
     };
     foreach (array_slice($pending(), 0, $limit) as $u) {
-        $claim = $db->prepare("INSERT OR IGNORE INTO report_sends (user_id, week, status, at) VALUES (?, ?, 'sending', ?)");
+        // A test copy in the inbox gives way to the real report; a real claim never does.
+        $claim = $db->prepare(<<<'SQL'
+            INSERT INTO report_sends (user_id, week, status, at) VALUES (?, ?, 'sending', ?)
+            ON CONFLICT (user_id, week) DO UPDATE SET status = 'sending', at = excluded.at, read_at = NULL
+            WHERE report_sends.status = 'test'
+            SQL);
         $claim->execute([$u['id'], $from, now()]);
         if ($claim->rowCount() === 0) {
             continue; // another trigger has it
@@ -569,9 +574,9 @@ function route_admin_report(): void
     $db = db();
     $members = $db->query(<<<'SQL'
         SELECT u.id, u.name, u.email, u.is_admin, u.weekly_report, u.last_seen_at,
-            (SELECT s.week FROM report_sends s WHERE s.user_id = u.id ORDER BY s.week DESC LIMIT 1) AS last_week,
-            (SELECT s.status FROM report_sends s WHERE s.user_id = u.id ORDER BY s.week DESC LIMIT 1) AS last_status,
-            (SELECT s.at FROM report_sends s WHERE s.user_id = u.id ORDER BY s.week DESC LIMIT 1) AS last_at
+            (SELECT s.week FROM report_sends s WHERE s.user_id = u.id AND s.status <> 'test' ORDER BY s.week DESC LIMIT 1) AS last_week,
+            (SELECT s.status FROM report_sends s WHERE s.user_id = u.id AND s.status <> 'test' ORDER BY s.week DESC LIMIT 1) AS last_status,
+            (SELECT s.at FROM report_sends s WHERE s.user_id = u.id AND s.status <> 'test' ORDER BY s.week DESC LIMIT 1) AS last_at
         FROM users u ORDER BY u.weekly_report DESC, u.is_admin DESC, u.name COLLATE NOCASE
         SQL)->fetchAll();
     $next = (new DateTimeImmutable(report_week_sunday(server_today())))->modify('+7 days')->format('Y-m-d');
@@ -657,10 +662,19 @@ function route_admin_report_test(): void
     }
     rate_limit('report_test', (string) $admin['id'], REPORT_TEST_HOURLY, 3600, '테스트 메일은 1시간에 ' . REPORT_TEST_HOURLY . '번까지 보낼 수 있어요.');
     [$from, $wto] = report_range(report_which());
-    if (!report_send($u, $from, $wto, $to, true)) {
+    $built = report_build($u, $from, $wto);
+    if (!report_send($u, $from, $wto, $to, true, $built)) {
         fail('메일을 보내지 못했어요. 잠시 후 다시 시도해 주세요.', 502);
     }
-    json_out(['ok' => true, 'to' => $to]);
+    // The member's 메시지 수신함 gets the test copy too (marked 테스트), so the whole flow can be
+    // checked. It never replaces a real report of that week, and the real one replaces it.
+    $st = db()->prepare(<<<'SQL'
+        INSERT INTO report_sends (user_id, week, status, at, title, html, read_at) VALUES (?, ?, 'test', ?, ?, ?, NULL)
+        ON CONFLICT (user_id, week) DO UPDATE SET at = excluded.at, title = excluded.title, html = excluded.html, read_at = NULL
+        WHERE report_sends.status = 'test'
+        SQL);
+    $st->execute([$u['id'], $from, now(), '[테스트] ' . report_inbox_title($u), report_html($u, $built[0], $built[1], true, true)]);
+    json_out(['ok' => true, 'to' => $to, 'inbox' => $st->rowCount() > 0, 'name' => $u['name']]);
 }
 
 // ---------- 내 기록 > 메시지 수신함 ----------
