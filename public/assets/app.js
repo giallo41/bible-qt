@@ -20,7 +20,7 @@
   const state = {
     user: null,
     today: '',
-    view: 'day', // 'day' | 'bible' | 'me' | 'admin'
+    view: 'day', // 'day' | 'guide' | 'plan' | 'bible' | 'me' | 'admin'
     selected: '',
     viewYM: '',
     month: null, // { ym, qt:Set, checked:Set, completed, streak }
@@ -49,6 +49,7 @@
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, hosting: null, error: '', sort: { key: 'last_seen_at', dir: -1 },
       period: { key: '30', from: '', to: '' }, periodLoading: false, customOpen: false }, // 사용자별 활동 기간
     kb: { list: null, listTried: false, recentBooks: new Set(), book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
+    guide: { list: null, id: 0, posts: {}, error: '' }, // 이용 안내
     plan: { book: 0, date: '', query: '', days: null, books: null, done: {}, item: {}, taken: {}, error: '' }, // 권별 QT
     guestDays: 7, // days a visitor who isn't signed in can read (server says how many)
     mustChangePassword: false, // signed in with a temporary password (emailed or from an admin)
@@ -165,6 +166,7 @@
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/>',
     book: '<path d="M12 6.5C10 5 7 4.6 3.5 5v13c3.5-.4 6.5.1 8.5 1.5 2-1.4 5-1.9 8.5-1.5V5C17 4.6 14 5 12 6.5zM12 6.5v13"/>',
     comment: '<path d="M20 11.5a7.5 7 0 01-10.6 6.4L4.5 19.5l1.4-3.9A7 7 0 014.5 11.5a7.5 7 0 0115.5 0z"/>',
+    mail: '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4 7l8 6 8-6"/>',
     bell: '<path d="M6 16.5V11a6 6 0 0112 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 004 0"/>',
     heart: '<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0112 7.2a4.3 4.3 0 017.5 2.6C19.5 15.4 12 20 12 20z"/>',
   };
@@ -313,6 +315,12 @@
   // #bible, #bible/<1-66>[/<post id>] -> 성경 지식 (book list / a book's newest or given post)
   function route() {
     const hash = decodeURIComponent(location.hash.slice(1));
+    if (hash === 'guide' || hash.startsWith('guide/')) {
+      const [, id = ''] = hash.split('/');
+      showPage('guide');
+      openGuide(/^\d{1,9}$/.test(id) ? Number(id) : 0);
+      return;
+    }
     if (hash === 'plan' || hash.startsWith('plan/')) {
       const [, b = '', d = ''] = hash.split('/');
       const n = /^\d{1,2}$/.test(b) && Number(b) >= 1 && Number(b) <= 66 ? Number(b) : 0;
@@ -358,7 +366,7 @@
     else renderCalendar();
     loadDay(date);
     if (state.scrollToDay && window.matchMedia('(max-width: 959px)').matches) {
-      const top = $('#day').getBoundingClientRect().top + window.scrollY - 64;
+      const top = $('#day').getBoundingClientRect().top + window.scrollY - ($('.topbar')?.offsetHeight ?? 56) - 8;
       window.scrollTo({ top, behavior: 'smooth' });
     }
     state.scrollToDay = false;
@@ -399,6 +407,7 @@
   function reloadCurrent() {
     if (state.view === 'me') { resetUserCaches(); openMe(state.me.tab); }
     else if (state.view === 'bible') { resetUserCaches(); openBible(state.kb.book, state.kb.post); }
+    else if (state.view === 'guide') openGuide(state.guide.id);
     else if (state.view === 'plan') { resetUserCaches(); openPlan(state.plan.book, state.plan.date); }
     else if (state.view === 'admin') { resetUserCaches(); openAdmin(state.admin.tab); }
     else if (!canView(state.selected)) go(state.today);
@@ -419,6 +428,7 @@
       el.replaceChildren(
         h('nav', { class: 'nav', 'aria-label': '메뉴' },
           navLink(`#${state.today}`, '오늘 QT', 'day'),
+          navLink('#guide', '이용 안내', 'guide', guideNewCount() > 0),
           navLink('#plan', '권별 QT', 'plan'),
           navLink('#bible', '성경 지식', 'bible')),
         h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => openAuth('login') }, '로그인'));
@@ -427,6 +437,7 @@
     el.replaceChildren(
       h('nav', { class: 'nav', 'aria-label': '메뉴' },
         navLink(`#${state.today}`, '오늘 QT', 'day'),
+        navLink('#guide', '이용 안내', 'guide', guideNewCount() > 0),
         navLink('#plan', '권별 QT', 'plan'),
         navLink('#bible', '성경 지식', 'bible', kbNewBooks().length > 0),
         navLink(state.newLikes ? '#me/notes' : state.newComments ? '#me/comments' : '#me', '내 기록', 'me', false,
@@ -553,6 +564,7 @@
     if (state.view === 'day') renderDay();
     else if (state.view === 'plan') renderPlan();
     else if (state.view === 'bible') renderBible();
+    else if (state.view === 'guide') renderGuide();
     else if (state.view === 'me') renderMe();
     else if (state.view === 'admin') renderAdmin();
   }
@@ -1923,6 +1935,248 @@
   }
 
   const collectKbForm = (form) => Object.fromEntries(KB_FIELDS.map((f) => [f, form.elements[f].value]));
+
+  // ---------- 이용 안내 (board) + 문의 ----------
+  // Anyone can read; admins write. NEW: a post from the last GUIDE_NEW_DAYS days not yet
+  // opened in this browser (visitors who aren't signed in read it too, so it's kept here).
+  const GUIDE_NEW_DAYS = 7;
+  const GUIDE_READ_KEY = 'bqt_guide_read';
+  const GUIDE_DRAFT_PREFIX = 'bibleqt:guide-draft:';
+  const GUIDE_FIELDS = ['title', 'content'];
+  const CONTACT_EMAIL = 'noah@bibleqt.org';
+
+  function guideRead() {
+    try { return new Set(JSON.parse(localStorage.getItem(GUIDE_READ_KEY) || '[]')); } catch { return new Set(); }
+  }
+  function markGuideRead(id) {
+    const read = guideRead();
+    if (read.has(id)) return;
+    read.add(id);
+    try { localStorage.setItem(GUIDE_READ_KEY, JSON.stringify([...read].slice(-300))); } catch { /* private mode */ }
+    renderAccount();
+  }
+  /** A post counts as new for GUIDE_NEW_DAYS days (by the viewer's clock, from its KST stamp). */
+  const guideFresh = (p) => Date.now() - Date.parse(`${p.created_at.replace(' ', 'T')}+09:00`) < GUIDE_NEW_DAYS * 86400000;
+  function guideIsNew(p, read = guideRead()) { return guideFresh(p) && !read.has(p.id); }
+  function guideNewCount() {
+    if (!state.guide.list) return 0;
+    const read = guideRead();
+    return state.guide.list.filter((p) => guideIsNew(p, read)).length;
+  }
+
+  async function loadGuideList() {
+    const data = await api('guide_list');
+    state.guide.list = data.posts;
+  }
+  /** Start-up and return visits: the tab's NEW mark. */
+  async function refreshGuideNew() {
+    try { await loadGuideList(); } catch { return; }
+    renderAccount();
+    if (state.view === 'guide') renderGuide();
+  }
+
+  async function openGuide(id = 0) {
+    const moved = state.guide.id !== id;
+    state.guide.id = id;
+    if (moved && state.view === 'guide') window.scrollTo(0, 0);
+    renderGuide();
+    try {
+      const [, one] = await Promise.all([loadGuideList(), id ? api('guide_post', { params: { id } }) : null]);
+      if (id) {
+        state.guide.posts[id] = one.post;
+        markGuideRead(id);
+      }
+      state.guide.error = '';
+    } catch (e) {
+      state.guide.error = e.message;
+      if (id) delete state.guide.posts[id];
+    }
+    renderAccount();
+    if (state.view === 'guide' && state.guide.id === id) renderGuide();
+  }
+
+  function renderGuide() {
+    if (state.view !== 'guide') return;
+    const { id, list, error } = state.guide;
+    const admin = !!state.user?.is_admin;
+    const back = h('div', { class: 'kb-nav' }, h('a', { class: 'kb-back', href: '#guide' }, icon('left'), '목록'));
+    if (id) {
+      const post = state.guide.posts[id];
+      if (!post) {
+        pageShell('이용 안내', null, back, error
+          ? h('section', { class: 'card empty-state' }, h('p', null, error),
+            h('button', { class: 'btn', type: 'button', onclick: () => openGuide(id) }, '다시 시도'))
+          : loadingCard(), contactCard());
+        return;
+      }
+      const edited = post.updated_at.slice(0, 10) !== post.created_at.slice(0, 10);
+      pageShell('이용 안내', null, back,
+        h('article', { class: 'card kb-article guide-article', 'aria-labelledby': `guide-post-${post.id}` },
+          h('div', { class: 'kb-post-head' },
+            h('div', { class: 'card-label' }, post.pinned ? '고정 글' : '안내'),
+            admin ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openGuideEditor(post) }, '편집') : null),
+          h('h2', { class: 'kb-post-title', id: `guide-post-${post.id}` }, post.title),
+          h('p', { class: 'muted small kb-post-date' }, formatLongDate(post.created_at), edited ? ` · ${formatDateShort(post.updated_at)} 수정` : null),
+          h('div', { class: 'kb-content commentary md' }, renderMarkdown(post.content))),
+        guideListCard(list, id),
+        contactCard());
+      return;
+    }
+    const bar = admin ? h('div', { class: 'admin-bar' },
+      h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => openGuideEditor(null) }, '새 글 쓰기')) : null;
+    let body;
+    if (list) body = guideListCard(list, 0);
+    else if (error) {
+      body = h('section', { class: 'card empty-state' }, h('p', null, error),
+        h('button', { class: 'btn', type: 'button', onclick: () => openGuide(0) }, '다시 시도'));
+    } else body = loadingCard();
+    pageShell('이용 안내', 'BibleQT 사용법과 소식', bar, body, contactCard());
+  }
+
+  /** The board: pinned first, then newest. Under a post, the others with the open one marked. */
+  function guideListCard(list, currentId) {
+    if (!list) return null;
+    const read = guideRead();
+    if (!list.length) {
+      return h('section', { class: 'card empty-state' }, h('p', null, '아직 올라온 안내가 없어요.'));
+    }
+    return h('section', { class: 'card kb-list guide-list', 'aria-label': '이용 안내 글 목록' },
+      currentId ? h('div', { class: 'card-label' }, `전체 글 ${list.length}개`) : null,
+      h('ul', null, list.map((p) => {
+        const current = p.id === currentId;
+        return h('li', null, h('a', {
+          class: `kb-row${current ? ' current' : ''}`,
+          href: `#guide/${p.id}`,
+          'aria-current': current ? 'page' : null,
+        },
+        p.pinned ? h('span', { class: 'guide-pin' }, '고정') : null,
+        h('span', { class: 'kb-row-title' }, p.title),
+        guideIsNew(p, read) ? newMark('row-new') : null,
+        h('span', { class: 'kb-row-date' }, formatDateShort(p.created_at))));
+      })));
+  }
+
+  function openGuideEditor(post) {
+    const dlg = $('#guide-dialog');
+    const key = GUIDE_DRAFT_PREFIX + (post ? `post:${post.id}` : 'new');
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const pin = h('input', { type: 'checkbox', name: 'pinned', checked: !!post?.pinned });
+    const form = h('form', { class: 'form' },
+      field('제목', h('input', { type: 'text', name: 'title', maxlength: 120, value: post?.title || '', required: true, placeholder: '예: 처음 오신 분을 위한 BibleQT 사용법' })),
+      commentaryField(post?.content || '', { name: 'content', id: 'f-guide-content', label: '내용', tall: 'tall kb-tall', hint: COMMENTARY_HINT }),
+      h('label', { class: 'check-row' }, pin, ' 목록 맨 위에 고정'),
+      err);
+    const save = h('button', { class: 'btn btn-primary', type: 'submit' }, post ? '저장' : '올리기');
+    const cancelBtn = h('button', { class: 'btn', type: 'button' }, '취소');
+    form.append(h('div', { class: 'form-actions' },
+      post ? h('button', {
+        class: 'btn btn-danger', type: 'button',
+        onclick: () => { if (confirm(`"${post.title}" 글을 삭제할까요?`)) submit('guide_delete', { id: post.id }); },
+      }, '삭제') : null,
+      h('span', { class: 'spacer' }), cancelBtn, save));
+    const collect = () => ({ ...Object.fromEntries(GUIDE_FIELDS.map((f) => [f, form.elements[f].value])), pinned: pin.checked });
+
+    async function submit(route, body) {
+      err.textContent = '';
+      save.disabled = true;
+      try {
+        const data = await api(route, { body });
+        clearDraft(key);
+        dlg.close();
+        toast(route === 'guide_delete' ? '삭제했어요.' : (post ? '저장했어요.' : '글을 올렸어요.'));
+        if (route === 'guide_delete') { delete state.guide.posts[post.id]; location.hash = 'guide'; return; }
+        state.guide.posts[data.post.id] = data.post;
+        if (location.hash.slice(1) === `guide/${data.post.id}`) openGuide(data.post.id);
+        else location.hash = `guide/${data.post.id}`;
+      } catch (ex) {
+        err.textContent = ex.message;
+      } finally {
+        save.disabled = false;
+      }
+    }
+    form.addEventListener('submit', (e) => { e.preventDefault(); submit('guide_save', { id: post?.id ?? null, ...collect() }); });
+
+    // Unsaved typing is kept in this browser, like the other editors.
+    const original = { title: post?.title || '', content: post?.content || '' };
+    const same = (a, b) => GUIDE_FIELDS.every((f) => (a?.[f] ?? '').trim() === (b?.[f] ?? '').trim());
+    const draft = readDraft(key);
+    const notice = h('div', { class: 'draft-notice', role: 'status', hidden: true });
+    if (draft && !same(draft.values, original)) {
+      for (const f of GUIDE_FIELDS) form.elements[f].value = draft.values[f] ?? '';
+      form.dispatchEvent(new Event('md-refresh'));
+      notice.append(h('span', null, h('strong', null, '저장하지 않은 작성 내용을 불러왔어요.'), ` (${formatStamp(stampOf(draft.at))})`),
+        h('button', {
+          class: 'btn btn-sm', type: 'button',
+          onclick: () => {
+            if (!confirm('불러온 작성 내용을 지울까요?')) return;
+            for (const f of GUIDE_FIELDS) form.elements[f].value = original[f];
+            form.dispatchEvent(new Event('md-refresh'));
+            clearDraft(key);
+            notice.hidden = true;
+          },
+        }, post ? '저장된 내용으로 되돌리기' : '지우고 새로 쓰기'));
+      notice.hidden = false;
+    }
+    form.addEventListener('input', () => {
+      const values = collect();
+      if (same(values, original)) clearDraft(key); else writeDraft(key, { values, base: original, at: Date.now() });
+    });
+    cancelBtn.onclick = () => {
+      if (readDraft(key) && !confirm('작성 중인 내용을 버리고 닫을까요?')) return;
+      clearDraft(key);
+      dlg.close();
+    };
+    dlg.onclose = () => {
+      if (readDraft(key)) toast('작성 중인 내용은 임시 저장했어요. 다시 열면 이어서 쓸 수 있어요.');
+      dlg.onclose = null;
+    };
+    dlg.setAttribute('data-sticky', '');
+    dlg.replaceChildren(h('div', { class: 'dialog-body' },
+      h('div', { class: 'dialog-head' }, h('h2', null, post ? '이용 안내 · 글 편집' : '이용 안내 · 새 글'), closeButton(dlg)),
+      notice, form));
+    dlg.showModal();
+  }
+
+  /** 문의하기: sent to CONTACT_EMAIL from the site; a reply goes back to the email given here. */
+  function contactCard() {
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const done = h('p', { class: 'contact-done', role: 'status', hidden: true });
+    const msg = h('textarea', { name: 'message', id: 'f-contact-message', rows: 5, maxlength: 3000, required: true, placeholder: '궁금한 점이나 불편한 점, 제안을 자유롭게 적어 주세요.' });
+    const send = h('button', { class: 'btn btn-primary', type: 'submit' }, '문의 보내기');
+    const form = h('form', { class: 'form contact-form' },
+      h('div', { class: 'contact-row' },
+        field('이름 (선택)', h('input', { type: 'text', name: 'name', id: 'f-contact-name', maxlength: 30, value: state.user?.name || '', autocomplete: 'name' })),
+        field('답장 받을 이메일', h('input', { type: 'email', name: 'email', id: 'f-contact-email', maxlength: 254, required: true, value: state.user?.email || '', autocomplete: 'email' }))),
+      field('제목 (선택)', h('input', { type: 'text', name: 'subject', id: 'f-contact-subject', maxlength: 100 })),
+      field('문의 내용', msg),
+      // Hidden from people (and screen readers); bots that fill every field get skipped.
+      h('div', { class: 'hp-field', 'aria-hidden': 'true' },
+        h('label', null, '웹사이트', h('input', { type: 'text', name: 'website', tabindex: '-1', autocomplete: 'off' }))),
+      err,
+      h('div', { class: 'form-actions' },
+        h('a', { class: 'muted small', href: `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent('[BibleQT 문의] ')}` }, `메일 앱으로 직접 보내기: ${CONTACT_EMAIL}`),
+        h('span', { class: 'spacer' }), send));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.textContent = '';
+      send.disabled = true;
+      const f = form.elements;
+      try {
+        await api('contact', { body: { name: f.name.value, email: f.email.value, subject: f.subject.value, message: f.message.value, website: f.website.value } });
+        form.hidden = true;
+        done.replaceChildren(h('strong', null, '문의를 보냈어요. 감사합니다!'), ` 답장은 ${f.email.value}(으)로 드릴게요.`);
+        done.hidden = false;
+      } catch (ex) {
+        err.textContent = ex.message;
+      } finally {
+        send.disabled = false;
+      }
+    });
+    return h('section', { class: 'card contact-card', id: 'contact', 'aria-labelledby': 'contact-title' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', id: 'contact-title' }, icon('mail'), '문의하기')),
+      h('p', { class: 'muted small' }, `보내 주신 문의는 ${CONTACT_EMAIL}(으)로 전달돼요.`),
+      form, done);
+  }
 
   // ---------- 권별 QT (QT by book, at the member's own pace) ----------
   // Reuses the daily QT entries (qt_days), grouped by the book their reference names.
@@ -4055,7 +4309,7 @@
 
   // ---------- boot ----------
   async function init() {
-    ['#auth-dialog', '#qt-dialog', '#kb-dialog', '#user-dialog', '#account-dialog', '#member-dialog'].forEach((s) => setupDialog($(s)));
+    ['#auth-dialog', '#qt-dialog', '#kb-dialog', '#guide-dialog', '#user-dialog', '#account-dialog', '#member-dialog'].forEach((s) => setupDialog($(s)));
     try {
       const me = await api('me');
       state.user = me.user;
@@ -4071,6 +4325,7 @@
     renderAccount();
     window.addEventListener('hashchange', route);
     route();
+    refreshGuideNew();
     refreshKbNew();
     trackVisit();
     scheduleMidnight();

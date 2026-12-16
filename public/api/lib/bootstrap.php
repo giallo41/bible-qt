@@ -94,7 +94,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 17;
+const SCHEMA_VERSION = 18;
 
 function migrate(PDO $pdo): void
 {
@@ -155,6 +155,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 17) {
             migrate_v17($pdo);
+        }
+        if ($version < 18) {
+            migrate_v18($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -218,6 +221,23 @@ function migrate_v12(PDO $pdo): void
             done_at TEXT NOT NULL,
             PRIMARY KEY (user_id, date)
         );
+        SQL);
+}
+
+/** 이용 안내: a board anyone can read and admins write; pinned posts stay on top. */
+function migrate_v18(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE guide_posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            created_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+        );
+        CREATE INDEX guide_posts_order ON guide_posts(pinned, created_at);
         SQL);
 }
 

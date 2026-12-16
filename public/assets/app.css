@@ -506,9 +506,31 @@ textarea:focus, input:focus { outline: none; border-color: var(--primary); box-s
   .account .logout-btn { display: none; }
   .account .btn-ghost { padding: 0 8px; }
 }
-@media (max-width: 479px) {
-  .brand > span:last-child { display: none; }
-  .nav-link { padding: 6px 8px; font-size: .84rem; }
+/* Phones and narrow tablets: two rows. Brand + account on top; the menu gets its own
+   full-width row so every tab (up to six for an admin) shows without hiding any. */
+@media (max-width: 819px) {
+  .topbar-inner { height: auto; flex-wrap: wrap; column-gap: 8px; row-gap: 0; }
+  .brand { height: 50px; }
+  .account { display: contents; }
+  .account > :nth-child(2) { margin-left: auto; }
+  .nav {
+    order: 3;
+    justify-content: space-between;
+    gap: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin: 0 -6px;
+    padding: 8px 6px 8px; /* room above for the NEW / bell badges */
+    width: calc(100% + 12px);
+    border-top: 1px solid var(--line);
+  }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav-link { padding: 6px 9px; font-size: .86rem; }
+  .kb-content h3, .kb-content h4, .kb-content h5 { scroll-margin-top: 116px; }
+}
+@media (max-width: 400px) {
+  .nav-link { padding: 6px 6px; font-size: .82rem; letter-spacing: -.02em; }
+  .nav-bell { right: -6px; }
 }
 
 .page-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
@@ -516,9 +538,10 @@ body[data-view="day"] #page { display: none; }
 body[data-view="me"] .cal-col, body[data-view="me"] #day,
 body[data-view="plan"] .cal-col, body[data-view="plan"] #day,
 body[data-view="bible"] .cal-col, body[data-view="bible"] #day,
-body[data-view="admin"] .cal-col, body[data-view="admin"] #day { display: none; }
+body[data-view="admin"] .cal-col, body[data-view="admin"] #day,
+body[data-view="guide"] .cal-col, body[data-view="guide"] #day { display: none; }
 @media (min-width: 960px) {
-  body[data-view="me"] .layout, body[data-view="plan"] .layout, body[data-view="bible"] .layout, body[data-view="admin"] .layout { grid-template-columns: minmax(0, 1fr); }
+  body[data-view="me"] .layout, body[data-view="plan"] .layout, body[data-view="bible"] .layout, body[data-view="admin"] .layout, body[data-view="guide"] .layout { grid-template-columns: minmax(0, 1fr); }
 }
 .page-head h1 { font-size: clamp(1.3rem, 2vw + .8rem, 1.75rem); font-weight: 700; letter-spacing: -.02em; }
 .page-head p { margin-top: 2px; }
@@ -1562,3 +1585,21 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
 .usage-part-bar { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
 .usage-part-bar > span { display: block; height: 100%; background: color-mix(in srgb, var(--primary) 70%, transparent); }
 .usage-parts strong { font-variant-numeric: tabular-nums; text-align: right; min-width: 56px; }
+
+/* ---------- 이용 안내 + 문의 ---------- */
+body[data-view="guide"] #page { max-width: 860px; width: 100%; margin-inline: auto; }
+.guide-pin {
+  flex: none; font-size: .7rem; font-weight: 700; color: var(--primary);
+  background: var(--primary-soft); border-radius: 999px; padding: 1px 7px;
+}
+.guide-list .kb-row-title { white-space: normal; }
+.check-row { display: inline-flex; align-items: center; gap: 6px; font-size: .9rem; cursor: pointer; }
+.check-row input { width: auto; margin: 0; }
+.contact-card .card-title .icon { width: 18px; height: 18px; margin-right: 6px; vertical-align: -3px; }
+.contact-card > .muted { margin: -6px 0 12px; }
+.contact-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 559px) { .contact-row { grid-template-columns: minmax(0, 1fr); } }
+.contact-form .form-actions { flex-wrap: wrap; align-items: center; }
+.contact-form .form-actions a { overflow-wrap: anywhere; }
+.contact-done { margin: 0; padding: 14px 16px; border-radius: 12px; background: var(--primary-soft); line-height: 1.6; }
+.hp-field { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
