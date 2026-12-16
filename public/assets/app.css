@@ -545,7 +545,18 @@ body[data-view="guide"] .cal-col, body[data-view="guide"] #day { display: none; 
 }
 .page-head h1 { font-size: clamp(1.3rem, 2vw + .8rem, 1.75rem); font-weight: 700; letter-spacing: -.02em; }
 .page-head p { margin-top: 2px; }
-.page-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.page-tabs { display: flex; position: relative; gap: 4px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.page-tabs::-webkit-scrollbar { display: none; }
+/* ‹ › over the tab row's ends when more tabs are hidden that way (see scrollTabs) */
+.tabs-scroll { position: relative; }
+.tabs-arrow {
+  position: absolute; top: 0; bottom: 1px; width: 44px; z-index: 1;
+  display: flex; align-items: center; padding: 0; border: 0; cursor: pointer; color: var(--text);
+}
+.tabs-arrow[hidden] { display: none; }
+.tabs-arrow svg { width: 26px; height: 26px; padding: 4px; border-radius: 50%; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
+.tabs-left { left: 0; justify-content: flex-start; background: linear-gradient(to right, var(--bg) 45%, transparent); }
+.tabs-right { right: 0; justify-content: flex-end; background: linear-gradient(to left, var(--bg) 45%, transparent); }
 .page-tabs a {
   padding: 10px 14px;
   color: var(--muted);
@@ -555,7 +566,8 @@ body[data-view="guide"] .cal-col, body[data-view="guide"] #day { display: none; 
   margin-bottom: -1px;
   white-space: nowrap;
 }
-.page-tabs a.active { color: var(--text); border-bottom-color: var(--primary); }
+.page-tabs a { border-radius: 10px 10px 0 0; }
+.page-tabs a.active { color: var(--primary); background: var(--primary-soft); border-bottom: 3px solid var(--primary); font-weight: 700; }
 
 .stack { display: flex; flex-direction: column; gap: 16px; }
 .small { font-size: .8rem; }
@@ -1528,6 +1540,7 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
   pointer-events: none;
 }
 .nav-bell .icon { width: 10px; height: 10px; stroke-width: 2.6; }
+.nav-new.nav-new-left { right: auto; left: -4px; }
 .react-marks { display: inline-flex; gap: 6px; }
 .react-new {
   display: inline-flex;
