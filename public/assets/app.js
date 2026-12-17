@@ -2947,12 +2947,16 @@
       });
       requestAnimationFrame(() => { if (body.scrollHeight > body.clientHeight + 2) more.hidden = false; });
     }
+    // Title: the passage and the day it was written ("레위기 1, 2장 - 2026. 12. 17. (목)").
+    const written = n.created_at.slice(0, 10);
+    const day = h('span', { class: 'nowrap' }, formatFullDay(written)); // the date never splits over two lines
     return h('li', { class: `note-card kind-card-${n.kind}` },
+      h('a', { class: 'note-card-title', href: noteHref(n) }, n.reference ? `${n.reference} - ` : null, day),
       h('div', { class: 'note-card-head' },
         h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
-        h('a', { class: 'note-card-date', href: noteHref(n) }, formatFullDay(n.date)),
+        // The QT it belongs to, when that isn't the day it was written.
+        n.date !== written ? h('span', { class: 'muted small' }, `${formatDay(n.date)} QT`) : null,
         reactionMarks(n)),
-      n.reference ? h('div', { class: 'muted small note-card-ref' }, n.reference) : null,
       body,
       more,
       h('div', { class: 'note-meta note-card-foot' },

@@ -1670,7 +1670,7 @@ function route_my_notes(): void
         $sql .= ' AND n.kind = :kind';
         $params[':kind'] = $kind;
     }
-    $sql .= ' ORDER BY n.date DESC, n.created_at DESC, n.id DESC LIMIT :limit OFFSET :offset';
+    $sql .= ' ORDER BY n.created_at DESC, n.id DESC LIMIT :limit OFFSET :offset'; // newest written first
     $params[':limit'] = $limit + 1;
     $params[':offset'] = $offset;
     $st = db()->prepare($sql);
