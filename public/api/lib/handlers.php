@@ -1679,7 +1679,11 @@ function route_my_notes(): void
     }
     $st->execute();
     $rows = $st->fetchAll();
-    $out = ['notes' => array_map($shape, array_slice($rows, 0, $limit)), 'has_more' => count($rows) > $limit];
+    // How many in all (this filter): the web list shows page numbers.
+    $cnt = db()->prepare('SELECT COUNT(*) FROM notes WHERE user_id = ?' . (isset($params[':kind']) ? ' AND kind = ?' : ''));
+    $cnt->execute(isset($params[':kind']) ? [$uid, $params[':kind']] : [$uid]);
+    $out = ['notes' => array_map($shape, array_slice($rows, 0, $limit)), 'has_more' => count($rows) > $limit,
+        'total' => (int) $cnt->fetchColumn(), 'page_size' => $limit];
     if ($offset === 0) {
         // Every note (any kind, any page) with something new, latest reaction first: shown on top,
         // since the plain list is by date and filtered. Opening the list marks the hearts seen

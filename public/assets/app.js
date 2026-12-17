@@ -2506,16 +2506,33 @@
     if (state.view === 'me' && state.me.tab === tab) renderMe();
   }
 
-  async function loadMyNotes(reset, keepReacted = false) {
-    const offset = reset ? 0 : state.me.notes.length;
+  /**
+   * 묵상·감사 기록: on the web one page of cards at a time (`page`, numbered 1, 2, 3 …);
+   * on a phone the cards keep coming as you scroll (`reset` starts over, otherwise the next 20).
+   */
+  async function loadMyNotes(reset, keepReacted = false, page = 0) {
+    const size = state.me.notesPageSize || 20;
+    const offset = page ? (page - 1) * size : reset ? 0 : state.me.notes.length;
     const params = { offset };
     if (state.me.notesKind) params.kind = state.me.notesKind;
     const data = await api('my_notes', { params });
-    state.me.notes = reset ? data.notes : [...state.me.notes, ...data.notes];
+    state.me.notes = reset || page ? data.notes : [...state.me.notes, ...data.notes];
     state.me.notesMore = data.has_more;
-    if (reset && !keepReacted) state.me.reacted = data.reacted || [];
-    if (reset) setAlerts({ likes: 0 });
+    state.me.notesTotal = data.total ?? state.me.notes.length;
+    state.me.notesPageSize = data.page_size || size;
+    if (reset || page) state.me.notesPage = page || 1;
+    if (offset === 0 && !keepReacted) state.me.reacted = data.reacted || [];
+    if (offset === 0) setAlerts({ likes: 0 });
   }
+
+  const PHONE = window.matchMedia('(max-width: 639px)');
+  // Crossing between phone and web layouts: start the list over in the new way.
+  PHONE.addEventListener?.('change', async () => {
+    if (state.view !== 'me' || state.me.tab !== 'notes' || !state.me.notes) return;
+    try { await loadMyNotes(true, true); } catch { /* keep what is shown */ }
+    renderMe();
+  });
+  let notesObserver = null;
 
   async function loadMyComments(reset) {
     const offset = reset ? 0 : state.me.comments.length;
@@ -2867,19 +2884,11 @@
         },
       }, label)));
     const notes = state.me.notes;
-    const list = notes.length
-      ? h('ul', { class: 'history' }, notes.map((n) => h('li', { class: 'history-item' },
-        h('div', { class: 'history-head' },
-          h('a', { class: 'history-date', href: noteHref(n) }, formatFullDay(n.date)),
-          n.reference ? h('span', { class: 'muted' }, n.reference) : null),
-        h('div', { class: 'note-meta' },
-          h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
-          visibilityBadge(n.is_public, n.date),
-          h('time', null, formatStamp(n.created_at)),
-          likeCount(n),
-          n.is_public && n.comment_count ? h('span', { class: 'comment-static', 'aria-label': `댓글 ${n.comment_count}개` }, icon('comment'), n.comment_count) : null,
-          reactionMarks(n)),
-        h('p', { class: 'note-body' }, n.body))))
+    const phone = PHONE.matches;
+    notesObserver?.disconnect();
+    notesObserver = null;
+    const cards = notes.length
+      ? h('ul', { class: `note-cards${phone ? ' is-feed' : ''}` }, notes.map((n) => noteCard(n, !phone)))
       : h('p', { class: 'muted empty-pad' }, '아직 작성한 기록이 없어요. 오늘의 말씀을 읽고 첫 묵상을 남겨 보세요.');
     const kindLabel = { meditation: '묵상', thanks: '감사' }[state.me.notesKind] || '묵상·감사';
     const exportBar = notes.length ? h('div', { class: 'export-bar' },
@@ -2887,11 +2896,88 @@
       h('div', { class: 'export-actions' },
         h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => downloadNotes('xlsx', e.currentTarget) }, icon('download'), '엑셀 (.xlsx)'),
         h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => downloadNotes('docx', e.currentTarget) }, icon('download'), '워드 (.docx)'))) : null;
-    return h('div', { class: 'stack' }, reactedCard(), h('section', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '묵상·감사 기록'), filter),
+
+    let footer = null;
+    if (notes.length && phone) {
+      // Phone: the next cards load by themselves as the end comes near.
+      const loadMore = async () => {
+        state.me.notesLoading = true;
+        try { await loadMyNotes(false); state.me.notesError = ''; } catch (e) { state.me.notesError = e.message; } finally { state.me.notesLoading = false; }
+        renderMe();
+      };
+      if (state.me.notesMore && state.me.notesError) {
+        // Don't keep retrying on its own after a failure: let the member try again.
+        footer = h('div', { class: 'note-feed-end' }, h('p', { class: 'muted small' }, state.me.notesError),
+          h('button', { class: 'btn btn-sm', type: 'button', onclick: loadMore }, '다시 불러오기'));
+      } else if (state.me.notesMore) {
+        footer = h('p', { class: 'muted small note-feed-end', 'aria-live': 'polite' }, '기록을 더 불러오는 중…');
+        notesObserver = new IntersectionObserver((entries) => {
+          if (entries.some((e) => e.isIntersecting) && !state.me.notesLoading) loadMore();
+        }, { rootMargin: '800px 0px' });
+        requestAnimationFrame(() => { if (footer.isConnected) notesObserver?.observe(footer); });
+      } else if (notes.length > 3) {
+        footer = h('p', { class: 'muted small note-feed-end' }, `기록 ${notes.length.toLocaleString()}개를 모두 봤어요`);
+      }
+    } else if (notes.length) {
+      footer = pager(state.me.notesPage || 1, Math.ceil((state.me.notesTotal || notes.length) / (state.me.notesPageSize || 20)), async (p) => {
+        try { await loadMyNotes(false, true, p); } catch (e) { toast(e.message); return; }
+        renderMe();
+        $('#notes-card')?.scrollIntoView({ block: 'start' });
+        window.scrollBy(0, -70);
+      });
+    }
+    const total = state.me.notesTotal;
+    return h('div', { class: 'stack' }, reactedCard(), h('section', { class: 'card', id: 'notes-card' },
+      h('div', { class: 'card-head' },
+        h('h2', { class: 'card-title' }, '묵상·감사 기록', total ? h('span', { class: 'muted small notes-total' }, `${total.toLocaleString()}개`) : null),
+        filter),
       exportBar,
-      list,
-      state.me.notesMore ? moreButton(async () => { await loadMyNotes(false); renderMe(); }) : null));
+      cards,
+      footer));
+  }
+
+  /** One 묵상·감사 as a card. In the web grid a long one is cut short, with 더 보기. */
+  function noteCard(n, clamp) {
+    const body = h('p', { class: `note-body note-card-body${clamp ? ' clamped' : ''}` }, n.body);
+    const more = clamp ? h('button', { class: 'note-card-more', type: 'button', hidden: true }, '더 보기') : null;
+    if (more) {
+      more.addEventListener('click', () => {
+        const open = body.classList.toggle('clamped');
+        more.textContent = open ? '더 보기' : '접기';
+      });
+      requestAnimationFrame(() => { if (body.scrollHeight > body.clientHeight + 2) more.hidden = false; });
+    }
+    return h('li', { class: `note-card kind-card-${n.kind}` },
+      h('div', { class: 'note-card-head' },
+        h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
+        h('a', { class: 'note-card-date', href: noteHref(n) }, formatFullDay(n.date)),
+        reactionMarks(n)),
+      n.reference ? h('div', { class: 'muted small note-card-ref' }, n.reference) : null,
+      body,
+      more,
+      h('div', { class: 'note-meta note-card-foot' },
+        visibilityBadge(n.is_public, n.date),
+        likeCount(n),
+        n.is_public && n.comment_count ? h('span', { class: 'comment-static', 'aria-label': `댓글 ${n.comment_count}개` }, icon('comment'), n.comment_count) : null,
+        h('time', { class: 'note-card-time' }, formatStamp(n.created_at))));
+  }
+
+  /** ‹ 1 2 3 … 9 › — the first, last and nearby pages, with … for the gaps. */
+  function pager(page, pages, go) {
+    if (pages <= 1) return null;
+    const nums = [...new Set([1, pages, page - 2, page - 1, page, page + 1, page + 2])].filter((p) => p >= 1 && p <= pages).sort((a, b) => a - b);
+    const items = [];
+    nums.forEach((p, i) => {
+      if (i && p - nums[i - 1] > 1) items.push(h('span', { class: 'pager-gap', 'aria-hidden': 'true' }, '…'));
+      items.push(h('button', {
+        type: 'button', class: `pager-num${p === page ? ' active' : ''}`, 'aria-current': p === page ? 'page' : null,
+        'aria-label': `${p}쪽`, onclick: () => p !== page && go(p),
+      }, String(p)));
+    });
+    return h('nav', { class: 'pager', 'aria-label': '쪽 이동' },
+      h('button', { type: 'button', class: 'pager-step', 'aria-label': '이전 쪽', disabled: page <= 1, onclick: () => go(page - 1) }, icon('left')),
+      items,
+      h('button', { type: 'button', class: 'pager-step', 'aria-label': '다음 쪽', disabled: page >= pages, onclick: () => go(page + 1) }, icon('right')));
   }
 
   /** "♥ +3" (new hearts, givers not shown) and "댓글 +1" (see 받은 댓글) on a note of mine. */
