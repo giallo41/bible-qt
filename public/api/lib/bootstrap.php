@@ -94,7 +94,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 19;
+const SCHEMA_VERSION = 20;
 
 function migrate(PDO $pdo): void
 {
@@ -161,6 +161,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 19) {
             migrate_v19($pdo);
+        }
+        if ($version < 20) {
+            migrate_v20($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -610,4 +613,29 @@ function start_session(): void
         'samesite' => 'Lax',
     ]);
     session_start();
+}
+
+/**
+ * 성경 지식 NEW per post: which posts each member has opened. Starts from what is known:
+ * the post a member saw when last opening each book (its newest post then), and posts
+ * the member wrote.
+ */
+function migrate_v20(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE kb_post_reads (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            post_id INTEGER NOT NULL REFERENCES bible_knowledge_posts(id) ON DELETE CASCADE,
+            read_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, post_id)
+        );
+        INSERT OR IGNORE INTO kb_post_reads (user_id, post_id, read_at)
+            SELECT r.user_id, (SELECT p.id FROM bible_knowledge_posts p WHERE p.book = r.book AND p.created_at <= r.read_at
+                ORDER BY p.created_at DESC, p.id DESC LIMIT 1), r.read_at
+            FROM kb_book_reads r
+            WHERE EXISTS (SELECT 1 FROM bible_knowledge_posts p WHERE p.book = r.book AND p.created_at <= r.read_at);
+        INSERT OR IGNORE INTO kb_post_reads (user_id, post_id, read_at)
+            SELECT p.created_by, p.id, p.created_at FROM bible_knowledge_posts p
+            WHERE p.created_by IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = p.created_by);
+        SQL);
 }
