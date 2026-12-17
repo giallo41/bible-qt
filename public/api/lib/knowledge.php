@@ -13,7 +13,7 @@ if (!defined('BIBLEQT')) {
 
 const KNOWLEDGE_TITLE_MAX = 120;
 const KNOWLEDGE_CONTENT_MAX = 50000;
-/** A new post shows as NEW for this long, until the member opens its book. */
+/** A post this new, not opened yet, puts NEW on the 성경 지식 tab (for books read in 오늘 QT). */
 const KNOWLEDGE_NEW_DAYS = 3;
 /** "The books being read in 오늘 QT": books of the QTs released in this many days (today included). */
 const KNOWLEDGE_NEW_QT_DAYS = 7;
@@ -50,24 +50,26 @@ function find_post(int $id): ?array
 }
 
 /**
- * Books that have posts: how many, the newest post's title and date, and `unread`
- * (the newest post is under KNOWLEDGE_NEW_DAYS old and was written after this member
- * last opened the book). `recent_refs` are the references of the recent 오늘 QTs: the
- * client parses them into books and shows NEW only for those.
+ * Books that have posts: how many, the newest post's title and date, `unread` (posts this
+ * member hasn't opened) and `fresh` (one of those is under KNOWLEDGE_NEW_DAYS old: the
+ * 성경 지식 tab and the 오늘 QT chip show NEW for it when the book is being read in 오늘 QT).
+ * `recent_refs` are the references of the recent 오늘 QTs: the client parses them into books.
  */
 function route_knowledge_list(): void
 {
     $u = require_user();
     $st = db()->prepare(<<<'SQL'
         SELECT k.book, k.title AS latest_title, k.created_at AS latest_at, k.count,
-            CASE WHEN k.created_at >= :fresh AND (r.read_at IS NULL OR k.created_at > r.read_at) THEN 1 ELSE 0 END AS unread
+            (SELECT COUNT(*) FROM bible_knowledge_posts p WHERE p.book = k.book
+                AND NOT EXISTS (SELECT 1 FROM kb_post_reads r WHERE r.user_id = :uid AND r.post_id = p.id)) AS unread,
+            EXISTS (SELECT 1 FROM bible_knowledge_posts p WHERE p.book = k.book AND p.created_at >= :fresh
+                AND NOT EXISTS (SELECT 1 FROM kb_post_reads r WHERE r.user_id = :uid AND r.post_id = p.id)) AS fresh
         FROM (
             SELECT book, title, created_at,
                 COUNT(*) OVER (PARTITION BY book) AS count,
                 ROW_NUMBER() OVER (PARTITION BY book ORDER BY created_at DESC, id DESC) AS rn
             FROM bible_knowledge_posts
         ) k
-        LEFT JOIN kb_book_reads r ON r.user_id = :uid AND r.book = k.book
         WHERE k.rn = 1
         ORDER BY k.book
         SQL);
@@ -79,7 +81,8 @@ function route_knowledge_list(): void
     foreach ($rows as &$r) {
         $r['book'] = (int) $r['book'];
         $r['count'] = (int) $r['count'];
-        $r['unread'] = (bool) $r['unread'];
+        $r['unread'] = (int) $r['unread'];
+        $r['fresh'] = (bool) $r['fresh'];
     }
     unset($r);
     $st = db()->prepare("SELECT reference FROM qt_days WHERE date BETWEEN ? AND ? AND reference <> ''");
@@ -87,21 +90,28 @@ function route_knowledge_list(): void
     json_out(['books' => $rows, 'recent_refs' => $st->fetchAll(PDO::FETCH_COLUMN)]);
 }
 
-/** A book's post list (titles and dates) plus one full post: ?post=ID, or the newest. */
+function kb_mark_read(int $uid, int $postId): void
+{
+    db()->prepare('INSERT OR IGNORE INTO kb_post_reads (user_id, post_id, read_at) VALUES (?, ?, ?)')
+        ->execute([$uid, $postId, now()]);
+}
+
+/**
+ * A book's post list (titles, dates, `unread` for this member) plus one full post: ?post=ID,
+ * or the newest. Opening a post marks it read; `book` is the book's list entry afterwards.
+ */
 function route_knowledge_book(): void
 {
     $u = require_user();
+    $uid = (int) $u['id'];
     $book = book_param($_GET['book'] ?? null);
-    $st = db()->prepare('SELECT id, title, created_at, updated_at FROM bible_knowledge_posts WHERE book = ? ORDER BY created_at DESC, id DESC');
-    $st->execute([$book]);
-    $posts = array_map(fn ($p) => ['id' => (int) $p['id']] + $p, $st->fetchAll(PDO::FETCH_ASSOC));
-    if ($posts) {
-        // Opening the book clears its NEW mark for this member.
-        db()->prepare(<<<'SQL'
-            INSERT INTO kb_book_reads (user_id, book, read_at) VALUES (?, ?, ?)
-            ON CONFLICT (user_id, book) DO UPDATE SET read_at = excluded.read_at
-            SQL)->execute([(int) $u['id'], $book, now()]);
-    }
+    $st = db()->prepare(<<<'SQL'
+        SELECT p.id, p.title, p.created_at, p.updated_at,
+            NOT EXISTS (SELECT 1 FROM kb_post_reads r WHERE r.user_id = ? AND r.post_id = p.id) AS unread
+        FROM bible_knowledge_posts p WHERE p.book = ? ORDER BY p.created_at DESC, p.id DESC
+        SQL);
+    $st->execute([$uid, $book]);
+    $posts = array_map(fn ($p) => ['id' => (int) $p['id'], 'unread' => (bool) $p['unread']] + $p, $st->fetchAll(PDO::FETCH_ASSOC));
     $post = null;
     if (isset($_GET['post'])) {
         $post = find_post(post_id_param($_GET['post']));
@@ -111,7 +121,25 @@ function route_knowledge_book(): void
     } elseif ($posts) {
         $post = find_post($posts[0]['id']);
     }
-    json_out(['posts' => $posts, 'post' => $post]);
+    if ($post !== null) {
+        kb_mark_read($uid, $post['id']);
+        foreach ($posts as &$p) {
+            if ($p['id'] === $post['id']) {
+                $p['unread'] = false;
+            }
+        }
+        unset($p);
+    }
+    $fresh = date('Y-m-d H:i:s', time() - KNOWLEDGE_NEW_DAYS * 86400);
+    $unread = array_filter($posts, fn ($p) => $p['unread']);
+    json_out([
+        'posts' => $posts,
+        'post' => $post,
+        'book' => [
+            'unread' => count($unread),
+            'fresh' => (bool) array_filter($unread, fn ($p) => $p['created_at'] >= $fresh),
+        ],
+    ]);
 }
 
 /** Create (no id) or update a post. Editing keeps the original date. */
@@ -134,6 +162,7 @@ function route_knowledge_save(): void
             VALUES (?, ?, ?, ?, ?, ?)
             SQL)->execute([$book, $title, $content, now(), now(), (int) $admin['id']]);
         $id = (int) db()->lastInsertId();
+        kb_mark_read((int) $admin['id'], $id); // the writer has read it
     } else {
         $id = post_id_param($id);
         $old = find_post($id);

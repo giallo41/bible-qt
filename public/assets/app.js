@@ -1035,7 +1035,8 @@
       }, v.label)));
 
     const shareHint = h('span', { class: 'share-hint' }, shareHintText(state.share, day.date));
-    form.append(seg, quoteBar(day, ta, { hint: !ctx.plan }), ta,
+    // Native append writes null as the text "null": 권별 QT has no quote bar.
+    form.append(...[seg, quoteBar(day, ta, { hint: !ctx.plan }), ta,
       h('div', { class: 'form-row' },
         h('div', { class: 'share-row' },
           shareSwitch(state.share, (v) => {
@@ -1044,7 +1045,7 @@
             shareHint.textContent = shareHintText(v, day.date);
           }),
           shareHint),
-        h('div', { class: 'submit-row' }, counter, submit)));
+        h('div', { class: 'submit-row' }, counter, submit))].filter(Boolean));
     return form;
   }
 
@@ -1619,9 +1620,11 @@
     state.kb.recentBooks = new Set((data.recent_refs || []).flatMap((ref) => parseReference(ref).map((r) => r.book)));
   }
 
-  // NEW: a book being read in 오늘 QT lately whose newest post (from the last 3 days)
-  // this member hasn't opened yet. Opening the book clears it (the server records it).
-  const kbIsNew = (n) => !!state.kb.list?.get(n)?.unread && state.kb.recentBooks.has(n);
+  // Each post this member hasn't opened shows NEW in 성경 지식 (on its book and in the post list).
+  // The 성경 지식 tab and the 오늘 QT chip only say NEW for a book being read in 오늘 QT lately
+  // that has such a post from the last 3 days, so old unread posts don't keep them lit.
+  const kbIsNew = (n) => !!state.kb.list?.get(n)?.fresh && state.kb.recentBooks.has(n);
+  const kbUnread = (n) => state.kb.list?.get(n)?.unread || 0;
   const kbNewBooks = () => (state.user && state.kb.list ? [...state.kb.list.keys()].filter(kbIsNew) : []);
   const newMark = (cls) => h('span', { class: `new-mark ${cls}`, 'aria-label': '새 글' }, 'NEW');
 
@@ -1671,9 +1674,12 @@
       ]);
       if (book) {
         state.kb.items[key] = one;
-        // The server marked the book read; the list may have been fetched just before that.
+        // The server marked the post read; the list may have been fetched just before that.
         const entry = state.kb.list?.get(book);
-        if (entry?.unread) { entry.unread = false; renderAccount(); }
+        if (entry && one.book && (entry.unread !== one.book.unread || entry.fresh !== one.book.fresh)) {
+          Object.assign(entry, one.book);
+          renderAccount();
+        }
       }
       state.kb.error = '';
     } catch (e) {
@@ -1709,7 +1715,7 @@
       const sub = k ? k.latest_title : (admin ? '작성하기' : '준비 중');
       const kids = [
         h('span', { class: 'kb-book-name' }, name, k?.count > 1 ? h('span', { class: 'kb-book-count', 'aria-label': `글 ${k.count}개` }, String(k.count)) : null,
-          kbIsNew(n) ? newMark('tile-new') : null),
+          kbUnread(n) ? newMark('tile-new') : null),
         h('span', { class: 'kb-book-sub' }, sub)];
       const el = k || admin
         ? h('a', { class: `kb-book${k ? ' ready' : ' empty'}`, href: `#bible/${n}`, title: k ? `최신 글: ${k.latest_title}` : null }, kids)
@@ -1829,7 +1835,7 @@
           'aria-current': current ? 'page' : null,
         },
         h('span', { class: 'kb-row-date' }, formatDateShort(p.created_at)),
-        h('span', { class: 'kb-row-title' }, p.title),
+        h('span', { class: 'kb-row-title' }, p.title, p.unread ? newMark('row-new') : null),
         newest && !latest ? h('span', { class: 'badge' }, '최신') : null,
         current ? h('span', { class: 'kb-row-now' }, '보는 중') : null));
       })));
