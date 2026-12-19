@@ -912,7 +912,10 @@ th[aria-sort] .sort-btn { color: var(--text); }
 .like-btn[aria-pressed="true"] .icon path { fill: currentColor; }
 .like-btn[aria-pressed="true"] .icon { animation: like-pop .28s ease-out; }
 @keyframes like-pop { 50% { transform: scale(1.25); } }
-@media (prefers-reduced-motion: reduce) { .like-btn[aria-pressed="true"] .icon { animation: none; } }
+/* Admin: each tap adds a heart, so each tap pops again */
+.like-btn.like-bump .icon { animation: like-bump .28s ease-out; }
+@keyframes like-bump { 50% { transform: scale(1.35); } }
+@media (prefers-reduced-motion: reduce) { .like-btn[aria-pressed="true"] .icon, .like-btn.like-bump .icon { animation: none; } }
 /* Comments on shared notes */
 .note-foot { gap: 6px; }
 .comment-btn {
@@ -1619,6 +1622,25 @@ body[data-view="guide"] #page { max-width: 860px; width: 100%; margin-inline: au
 
 /* 내 기록 > 계정: on phones the top bar has no account button, so it lives here. */
 .me-account { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* 내 기록: this device's push notifications */
+.push-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--line));
+  border-radius: 12px;
+  background: var(--primary-soft);
+  font-size: .9rem;
+}
+.push-bar > .icon { width: 18px; height: 18px; flex: none; color: var(--primary); }
+.push-bar .push-text { flex: 1; min-width: 12em; }
+.push-bar .push-actions { display: flex; gap: 6px; margin-left: auto; }
+.push-bar.is-on { background: transparent; }
+.push-bar.is-muted { background: transparent; border-color: var(--line); color: var(--muted); }
+.push-bar.is-muted > .icon { color: var(--muted); }
 .me-account .who { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .9rem; }
 .me-account .who strong { color: var(--text); }
 .me-account .who .icon { width: 18px; height: 18px; flex: none; }

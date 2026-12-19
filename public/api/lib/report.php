@@ -531,8 +531,10 @@ function report_run(int $limit = REPORT_BATCH, ?string $today = null): array
         try {
             // Kept in 내 기록 > 메시지 수신함 first, so the member has it even if the mail fails.
             $built = report_build($u, $from, $to);
+            $inboxTitle = report_inbox_title($u);
             $db->prepare('UPDATE report_sends SET title = ?, html = ? WHERE user_id = ? AND week = ?')
-                ->execute([report_inbox_title($u), report_html($u, $built[0], $built[1], false, true), $u['id'], $from]);
+                ->execute([$inboxTitle, report_html($u, $built[0], $built[1], false, true), $u['id'], $from]);
+            push_report_arrived((int) $u['id'], $inboxTitle);
             $ok = report_send($u, $from, $to, null, false, $built);
         } catch (Throwable $e) {
             error_log('weekly report for user ' . $u['id'] . ': ' . $e->getMessage());
@@ -673,8 +675,13 @@ function route_admin_report_test(): void
         ON CONFLICT (user_id, week) DO UPDATE SET at = excluded.at, title = excluded.title, html = excluded.html, read_at = NULL
         WHERE report_sends.status = 'test'
         SQL);
-    $st->execute([$u['id'], $from, now(), '[테스트] ' . report_inbox_title($u), report_html($u, $built[0], $built[1], true, true)]);
-    json_out(['ok' => true, 'to' => $to, 'inbox' => $st->rowCount() > 0, 'name' => $u['name']]);
+    $title = '[테스트] ' . report_inbox_title($u);
+    $st->execute([$u['id'], $from, now(), $title, report_html($u, $built[0], $built[1], true, true)]);
+    $inbox = $st->rowCount() > 0;
+    if ($inbox) {
+        push_report_arrived((int) $u['id'], $title);
+    }
+    json_out(['ok' => true, 'to' => $to, 'inbox' => $inbox, 'name' => $u['name']]);
 }
 
 // ---------- 내 기록 > 메시지 수신함 ----------

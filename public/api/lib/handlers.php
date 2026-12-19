@@ -41,6 +41,7 @@ function handle_request(): void
             'guide_post' => 'route_guide_post',
             'admin_report' => 'route_admin_report',
             'admin_report_preview' => 'route_admin_report_preview',
+            'push_key' => 'route_push_key',
         ],
         'POST' => [
             'register' => 'route_register',
@@ -71,6 +72,9 @@ function handle_request(): void
             'comment_save' => 'route_comment_save',
             'comment_delete' => 'route_comment_delete',
             'comment_like' => 'route_comment_like',
+            'push_subscribe' => 'route_push_subscribe',
+            'push_unsubscribe' => 'route_push_unsubscribe',
+            'push_test' => 'route_push_test',
             'account_update' => 'route_account_update',
             'account_password' => 'route_account_password',
             'account_email' => 'route_account_email',
@@ -107,7 +111,20 @@ function json_out(array $data, int $status = 200): never
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store');
     header('X-Content-Type-Options: nosniff');
-    echo json_encode($data, JSON_UNESCAPED_UNICODE);
+    $body = json_encode($data, JSON_UNESCAPED_UNICODE);
+    if (function_exists('push_pending') && push_pending()) {
+        // Notifications go out after this reply (push_flush runs at shutdown): finish the
+        // reply first so the tap that caused them is not kept waiting.
+        header('Content-Length: ' . strlen($body));
+        header('Connection: close');
+        echo $body;
+        while (ob_get_level() > 0) {
+            ob_end_flush();
+        }
+        flush();
+        exit;
+    }
+    echo $body;
     exit;
 }
 
@@ -1282,18 +1299,26 @@ function route_note_like(): void
     if ((int) $owner === (int) $u['id']) {
         fail('내 기록에는 좋아요를 누를 수 없어요.');
     }
+    $admin = !empty($u['is_admin']);
     if (!empty(input()['liked'])) {
-        db()->prepare('INSERT OR IGNORE INTO note_likes (note_id, user_id, created_at) VALUES (?, ?, ?)')
-            ->execute([$id, $u['id'], now()]);
+        // A member gives one heart per note; an admin adds one more with every tap, and
+        // each one reaches the writer as a new heart.
+        $ins = db()->prepare('INSERT INTO note_likes (note_id, user_id, created_at) SELECT ?, ?, ?'
+            . ($admin ? '' : ' WHERE NOT EXISTS (SELECT 1 FROM note_likes WHERE note_id = ? AND user_id = ?)'));
+        $ins->execute($admin ? [$id, $u['id'], now()] : [$id, $u['id'], now(), $id, $u['id']]);
+        if ($ins->rowCount() > 0) {
+            push_note_liked($id, $u);
+        }
     } else {
         db()->prepare('DELETE FROM note_likes WHERE note_id = ? AND user_id = ?')->execute([$id, $u['id']]);
     }
     $st = db()->prepare('SELECT COUNT(*) FROM note_likes WHERE note_id = ?');
     $st->execute([$id]);
     $count = (int) $st->fetchColumn();
-    $st = db()->prepare('SELECT 1 FROM note_likes WHERE note_id = ? AND user_id = ?');
+    $st = db()->prepare('SELECT COUNT(*) FROM note_likes WHERE note_id = ? AND user_id = ?');
     $st->execute([$id, $u['id']]);
-    json_out(['id' => $id, 'like_count' => $count, 'liked' => (bool) $st->fetchColumn()]);
+    $mine = (int) $st->fetchColumn();
+    json_out(['id' => $id, 'like_count' => $count, 'liked' => $mine > 0, 'my_likes' => $mine]);
 }
 
 // ---------- comments ----------
@@ -1321,6 +1346,7 @@ function route_comment_save(): void
     }
     db()->prepare('INSERT INTO note_comments (note_id, user_id, body, created_at) VALUES (?, ?, ?, ?)')
         ->execute([$noteId, $u['id'], $body, now()]);
+    push_note_commented($noteId, $u, $body);
     json_out(['note_id' => $noteId, 'comments' => note_comments([$noteId], $u)[$noteId] ?? []]);
 }
 

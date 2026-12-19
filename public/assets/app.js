@@ -19,6 +19,7 @@
 
   const state = {
     user: null,
+    push: null, // this device's notifications: 'on' | 'off' | 'denied' | 'unsupported'
     today: '',
     view: 'day', // 'day' | 'guide' | 'plan' | 'bible' | 'me' | 'admin'
     selected: '',
@@ -462,11 +463,137 @@
     );
   }
 
+  // ---------- push notifications & app icon badge ----------
+  const PUSH_OK = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const STANDALONE = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  let swReady = null;
+
+  /** The number on the app icon (installed app only; ignored elsewhere). */
+  function setIconBadge(n) {
+    if (!('setAppBadge' in navigator)) return;
+    (n > 0 ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
+  }
+
+  function setupPush() {
+    if (!('serviceWorker' in navigator)) return;
+    swReady = navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).catch(() => null);
+    // A tapped notification, with the app already open: go where it points.
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data?.type === 'open' && typeof e.data.hash === 'string' && e.data.hash.startsWith('#')) location.hash = e.data.hash;
+    });
+    if (state.user) setIconBadge(state.newLikes + state.newComments + state.newReports);
+    refreshPushState(true);
+  }
+
+  async function currentSub() {
+    const reg = PUSH_OK && swReady ? await swReady : null;
+    return reg ? reg.pushManager.getSubscription() : null;
+  }
+
+  /** Learn whether this device gets notifications; on start, re-send the subscription (the signed-in member may have changed). */
+  async function refreshPushState(sync = false) {
+    if (!PUSH_OK) { state.push = 'unsupported'; return; }
+    try {
+      const sub = await currentSub();
+      state.push = Notification.permission === 'denied' ? 'denied' : sub ? 'on' : 'off';
+      if (sync && sub && state.user) api('push_subscribe', { body: sub.toJSON() }).catch(() => {});
+    } catch { state.push = 'off'; }
+    if (state.view === 'me') renderMe();
+  }
+
+  const b64uBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+
+  async function pushOn(btn) {
+    btn.disabled = true;
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        state.push = perm === 'denied' ? 'denied' : 'off';
+        toast('알림이 허용되지 않았어요.');
+        return;
+      }
+      const reg = await swReady;
+      if (!reg) throw new Error('이 브라우저에서는 알림을 켤 수 없어요.');
+      const { key } = await api('push_key');
+      let sub = await reg.pushManager.getSubscription();
+      const want = b64uBytes(key);
+      const have = sub?.options?.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
+      if (sub && have && (have.length !== want.length || have.some((b, i) => b !== want[i]))) { await sub.unsubscribe(); sub = null; }
+      sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
+      await api('push_subscribe', { body: sub.toJSON() });
+      state.push = 'on';
+      toast('알림을 켰어요. 테스트 알림을 보내 볼게요.');
+      api('push_test', { body: {} }).catch(() => {});
+    } catch (e) {
+      toast(e.message || '알림을 켜지 못했어요.');
+    } finally {
+      btn.disabled = false;
+      renderMe();
+    }
+  }
+
+  async function pushOffHere() {
+    try {
+      const sub = await currentSub();
+      if (!sub) return;
+      await api('push_unsubscribe', { body: { endpoint: sub.endpoint } }).catch(() => {});
+      await sub.unsubscribe();
+    } catch { /* nothing to undo */ }
+  }
+
+  async function pushTest(btn) {
+    btn.disabled = true;
+    try {
+      const r = await api('push_test', { body: {} });
+      toast(r.sent ? '테스트 알림을 보냈어요. 잠시 후 도착해요.' : '알림을 보낼 기기가 없어요. 알림을 다시 켜 주세요.');
+      if (!r.sent) refreshPushState(false);
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  /** 내 기록: turn this device's notifications on or off, or how to get them. */
+  function pushBar() {
+    const st = state.push;
+    const bell = icon('bell');
+    if (st === 'on') {
+      return h('div', { class: 'push-bar is-on' }, bell,
+        h('span', { class: 'push-text' }, '이 기기에서 하트·댓글·주간 리포트 알림을 받고 있어요.'),
+        h('span', { class: 'push-actions' },
+          h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => pushTest(e.currentTarget) }, '테스트'),
+          h('button', {
+            class: 'btn btn-ghost btn-sm', type: 'button',
+            onclick: async () => { await pushOffHere(); state.push = 'off'; toast('이 기기의 알림을 껐어요.'); renderMe(); },
+          }, '끄기')));
+    }
+    if (st === 'off') {
+      return h('div', { class: 'push-bar' }, bell,
+        h('span', { class: 'push-text' }, '하트·댓글·주간 리포트가 오면 휴대폰 알림과 앱 아이콘 숫자로 알려 드려요.'),
+        h('span', { class: 'push-actions' },
+          h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: (e) => pushOn(e.currentTarget) }, '알림 켜기')));
+    }
+    if (st === 'denied') {
+      return h('div', { class: 'push-bar is-muted' }, bell,
+        h('span', { class: 'push-text' }, '알림이 차단되어 있어요. 휴대폰(브라우저) 설정에서 BibleQT 알림을 허용하면 켤 수 있어요.'));
+    }
+    if (st === 'unsupported' && IS_IOS && !STANDALONE) {
+      return h('div', { class: 'push-bar is-muted' }, bell,
+        h('span', { class: 'push-text' }, '아이폰은 Safari 공유 버튼 → ', h('strong', null, '홈 화면에 추가'),
+          '로 앱을 설치한 뒤, 그 앱에서 알림을 켤 수 있어요.'));
+    }
+    return null;
+  }
+
   async function logout() {
+    await pushOffHere(); // this device should not keep getting the account's notifications
     try {
       await api('logout', { body: {} });
     } catch { /* ignore */ }
     state.user = null;
+    setIconBadge(0);
     resetUserCaches();
     toast('로그아웃했어요.');
     if (state.view !== 'day') location.hash = state.selected || state.today;
@@ -487,6 +614,7 @@
     reloadCurrent();
     refreshKbNew();
     refreshAlerts();
+    refreshPushState(true); // a device already getting notifications now gets this member's
     trackVisit(); // attaches this visit to the account
     toast(message);
   }
@@ -1215,13 +1343,47 @@
 
   function likeButton(note) {
     const count = note.like_count || 0;
+    const admin = !!state.user?.is_admin;
     return h('button', {
       class: 'like-btn',
       type: 'button',
       'aria-pressed': String(!!note.liked),
-      'aria-label': `${note.author}님의 나눔에 좋아요${note.liked ? ' 취소' : ''}, 현재 ${count}개`,
-      onclick: () => (state.user ? toggleLike(note) : openAuth('login')),
+      'aria-label': admin
+        ? `${note.author}님의 나눔에 하트 하나 더 보내기, 현재 ${count}개`
+        : `${note.author}님의 나눔에 좋아요${note.liked ? ' 취소' : ''}, 현재 ${count}개`,
+      title: admin ? '누를 때마다 하트가 하나씩 더해져요' : null,
+      onclick: (e) => {
+        if (!state.user) { openAuth('login'); return; }
+        if (admin) addAdminLike(note, e.currentTarget); else toggleLike(note);
+      },
     }, icon('heart'), h('span', { class: 'like-num' }, count > 0 ? count : '좋아요'));
+  }
+
+  /** Admin: every tap is one more heart (no undo). Taps may overlap; the count settles once the last one answers. */
+  const likePending = new Map();
+  async function addAdminLike(note, btn) {
+    note.liked = true;
+    note.like_count = (note.like_count || 0) + 1;
+    likePending.set(note.id, (likePending.get(note.id) || 0) + 1);
+    // Bump the number in place: a full redraw would restart the pop on every tap.
+    const num = btn?.querySelector('.like-num');
+    if (num) num.textContent = note.like_count;
+    btn?.setAttribute('aria-pressed', 'true');
+    btn?.classList.remove('like-bump');
+    void btn?.offsetWidth;
+    btn?.classList.add('like-bump');
+    let data = null;
+    try {
+      data = await api('note_like', { body: { id: note.id, liked: true } });
+    } catch (e) {
+      note.like_count = Math.max(0, note.like_count - 1);
+      toast(e.message);
+    }
+    const left = likePending.get(note.id) - 1;
+    if (left > 0) { likePending.set(note.id, left); return; }
+    likePending.delete(note.id);
+    if (data) { note.like_count = data.like_count; note.liked = data.liked; }
+    rerenderView();
   }
 
   /** Optimistic: flip the heart at once, then settle on the server's count. */
@@ -2551,6 +2713,7 @@
     state.newLikes = likes;
     state.newComments = comments;
     state.newReports = reports;
+    setIconBadge(likes + comments + reports);
     renderAccount();
     if (state.view === 'me') renderMe();
   }
@@ -2605,7 +2768,7 @@
         onclick: () => { openAccount(); $('#account-dialog').addEventListener('close', () => renderMe(), { once: true }); },
       }, state.mustChangePassword ? '비밀번호 바꾸기' : '계정 관리'),
       h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: logout }, '로그아웃'));
-    pageShell('내 기록', `${state.user.name}님의 QT 여정`, account, scrollTabs(tabs), body);
+    pageShell('내 기록', `${state.user.name}님의 QT 여정`, account, pushBar(), scrollTabs(tabs), body);
   }
 
   const loadingCard = () => h('section', { class: 'card', 'aria-busy': 'true' },
@@ -4704,6 +4867,7 @@
       state.today = ymd(now.getFullYear(), now.getMonth() + 1, now.getDate());
     }
     renderAccount();
+    setupPush();
     window.addEventListener('hashchange', route);
     route();
     refreshGuideNew();
