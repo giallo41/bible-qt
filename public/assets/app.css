@@ -1058,6 +1058,9 @@ button.comment-like:hover { color: var(--heart); background: color-mix(in srgb, 
 .dialog-head + .account-section, .dialog-head + .notice + .account-section, .detail-dates + .form-error + .account-section { border-top: 0; margin-top: 4px; padding-top: 0; }
 .section-title { font-size: .95rem; font-weight: 700; }
 .account-section .form-actions { margin-top: 0; }
+/* 계정 관리 > 알림 */
+.push-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.push-section .hint { margin: 0; font-size: .8rem; color: var(--muted); }
 .account-foot { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; }
 .danger-zone .section-title { color: var(--danger); }
 .notice {
@@ -1621,25 +1624,6 @@ body[data-view="guide"] #page { max-width: 860px; width: 100%; margin-inline: au
 
 /* 내 기록 > 계정: on phones the top bar has no account button, so it lives here. */
 .me-account { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-/* 내 기록: this device's push notifications */
-.push-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-  padding: 10px 14px;
-  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--line));
-  border-radius: 12px;
-  background: var(--primary-soft);
-  font-size: .9rem;
-}
-.push-bar > .icon { width: 18px; height: 18px; flex: none; color: var(--primary); }
-.push-bar .push-text { flex: 1; min-width: 12em; }
-.push-bar .push-actions { display: flex; gap: 6px; margin-left: auto; }
-.push-bar.is-on { background: transparent; }
-.push-bar.is-muted { background: transparent; border-color: var(--line); color: var(--muted); }
-.push-bar.is-muted > .icon { color: var(--muted); }
 .me-account .who { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .9rem; }
 .me-account .who strong { color: var(--text); }
 .me-account .who .icon { width: 18px; height: 18px; flex: none; }
