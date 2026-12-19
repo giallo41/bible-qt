@@ -1,15 +1,15 @@
 name: Weekly report (주간 묵상 리포트)
 
-# Each member gets the report at Saturday 22:00 in their own time zone (KST 22:00 =
-# Saturday 13:00 UTC). Around the world that moment falls between Saturday 08:00 UTC
-# (UTC+14) and Sunday 10:00 UTC (UTC-12), so the server is asked every 30 minutes across
-# that span; it sends only members whose 22:00 has come, each week once, so extra calls do
-# nothing. GitHub may start scheduled runs late; site visits Saturday–Tuesday also send
-# anything still pending.
+# Each member gets the report at Sunday 05:00 in their own time zone (KST 05:00 = Saturday
+# 20:00 UTC), covering the Sunday–Saturday that just ended. Around the world that moment
+# falls between Saturday 15:00 UTC (UTC+14) and Sunday 17:00 UTC (UTC-12), so the server is
+# asked every 30 minutes across that span; it sends only members whose 05:00 has come, each
+# week once, so extra calls do nothing. GitHub may start scheduled runs late; site visits
+# Sunday–Wednesday (KST) also send anything still pending.
 on:
   schedule:
-    - cron: '*/30 8-23 * * 6'
-    - cron: '*/30 0-11 * * 0'
+    - cron: '*/30 15-23 * * 6'
+    - cron: '*/30 0-17 * * 0'
   workflow_dispatch:
 
 concurrency:

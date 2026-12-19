@@ -449,7 +449,7 @@ function route_me(): void
     $u = current_user();
     $tz = viewer_timezone_name();
     if ($u !== null && $tz !== '' && $tz !== ($u['timezone'] ?? '')) {
-        // Remembered for the weekly report, sent at Saturday 22:00 where the member is.
+        // Remembered for the weekly report, sent at Sunday 05:00 where the member is.
         db()->prepare('UPDATE users SET timezone = ? WHERE id = ?')->execute([$tz, $u['id']]);
     }
     json_out([
