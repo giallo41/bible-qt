@@ -94,7 +94,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 20;
+const SCHEMA_VERSION = 22;
 
 function migrate(PDO $pdo): void
 {
@@ -164,6 +164,12 @@ function migrate(PDO $pdo): void
         }
         if ($version < 20) {
             migrate_v20($pdo);
+        }
+        if ($version < 21) {
+            migrate_v21($pdo);
+        }
+        if ($version < 22) {
+            migrate_v22($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -637,5 +643,46 @@ function migrate_v20(PDO $pdo): void
         INSERT OR IGNORE INTO kb_post_reads (user_id, post_id, read_at)
             SELECT p.created_by, p.id, p.created_at FROM bible_knowledge_posts p
             WHERE p.created_by IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = p.created_by);
+        SQL);
+}
+
+/**
+ * Admins may heart a shared note again and again (each tap one more heart and one more
+ * notification for the writer): drop the one-heart-per-person rule. Members still get
+ * one, kept by route_note_like. Ids stay as they are, since likes_seen_id points at them.
+ */
+function migrate_v21(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE note_likes_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+        );
+        INSERT INTO note_likes_new (id, note_id, user_id, created_at)
+            SELECT id, note_id, user_id, created_at FROM note_likes ORDER BY id;
+        DROP TABLE note_likes;
+        ALTER TABLE note_likes_new RENAME TO note_likes;
+        CREATE INDEX note_likes_note_user ON note_likes(note_id, user_id);
+        CREATE INDEX note_likes_user ON note_likes(user_id);
+        SQL);
+}
+
+/** Web Push: each device (browser) a member turned notifications on for. */
+function migrate_v22(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE push_subs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            endpoint TEXT NOT NULL UNIQUE,
+            p256dh TEXT NOT NULL,
+            auth TEXT NOT NULL,
+            user_agent TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            last_ok_at TEXT
+        );
+        CREATE INDEX push_subs_user ON push_subs(user_id);
         SQL);
 }
