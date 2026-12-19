@@ -60,6 +60,13 @@ function viewer_timezone(): DateTimeZone
     return $tz = new DateTimeZone(date_default_timezone_get());
 }
 
+/** The visitor's zone name when the app sent a usable one, else ''. */
+function viewer_timezone_name(): string
+{
+    $sent = (string) ($_SERVER['HTTP_X_TIMEZONE'] ?? '');
+    return $sent !== '' && viewer_timezone()->getName() === $sent ? $sent : '';
+}
+
 /** The visitor's local date: QT days open at 00:00 where the visitor is. */
 function today(): string
 {
@@ -94,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 22;
+const SCHEMA_VERSION = 23;
 
 function migrate(PDO $pdo): void
 {
@@ -170,6 +177,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 22) {
             migrate_v22($pdo);
+        }
+        if ($version < 23) {
+            migrate_v23($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -685,4 +695,10 @@ function migrate_v22(PDO $pdo): void
         );
         CREATE INDEX push_subs_user ON push_subs(user_id);
         SQL);
+}
+
+/** Each member's time zone as last seen from the app ('' = not yet known: Asia/Seoul), for the weekly report's local send time. */
+function migrate_v23(PDO $pdo): void
+{
+    $pdo->exec("ALTER TABLE users ADD COLUMN timezone TEXT NOT NULL DEFAULT ''");
 }

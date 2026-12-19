@@ -247,7 +247,7 @@ function current_user(): ?array
     if (!is_int($uid)) {
         return null;
     }
-    $st = db()->prepare('SELECT id, email, name, is_admin, token_version, must_change_password FROM users WHERE id = ?');
+    $st = db()->prepare('SELECT id, email, name, is_admin, token_version, must_change_password, timezone FROM users WHERE id = ?');
     $st->execute([$uid]);
     $user = $st->fetch() ?: null;
     // A password change/reset elsewhere bumps token_version: this session is then stale.
@@ -447,6 +447,11 @@ function streak(int $uid): int
 function route_me(): void
 {
     $u = current_user();
+    $tz = viewer_timezone_name();
+    if ($u !== null && $tz !== '' && $tz !== ($u['timezone'] ?? '')) {
+        // Remembered for the weekly report, sent at Saturday 22:00 where the member is.
+        db()->prepare('UPDATE users SET timezone = ? WHERE id = ?')->execute([$tz, $u['id']]);
+    }
     json_out([
         'user' => public_user($u),
         'today' => today(),
@@ -2195,7 +2200,7 @@ function route_visit(): void
     if (is_bot_request()) {
         json_out(['ok' => true, 'recorded' => false]);
     }
-    report_nudge(); // Sunday/Monday: send any weekly reports the scheduled call missed
+    report_nudge(); // weekends: send any weekly reports the scheduled call missed
     $visitor = visitor_in();
     $device = input()['device'] ?? 'desktop';
     if (!in_array($device, DEVICES, true)) {

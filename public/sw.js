@@ -13,7 +13,7 @@ self.addEventListener('push', (e) => {
     badge: 'icons/badge-96.png',
     tag: d.tag || 'bibleqt',
     renotify: !!d.renotify,
-    data: { url: d.url || '' },
+    data: { url: d.url || '', badge: d.badge || 0 },
   });
   // The number on the app icon: what is new for this member right now.
   const badge = 'setAppBadge' in self.navigator
