@@ -1494,7 +1494,6 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
 .usage-notice span { color: var(--muted); }
 
 /* v17: 권별 QT notes — shared notes wait for the day's release */
-.vis.vis-scheduled { color: var(--accent); }
 
 /* ---------- quoting highlighted verses into a note ---------- */
 .quote-bar { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 8px; }

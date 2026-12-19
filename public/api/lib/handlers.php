@@ -330,27 +330,27 @@ function day_payload(string $date, ?array $u): array
         $checked = is_checked($uid, $date);
         $highlights = day_highlights($uid, $date);
     }
-    // Notes other people chose to share for this date (readable by everyone) — only once the
-    // day is released: a note written ahead in 권별 QT waits for the day's 오늘 QT to open.
+    // Notes other people chose to share for this date (readable by everyone who can open the
+    // passage). A note shared from 권별 QT on a passage not yet released as 오늘 QT shows at once.
     $st = db()->prepare(<<<'SQL'
         SELECT n.id, n.kind, n.body, n.created_at, n.updated_at, u.name AS author,
             (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count,
             EXISTS (SELECT 1 FROM note_likes l WHERE l.note_id = n.id AND l.user_id = ?) AS liked
         FROM notes n JOIN users u ON u.id = n.user_id
-        WHERE n.date = ? AND n.date <= ? AND n.is_public = 1 AND n.user_id <> ?
+        WHERE n.date = ? AND n.is_public = 1 AND n.user_id <> ?
         ORDER BY n.created_at DESC, n.id DESC
         LIMIT 100
         SQL);
-    $st->execute([$uid, $date, today(), $uid]);
+    $st->execute([$uid, $date, $uid]);
     $shared = array_map(fn ($n) => [
         'id' => (int) $n['id'],
         'like_count' => (int) $n['like_count'],
         'liked' => (bool) $n['liked'],
     ] + $n, $st->fetchAll());
-    // Comments go with every note on screen that is shared and released: others' and my own.
+    // Comments go with every shared note on screen: others' and my own.
     $open = array_merge(
         array_column($shared, 'id'),
-        array_column(array_filter($notes, fn ($n) => $n['is_public'] && $date <= today()), 'id'),
+        array_column(array_filter($notes, fn ($n) => $n['is_public']), 'id'),
     );
     $comments = note_comments($open, $u);
     foreach ($shared as &$n) {
@@ -1295,8 +1295,8 @@ function route_note_like(): void
 {
     $u = require_user();
     $id = (int) (input()['id'] ?? 0);
-    $st = db()->prepare('SELECT user_id FROM notes WHERE id = ? AND is_public = 1 AND date <= ?');
-    $st->execute([$id, today()]);
+    $st = db()->prepare('SELECT user_id FROM notes WHERE id = ? AND is_public = 1');
+    $st->execute([$id]);
     $owner = $st->fetchColumn();
     if ($owner === false) {
         fail('공유 중인 기록을 찾을 수 없습니다.', 404);
@@ -1328,11 +1328,11 @@ function route_note_like(): void
 
 // ---------- comments ----------
 
-/** A note that can take comments: shared and its day released. Returns its id. */
+/** A note that can take comments: a shared one (any date, 권별 QT ahead of 오늘 QT too). Returns its id. */
 function commentable_note(int $id): int
 {
-    $st = db()->prepare('SELECT id FROM notes WHERE id = ? AND is_public = 1 AND date <= ?');
-    $st->execute([$id, today()]);
+    $st = db()->prepare('SELECT id FROM notes WHERE id = ? AND is_public = 1');
+    $st->execute([$id]);
     if ($st->fetchColumn() === false) {
         fail('공유 중인 나눔을 찾을 수 없습니다. 공유가 해제되었거나 삭제되었을 수 있어요.', 404);
     }
@@ -1401,12 +1401,12 @@ function route_comment_like(): void
     json_out(['id' => $id, 'note_id' => (int) $c['note_id'], 'like_count' => (int) $count, 'liked' => (bool) $liked]);
 }
 
-/** Comments by others on my notes that are shared and released (the ones I can see on screen). */
+/** Comments by others on my shared notes (the ones I can see on screen). */
 const RECEIVED_COMMENTS_SQL = <<<'SQL'
     FROM note_comments c
     JOIN notes n ON n.id = c.note_id
     JOIN users u ON u.id = c.user_id
-    WHERE n.user_id = :uid AND c.user_id <> :uid AND n.is_public = 1 AND n.date <= :today
+    WHERE n.user_id = :uid AND c.user_id <> :uid AND n.is_public = 1
     SQL;
 
 /** How many of those came after the newest one the member saw in 내 기록 > 받은 댓글. */
@@ -1414,19 +1414,19 @@ function count_new_comments(int $uid): int
 {
     $st = db()->prepare('SELECT COUNT(*) ' . RECEIVED_COMMENTS_SQL
         . ' AND c.id > (SELECT comments_seen_id FROM users WHERE id = :uid)');
-    $st->execute([':uid' => $uid, ':today' => today()]);
+    $st->execute([':uid' => $uid]);
     return (int) $st->fetchColumn();
 }
 
-/** Hearts on my shared, released notes given after the newest one I saw in 묵상·감사 기록. */
+/** Hearts on my shared notes given after the newest one I saw in 묵상·감사 기록. */
 function count_new_likes(int $uid): int
 {
     $st = db()->prepare(<<<'SQL'
         SELECT COUNT(*) FROM note_likes l JOIN notes n ON n.id = l.note_id
-        WHERE n.user_id = :uid AND n.is_public = 1 AND n.date <= :today
+        WHERE n.user_id = :uid AND n.is_public = 1
           AND l.id > (SELECT likes_seen_id FROM users WHERE id = :uid)
         SQL);
-    $st->execute([':uid' => $uid, ':today' => today()]);
+    $st->execute([':uid' => $uid]);
     return (int) $st->fetchColumn();
 }
 
@@ -1446,7 +1446,6 @@ function route_my_comments(): void
         . RECEIVED_COMMENTS_SQL
         . ' ORDER BY c.created_at DESC, c.id DESC LIMIT :limit OFFSET :offset');
     $st->bindValue(':uid', $uid, PDO::PARAM_INT);
-    $st->bindValue(':today', today());
     $st->bindValue(':limit', $limit + 1, PDO::PARAM_INT);
     $st->bindValue(':offset', $offset, PDO::PARAM_INT);
     $st->execute();
@@ -1672,14 +1671,14 @@ function route_my_notes(): void
     $st = db()->prepare('SELECT COALESCE(MAX(l.id), 0) FROM note_likes l JOIN notes n ON n.id = l.note_id WHERE n.user_id = ?');
     $st->execute([$uid]);
     $likesTop = (int) $st->fetchColumn();
-    // New hearts / comments per note (released shared notes only; others' comments only).
+    // New hearts / comments per note (shared notes only; others' comments only).
     $fresh = <<<'SQL'
         (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id AND l.id > :likes_seen
-            AND n.is_public = 1 AND n.date <= :today) AS new_likes,
+            AND n.is_public = 1) AS new_likes,
         (SELECT COUNT(*) FROM note_comments c WHERE c.note_id = n.id AND c.id > :comments_seen AND c.user_id <> n.user_id
-            AND n.is_public = 1 AND n.date <= :today) AS new_comments
+            AND n.is_public = 1) AS new_comments
         SQL;
-    $freshParams = [':likes_seen' => $likesSeen, ':comments_seen' => $commentsSeen, ':today' => today()];
+    $freshParams = [':likes_seen' => $likesSeen, ':comments_seen' => $commentsSeen];
     $shape = fn ($n) => [
         'id' => (int) $n['id'],
         'is_public' => (bool) $n['is_public'],
@@ -1730,7 +1729,7 @@ function route_my_notes(): void
                         COALESCE((SELECT MAX(c.created_at) FROM note_comments c WHERE c.note_id = n.id AND c.id > :comments_seen AND c.user_id <> n.user_id), '')
                     ) AS last_at
                 FROM notes n LEFT JOIN qt_days q ON q.date = n.date
-                WHERE n.user_id = :uid AND n.is_public = 1 AND n.date <= :today
+                WHERE n.user_id = :uid AND n.is_public = 1
             )
             WHERE new_likes > 0 OR new_comments > 0
             ORDER BY last_at DESC, id DESC
