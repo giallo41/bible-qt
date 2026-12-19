@@ -107,7 +107,7 @@ function report_data(int $uid, string $from, string $to): array
 
     $days = [];
     for ($d = $from; $d <= $to; $d = report_day_after($d)) {
-        $days[$d] = ['date' => $d, 'meditation' => 0, 'thanks' => 0, 'highlights' => 0, 'comments' => 0, 'qt' => false];
+        $days[$d] = ['date' => $d, 'meditation' => 0, 'thanks' => 0, 'highlights' => 0, 'comments' => 0, 'qt' => false, 'plan' => []];
     }
     $bump = function (string $at, string $key) use (&$days): void {
         $d = substr($at, 0, 10);
@@ -179,7 +179,7 @@ function report_data(int $uid, string $from, string $to): array
         WHERE c.user_id = ? AND l.created_at >= ? AND l.created_at < ? AND l.user_id != c.user_id
         SQL);
 
-    // QT 완료: the days ticked (by the QT's own date) during the week.
+    // 오늘 QT 완료: the days ticked (by the QT's own date) during the week.
     $checks = $q('SELECT date, created_at FROM checks WHERE user_id = ? AND created_at >= ? AND created_at < ?');
     foreach ($checks as $c) {
         $d = substr($c['created_at'], 0, 10);
@@ -187,11 +187,27 @@ function report_data(int $uid, string $from, string $to): array
             $days[$d]['qt'] = true;
         }
     }
+    // 권별 QT: the passages finished, on the day each was finished.
+    $plan = $q(<<<'SQL'
+        SELECT p.date, p.done_at, q.reference, q.title FROM plan_checks p LEFT JOIN qt_days q ON q.date = p.date
+        WHERE p.user_id = ? AND p.done_at >= ? AND p.done_at < ?
+        ORDER BY p.done_at, p.date
+        SQL);
+    foreach ($plan as $p) {
+        $d = substr($p['done_at'], 0, 10);
+        if (isset($days[$d])) {
+            $days[$d]['plan'][] = ['reference' => (string) ($p['reference'] ?? ''), 'title' => (string) ($p['title'] ?? ''), 'date' => $p['date']];
+        }
+    }
+    // A day the member read the Word: 오늘 QT or 권별 QT.
+    $readDays = count(array_filter($days, fn ($day) => $day['qt'] || $day['plan']));
 
     return [
         'from' => $from,
         'to' => $to,
         'qt_done' => count($checks),
+        'plan_done' => count($plan),
+        'read_days' => $readDays,
         'meditations' => $meditations,
         'meditation_shared' => $medShared,
         'thanks' => $thanks,
@@ -210,7 +226,8 @@ function report_data(int $uid, string $from, string $to): array
 function report_totals(array $d): array
 {
     return [
-        'qt' => $d['qt_done'],
+        'read_days' => $d['read_days'],
+        'plan' => $d['plan_done'],
         'meditation' => count($d['meditations']),
         'thanks' => $d['thanks']['count'],
         'highlights' => $d['highlights'],
@@ -304,14 +321,14 @@ function report_html(array $user, array $d, ?array $prev, bool $test = false, bo
             . REPORT_WEEKDAYS[$wd] . ' <span style="color:' . $muted . ';">' . (int) $w->format('n') . '/' . (int) $w->format('j') . '</span></td>'
             . '<td style="padding:4px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-radius:4px;overflow:hidden;"><tr>' . $cells . '</tr></table></td>'
             . '<td width="54" align="right" style="padding:4px 0 4px 8px;font-size:13px;color:' . $ink . ';white-space:nowrap;">'
-            . ($day['qt'] ? '<span style="color:' . $green . ';" title="QT 완료">✔</span> ' : '') . $total . '</td></tr>';
+            . ($day['qt'] || $day['plan'] ? '<span style="color:' . $green . ';" title="말씀 읽은 날">✔</span> ' : '') . $total . '</td></tr>';
     }
     $legend = '';
     foreach ($keys as $k => $label) {
         $legend .= '<span style="display:inline-block;margin-right:12px;font-size:12px;color:' . $muted . ';white-space:nowrap;">'
             . '<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:' . REPORT_BAR_COLORS[$k] . ';vertical-align:-1px;"></span> ' . $label . '</span>';
     }
-    $legend .= '<span style="display:inline-block;font-size:12px;color:' . $muted . ';white-space:nowrap;"><span style="color:' . $green . ';">✔</span> QT 완료한 날</span>';
+    $legend .= '<span style="display:inline-block;font-size:12px;color:' . $muted . ';white-space:nowrap;"><span style="color:' . $green . ';">✔</span> 말씀 읽은 날 (오늘 QT·권별 QT)</span>';
     $daily = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0">' . $rows . '</table><div style="margin-top:10px;">' . $legend . '</div>';
 
     // 묵상한 본문
@@ -328,6 +345,29 @@ function report_html(array $user, array $d, ?array $prev, bool $test = false, bo
         $medBody = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0">' . $list . '</table>';
     } else {
         $medBody = '<div style="font-size:14px;color:' . $muted . ';">이번 주에는 남긴 묵상이 없어요. 다음 주에는 한 줄이라도 기록해 보세요.</div>';
+    }
+
+    // 권별 QT 읽기: each day's finished passages (only when there were any).
+    $planBody = '';
+    if ($d['plan_done'] > 0) {
+        $prow = '';
+        $first = true;
+        foreach ($d['days'] as $day) {
+            if (!$day['plan']) {
+                continue;
+            }
+            $w = new DateTimeImmutable($day['date']);
+            $wd = (int) $w->format('w');
+            $dayColor = $wd === 0 ? '#b4483c' : ($wd === 6 ? '#4a6fa5' : $ink);
+            $refs = array_map(fn ($p) => h_($p['reference'] !== '' ? $p['reference'] : report_day_label($p['date']) . ' 본문'), $day['plan']);
+            $prow .= '<tr><td width="62" valign="top" style="padding:8px 8px 8px 0;font-size:13px;color:' . $dayColor . ';white-space:nowrap;border-top:' . ($first ? '0' : '1px solid ' . $line) . ';">'
+                . REPORT_WEEKDAYS[$wd] . ' <span style="color:' . $muted . ';">' . (int) $w->format('n') . '/' . (int) $w->format('j') . '</span></td>'
+                . '<td valign="top" style="padding:8px 0;font-size:14px;color:' . $ink . ';line-height:1.6;border-top:' . ($first ? '0' : '1px solid ' . $line) . ';">'
+                . '<span style="color:' . $green . ';">✔</span> ' . implode('<br><span style="color:' . $green . ';">✔</span> ', $refs) . '</td>'
+                . '<td width="40" align="right" valign="top" style="padding:8px 0 8px 8px;font-size:13px;color:' . $muted . ';white-space:nowrap;border-top:' . ($first ? '0' : '1px solid ' . $line) . ';">' . count($day['plan']) . '편</td></tr>';
+            $first = false;
+        }
+        $planBody = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0">' . $prow . '</table>';
     }
 
     // 하이라이트한 성경: books as bars, then a few of the verses.
@@ -401,12 +441,13 @@ function report_html(array $user, array $d, ?array $prev, bool $test = false, bo
                 : '한 주 동안 말씀 앞에 머문 시간을 정리해 드려요. 수고 많으셨어요.') . '</div>')
         . '</td></tr>'
         . '<tr><td style="padding:10px 18px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">'
-        . '<tr>' . $tile('QT 완료', $now['qt'] . '일', 'qt') . $tile('묵상', $now['meditation'] . '개', 'meditation', $d['meditation_shared'] ? '공유 ' . $d['meditation_shared'] : '')
+        . '<tr>' . $tile('말씀 읽은 날', $now['read_days'] . '일', 'read_days', '오늘 QT ' . $d['qt_done'] . '<br>권별 QT ' . $d['plan_done'] . '편') . $tile('묵상', $now['meditation'] . '개', 'meditation', $d['meditation_shared'] ? '공유 ' . $d['meditation_shared'] : '')
         . $tile('감사', $now['thanks'] . '개', 'thanks', $d['thanks']['shared'] ? '공유 ' . $d['thanks']['shared'] : '') . '</tr>'
         . '<tr>' . $tile('하이라이트', $now['highlights'] . '구절', 'highlights') . $tile('댓글', $now['comments'] . '개', 'comments', '쓴 ' . $d['comments_written'] . ' · 받은 ' . $d['comments_received'])
         . $tile('받은 하트', '<span style="color:#b4483c;">&#9829;&#65038;</span> ' . $now['hearts'], 'hearts') . '</tr>'
         . '</table></td></tr>'
         . $section('요일별 활동', $daily)
+        . ($planBody !== '' ? $section('권별 QT 읽기', $planBody, '이번 주 날짜별로 읽고 완료한 권별 QT 본문이에요.') : '')
         . $section('묵상한 본문', $medBody, '이번 주에 묵상을 남긴 QT 본문이에요.')
         . $section('하이라이트한 성경', $hlBody, '책별 하이라이트 수와 표시한 구절 일부예요.')
         . $section('나눔과 반응', $share)
@@ -446,7 +487,16 @@ function report_text(array $user, array $d, bool $test = false): string
         $lines[] = $msg['greeting'];
         $lines[] = '';
     }
-    $lines[] = "QT 완료 {$t['qt']}일 · 묵상 {$t['meditation']} · 감사 {$t['thanks']} · 하이라이트 {$t['highlights']}";
+    $lines[] = "말씀 읽은 날 {$t['read_days']}일 (오늘 QT {$d['qt_done']} · 권별 QT {$d['plan_done']}편) · 묵상 {$t['meditation']} · 감사 {$t['thanks']} · 하이라이트 {$t['highlights']}";
+    if ($d['plan_done'] > 0) {
+        $lines[] = '';
+        $lines[] = '[권별 QT 읽기]';
+        foreach ($d['days'] as $day) {
+            if ($day['plan']) {
+                $lines[] = '- ' . report_day_label($day['date']) . ': ' . implode(', ', array_map(fn ($p) => $p['reference'] !== '' ? $p['reference'] : $p['date'], $day['plan']));
+            }
+        }
+    }
     $lines[] = "댓글: 쓴 {$d['comments_written']} · 받은 {$d['comments_received']} · 받은 하트 {$t['hearts']}";
     if ($d['meditations']) {
         $lines[] = '';
