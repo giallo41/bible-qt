@@ -3226,7 +3226,7 @@
       : h('p', { class: 'muted empty-pad' }, '아직 받은 메시지가 없어요. 주간 묵상 리포트를 받으면 메일과 함께 이곳에도 차곡차곡 쌓여요.');
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '메시지 수신함')),
-      h('p', { class: 'muted small received-intro' }, '매주 토요일 저녁에 받은 주간 묵상 리포트예요. 누르면 리포트 전체를 볼 수 있어요.'),
+      h('p', { class: 'muted small received-intro' }, '매주 일요일 아침에 받은 주간 묵상 리포트예요. 누르면 리포트 전체를 볼 수 있어요.'),
       list);
   }
 
@@ -4201,8 +4201,8 @@
     return [
       statTiles([
         ['받는 회원', `${chosen.length.toLocaleString()}명`, `전체 ${members.length.toLocaleString()}명 중`],
-        ['다음 발송', (([, m, d]) => `${m}월 ${d}일 (토)`)(parts(data.next_send)), '저녁 10시 (회원마다 현지 시간)'],
-        ['담기는 기간', '그 주 한 주', '일요일 ~ 토요일'],
+        ['다음 발송', (([, m, d]) => `${m}월 ${d}일 (일)`)(parts(data.next_send)), '오전 5시 (회원마다 현지 시간)'],
+        ['담기는 기간', '지난 한 주', '일요일 ~ 토요일'],
       ]),
       h('section', { class: 'card' },
         h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '메일 제목과 인사말')),
