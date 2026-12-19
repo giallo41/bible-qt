@@ -464,10 +464,19 @@
   }
 
   // ---------- push notifications & app icon badge ----------
+  // On by default: a signed-in member's first tap asks the phone for permission once; after
+  // that this device is kept subscribed unless the member turns it off in 계정 관리.
   const PUSH_OK = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const STANDALONE = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const PUSH_PREF_KEY = 'bibleqt.push';      // 'off' once the member turned it off here
+  const PUSH_ASKED_KEY = 'bibleqt.pushAsked'; // the one automatic permission prompt was shown
   let swReady = null;
+  let pushRedraw = null; // the open 계정 관리 notification section, if any
+
+  const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
+  const pushWanted = () => lsGet(PUSH_PREF_KEY) !== 'off';
 
   /** The number on the app icon (installed app only; ignored elsewhere). */
   function setIconBadge(n) {
@@ -484,6 +493,16 @@
     });
     if (state.user) setIconBadge(state.newLikes + state.newComments + state.newReports);
     refreshPushState(true);
+    // The permission prompt needs a tap: ask on the member's first one, once per device.
+    document.addEventListener('pointerup', autoPushOnTap, true);
+  }
+
+  function autoPushOnTap() {
+    if (!PUSH_OK || !state.user || !pushWanted() || lsGet(PUSH_ASKED_KEY)) return;
+    if (Notification.permission !== 'default') return;
+    document.removeEventListener('pointerup', autoPushOnTap, true);
+    lsSet(PUSH_ASKED_KEY, '1');
+    pushEnable({ quiet: true });
   }
 
   async function currentSub() {
@@ -491,27 +510,34 @@
     return reg ? reg.pushManager.getSubscription() : null;
   }
 
-  /** Learn whether this device gets notifications; on start, re-send the subscription (the signed-in member may have changed). */
+  /**
+   * Learn whether this device gets notifications. With sync (app start, sign-in): re-send the
+   * subscription (the signed-in member may have changed), or subscribe again quietly when the
+   * member wants it and the phone already allows it (e.g. after signing out and back in).
+   */
   async function refreshPushState(sync = false) {
-    if (!PUSH_OK) { state.push = 'unsupported'; return; }
+    if (!PUSH_OK) { state.push = 'unsupported'; pushRedraw?.(); return; }
     try {
       const sub = await currentSub();
       state.push = Notification.permission === 'denied' ? 'denied' : sub ? 'on' : 'off';
-      if (sync && sub && state.user) api('push_subscribe', { body: sub.toJSON() }).catch(() => {});
+      if (sync && state.user) {
+        if (sub) api('push_subscribe', { body: sub.toJSON() }).catch(() => {});
+        else if (pushWanted() && Notification.permission === 'granted') pushEnable({ quiet: true });
+      }
     } catch { state.push = 'off'; }
-    if (state.view === 'me') renderMe();
+    pushRedraw?.();
   }
 
   const b64uBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
-  async function pushOn(btn) {
-    btn.disabled = true;
+  /** Ask (if needed) and subscribe this device. quiet: no toasts (automatic). */
+  async function pushEnable({ quiet = false } = {}) {
     try {
-      const perm = await Notification.requestPermission();
+      const perm = await Notification.requestPermission(); // first: it must run inside the tap
       if (perm !== 'granted') {
         state.push = perm === 'denied' ? 'denied' : 'off';
-        toast('알림이 허용되지 않았어요.');
-        return;
+        if (!quiet) toast(perm === 'denied' ? '알림이 차단되어 있어요. 휴대폰(브라우저) 설정에서 허용해 주세요.' : '알림이 허용되지 않았어요.');
+        return false;
       }
       const reg = await swReady;
       if (!reg) throw new Error('이 브라우저에서는 알림을 켤 수 없어요.');
@@ -522,17 +548,19 @@
       if (sub && have && (have.length !== want.length || have.some((b, i) => b !== want[i]))) { await sub.unsubscribe(); sub = null; }
       sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
       await api('push_subscribe', { body: sub.toJSON() });
+      lsSet(PUSH_PREF_KEY, 'on');
       state.push = 'on';
-      toast('알림을 켰어요. 테스트 알림을 보내 볼게요.');
-      api('push_test', { body: {} }).catch(() => {});
+      if (!quiet) toast('알림을 켰어요.');
+      return true;
     } catch (e) {
-      toast(e.message || '알림을 켜지 못했어요.');
+      if (!quiet) toast(e.message || '알림을 켜지 못했어요.');
+      return false;
     } finally {
-      btn.disabled = false;
-      renderMe();
+      pushRedraw?.();
     }
   }
 
+  /** This device stops getting the account's notifications (sign-out keeps the member's choice). */
   async function pushOffHere() {
     try {
       const sub = await currentSub();
@@ -542,11 +570,19 @@
     } catch { /* nothing to undo */ }
   }
 
+  async function pushDisable() {
+    lsSet(PUSH_PREF_KEY, 'off');
+    await pushOffHere();
+    state.push = 'off';
+    toast('이 기기의 알림을 껐어요.');
+    pushRedraw?.();
+  }
+
   async function pushTest(btn) {
     btn.disabled = true;
     try {
       const r = await api('push_test', { body: {} });
-      toast(r.sent ? '테스트 알림을 보냈어요. 잠시 후 도착해요.' : '알림을 보낼 기기가 없어요. 알림을 다시 켜 주세요.');
+      toast(r.sent ? '테스트 알림을 보냈어요. 잠시 후 도착해요.' : '알림을 보낼 기기가 없어요. 알림을 껐다가 다시 켜 주세요.');
       if (!r.sent) refreshPushState(false);
     } catch (e) {
       toast(e.message);
@@ -555,36 +591,40 @@
     }
   }
 
-  /** 내 기록: turn this device's notifications on or off, or how to get them. */
-  function pushBar() {
-    const st = state.push;
-    const bell = icon('bell');
-    if (st === 'on') {
-      return h('div', { class: 'push-bar is-on' }, bell,
-        h('span', { class: 'push-text' }, '이 기기에서 하트·댓글·주간 리포트 알림을 받고 있어요.'),
-        h('span', { class: 'push-actions' },
-          h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => pushTest(e.currentTarget) }, '테스트'),
-          h('button', {
-            class: 'btn btn-ghost btn-sm', type: 'button',
-            onclick: async () => { await pushOffHere(); state.push = 'off'; toast('이 기기의 알림을 껐어요.'); renderMe(); },
-          }, '끄기')));
-    }
-    if (st === 'off') {
-      return h('div', { class: 'push-bar' }, bell,
-        h('span', { class: 'push-text' }, '하트·댓글·주간 리포트가 오면 휴대폰 알림과 앱 아이콘 숫자로 알려 드려요.'),
-        h('span', { class: 'push-actions' },
-          h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: (e) => pushOn(e.currentTarget) }, '알림 켜기')));
-    }
-    if (st === 'denied') {
-      return h('div', { class: 'push-bar is-muted' }, bell,
-        h('span', { class: 'push-text' }, '알림이 차단되어 있어요. 휴대폰(브라우저) 설정에서 BibleQT 알림을 허용하면 켤 수 있어요.'));
-    }
-    if (st === 'unsupported' && IS_IOS && !STANDALONE) {
-      return h('div', { class: 'push-bar is-muted' }, bell,
-        h('span', { class: 'push-text' }, '아이폰은 Safari 공유 버튼 → ', h('strong', null, '홈 화면에 추가'),
-          '로 앱을 설치한 뒤, 그 앱에서 알림을 켤 수 있어요.'));
-    }
-    return null;
+  /** 계정 관리 > 알림: a toggle for this device, or how to get notifications here. */
+  function pushSection() {
+    const box = h('section', { class: 'account-section push-section' });
+    const draw = () => {
+      const st = state.push;
+      const kids = [h('h3', { class: 'section-title' }, '알림')];
+      if (st === 'unsupported' || st === null) {
+        kids.push(h('p', { class: 'hint' }, IS_IOS && !STANDALONE
+          ? ['아이폰은 Safari 공유 버튼 → ', h('strong', null, '홈 화면에 추가'), '로 앱을 설치한 뒤, 그 앱의 계정 관리에서 알림을 켤 수 있어요.']
+          : '이 브라우저에서는 알림을 받을 수 없어요.'));
+      } else {
+        const on = st === 'on';
+        const input = h('input', {
+          type: 'checkbox', class: 'switch-input', checked: on, disabled: st === 'denied',
+          onchange: async (e) => {
+            e.target.disabled = true;
+            if (e.target.checked) await pushEnable(); else await pushDisable();
+            draw();
+          },
+        });
+        kids.push(h('div', { class: 'push-row' },
+          h('label', { class: 'switch' }, input, h('span', { class: 'switch-track', 'aria-hidden': 'true' }),
+            h('span', { class: 'switch-label' }, '하트·댓글·주간 리포트 알림')),
+          on ? h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => pushTest(e.currentTarget) }, '테스트 알림') : null));
+        kids.push(h('p', { class: 'hint' },
+          st === 'denied' ? '휴대폰(브라우저) 설정에서 BibleQT 알림이 차단되어 있어요. 설정에서 허용한 뒤 다시 켜 주세요.'
+            : on ? '이 기기에서 휴대폰 알림과 앱 아이콘 숫자로 알려 드려요. 기기마다 따로 설정돼요.'
+              : '꺼져 있어요. 켜면 이 기기로 알림을 보내 드려요.'));
+      }
+      box.replaceChildren(...kids);
+    };
+    pushRedraw = draw;
+    draw();
+    return box;
   }
 
   async function logout() {
@@ -2756,7 +2796,7 @@
         onclick: () => { openAccount(); $('#account-dialog').addEventListener('close', () => renderMe(), { once: true }); },
       }, state.mustChangePassword ? '비밀번호 바꾸기' : '계정 관리'),
       h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: logout }, '로그아웃'));
-    pageShell('내 기록', `${state.user.name}님의 QT 여정`, account, pushBar(), scrollTabs(tabs), body);
+    pageShell('내 기록', `${state.user.name}님의 QT 여정`, account, scrollTabs(tabs), body);
   }
 
   const loadingCard = () => h('section', { class: 'card', 'aria-busy': 'true' },
@@ -4041,6 +4081,7 @@
       state.mustChangePassword ? h('div', { class: 'notice', role: 'status' },
         h('strong', null, '임시 비밀번호로 로그인했어요.'), ' 계정을 안전하게 지키려면 지금 새 비밀번호로 바꿔 주세요. 아래 "임시 비밀번호" 칸에는 방금 로그인할 때 쓴 비밀번호를 넣으면 돼요.') : null,
       state.mustChangePassword ? null : nameForm,
+      state.mustChangePassword ? null : pushSection(),
       state.mustChangePassword ? null : emailForm,
       pwForm,
       h('div', { class: 'account-foot' },
