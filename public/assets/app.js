@@ -1093,7 +1093,7 @@
       card.append(h('ul', { class: 'note-list' }, day.notes.map((n) => noteItem(n, day.date, ctx))));
     } else if (!isFuture) {
       card.append(h('p', { class: 'muted small-gap' }, ctx.plan
-        ? `기록을 남기면 권별 QT 완료로 체크돼요.${day.date > state.today ? ` 공유한 기록은 ${formatDay(day.date)}부터 다른 회원에게 보여요.` : ''}`
+        ? '기록을 남기면 권별 QT 완료로 체크돼요.'
         : '기록을 남기면 이 날짜가 자동으로 QT 완료로 체크돼요.'));
     }
     return card;
@@ -1107,12 +1107,9 @@
       h('span', { class: 'switch-label' }, '다른 사람과 공유'));
   }
 
-  /** What sharing does, said for this day: shared notes on a day still to come wait for it. */
-  function shareHintText(on, date) {
-    if (!on) return '나만 볼 수 있어요.';
-    return date > state.today
-      ? `${formatDay(date)} 공개일부터 이 날짜를 보는 모든 사람에게 이름과 함께 보여요.`
-      : '이 날짜를 보는 모든 사람에게 이름과 함께 보여요.';
+  /** What sharing does: shown with my name right away, also on 권별 QT passages not yet open as 오늘 QT. */
+  function shareHintText(on) {
+    return on ? '이 본문을 보는 모든 사람에게 이름과 함께 바로 보여요.' : '나만 볼 수 있어요.';
   }
 
   function noteForm(day, ctx = {}) {
@@ -1162,7 +1159,7 @@
         onclick: () => { state.kind = k; rerenderView(); $(`#${inputId}`)?.focus(); },
       }, v.label)));
 
-    const shareHint = h('span', { class: 'share-hint' }, shareHintText(state.share, day.date));
+    const shareHint = h('span', { class: 'share-hint' }, shareHintText(state.share));
     // Native append writes null as the text "null": 권별 QT has no quote bar.
     form.append(...[seg, quoteBar(day, ta, { hint: !ctx.plan }), ta,
       h('div', { class: 'form-row' },
@@ -1170,7 +1167,7 @@
           shareSwitch(state.share, (v) => {
             state.share = v;
             writeSharePref(v);
-            shareHint.textContent = shareHintText(v, day.date);
+            shareHint.textContent = shareHintText(v);
           }),
           shareHint),
         h('div', { class: 'submit-row' }, counter, submit))].filter(Boolean));
@@ -1247,19 +1244,15 @@
       h('div', { class: 'quote-chips' }, chips));
   }
 
-  function visibilityBadge(isPublic, date = '') {
+  function visibilityBadge(isPublic) {
     if (!isPublic) return h('span', { class: 'vis' }, icon('lock'), '나만 보기');
-    if (date && date > state.today) {
-      const [, m, d] = parts(date);
-      return h('span', { class: 'vis vis-scheduled' }, icon('users'), `${m}월 ${d}일 공개 예정`);
-    }
     return h('span', { class: 'vis vis-public' }, icon('users'), '공유 중');
   }
 
   function noteItem(note, date, ctx = {}) {
     const meta = h('div', { class: 'note-meta' },
       h('span', { class: `kind kind-${note.kind}` }, KINDS[note.kind]?.label ?? note.kind),
-      visibilityBadge(note.is_public, date),
+      visibilityBadge(note.is_public),
       h('time', { datetime: note.created_at.replace(' ', 'T') }, formatStamp(note.created_at)),
       note.updated_at !== note.created_at ? h('span', null, '(수정됨)') : null,
       likeCount(note));
@@ -1293,10 +1286,9 @@
     meta.append(h('span', { class: 'note-actions' },
       h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => { state.editingId = note.id; rerenderView(); } }, '수정'),
       h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => deleteNote(note) }, '삭제')));
-    const released = note.is_public && date <= state.today;
     return h('li', { class: 'note-item' }, meta, h('p', { class: 'note-body' }, note.body),
-      released ? h('div', { class: 'note-foot' }, commentToggle(note)) : null,
-      released ? commentBlock(note) : null);
+      note.is_public ? h('div', { class: 'note-foot' }, commentToggle(note)) : null,
+      note.is_public ? commentBlock(note) : null);
   }
 
   function sharedCard(day) {
@@ -1305,10 +1297,6 @@
       h('div', { class: 'card-head' },
         h('h2', { class: 'card-title' }, '함께 나누는 묵상 · 감사'),
         shared.length ? h('span', { class: 'count-pill' }, `${shared.length}개`) : null));
-    if (day.date > state.today) {
-      card.append(h('p', { class: 'muted' }, `${formatDay(day.date)} 공개일부터 회원들이 공유한 나눔을 볼 수 있어요.`));
-      return card;
-    }
     if (!shared.length) {
       card.append(h('p', { class: 'muted' },
         state.user ? '아직 공유된 나눔이 없어요. 기록할 때 "다른 사람과 공유"를 켜면 이곳에 보여요.' : '아직 공유된 나눔이 없어요.'));
@@ -3123,7 +3111,7 @@
       body,
       more,
       h('div', { class: 'note-meta note-card-foot' },
-        visibilityBadge(n.is_public, n.date),
+        visibilityBadge(n.is_public),
         likeCount(n),
         n.is_public && n.comment_count ? h('span', { class: 'comment-static', 'aria-label': `댓글 ${n.comment_count}개` }, icon('comment'), n.comment_count) : null,
         h('time', { class: 'note-card-time' }, formatStamp(n.created_at))));
