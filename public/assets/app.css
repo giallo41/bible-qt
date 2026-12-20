@@ -1698,6 +1698,33 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .note-card-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .note-card-time { margin-left: auto; }
 .note-feed-end { text-align: center; padding: 18px 0 6px; display: grid; gap: 8px; justify-items: center; }
+/* 내 기록 > 하이라이트 as cards */
+.hl-cards { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); align-items: stretch; }
+.hl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  border: 1px solid var(--line);
+  border-top: 3px solid #d9b44a;
+  border-radius: 14px;
+  background: var(--surface-2);
+  min-width: 0;
+}
+.hl-card-head { display: flex; align-items: center; gap: 8px; }
+.hl-card-ref { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 1rem; color: var(--text); text-decoration: none; word-break: keep-all; }
+.hl-card-ref .icon { width: 16px; height: 16px; color: #c9a227; flex: none; }
+.hl-card-ref:hover { text-decoration: underline; }
+.hl-card-del { margin-left: auto; display: inline-grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 999px; background: none; color: var(--muted); cursor: pointer; flex: none; }
+.hl-card-del .icon { width: 16px; height: 16px; }
+.hl-card-del:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.hl-card-text { margin: 0; font-family: var(--serif); font-size: 1.06rem; line-height: 1.85; word-break: keep-all; overflow-wrap: anywhere; }
+.hl-mark { background: linear-gradient(transparent 55%, var(--hl) 55%); box-decoration-break: clone; -webkit-box-decoration-break: clone; padding: 0 2px; }
+.hl-card-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: .82rem; }
+.hl-card-qt { color: var(--text); text-decoration: none; min-width: 0; }
+.hl-card-qt:hover { text-decoration: underline; }
+.hl-card-time { margin-left: auto; color: var(--muted); white-space: nowrap; }
+@media (max-width: 639px) { .hl-cards { grid-template-columns: 1fr; gap: 12px; } }
 .pager { display: flex; justify-content: center; align-items: center; gap: 4px; margin-top: 20px; flex-wrap: wrap; }
 .pager button {
   min-width: 36px; height: 36px; padding: 0 8px; border-radius: 10px; border: 1px solid transparent;

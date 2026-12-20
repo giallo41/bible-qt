@@ -2790,6 +2790,7 @@
     const data = await api('my_highlights', { params: { offset } });
     state.me.highlights = reset ? data.highlights : [...state.me.highlights, ...data.highlights];
     state.me.hlMore = data.has_more;
+    state.me.hlTotal = data.total ?? state.me.highlights.length;
   }
 
   function renderMe() {
@@ -3349,17 +3350,15 @@
     }
   }
 
+  let hlObserver = null;
+
+  /** 내 기록 > 하이라이트: cards, newest first; the next 20 load as the end comes near. */
   function meHighlights() {
     const hls = state.me.highlights;
-    const list = hls.length
-      ? h('ul', { class: 'history' }, hls.map((hl) => h('li', { class: 'history-item' },
-        h('div', { class: 'history-head' },
-          h('a', { class: 'history-date', href: `#${hl.date}` }, formatFullDay(hl.date)),
-          h('span', { class: 'muted' }, [hl.reference, hl.title].filter(Boolean).join(' · ')),
-          h('span', { class: 'note-actions' },
-            h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => deleteHighlight(hl) }, '삭제'))),
-        h('blockquote', { class: 'hl-quote' },
-          hl.verse ? h('span', { class: 'verse-num' }, `${hl.verse}.`) : null, hl.text))))
+    hlObserver?.disconnect();
+    hlObserver = null;
+    const cards = hls.length
+      ? h('ul', { class: 'hl-cards' }, hls.map(hlCard))
       : h('p', { class: 'muted empty-pad' }, '아직 하이라이트가 없어요. 말씀 본문에서 마음에 닿는 구절을 눌러 보세요.');
     const exportBar = hls.length ? h('div', { class: 'export-bar' },
       h('span', { class: 'muted small' }, '하이라이트한 구절 전체를 파일로 받기'),
@@ -3369,11 +3368,50 @@
           type: 'button',
           onclick: (e) => downloadFile('export_highlights', { format }, e.currentTarget, `BibleQT_하이라이트.${format}`),
         }, icon('download'), label)))) : null;
+
+    let footer = null;
+    if (hls.length) {
+      const loadMore = async () => {
+        state.me.hlLoading = true;
+        try { await loadMyHighlights(false); state.me.hlError = ''; } catch (e) { state.me.hlError = e.message; } finally { state.me.hlLoading = false; }
+        renderMe();
+      };
+      if (state.me.hlMore && state.me.hlError) {
+        footer = h('div', { class: 'note-feed-end' }, h('p', { class: 'muted small' }, state.me.hlError),
+          h('button', { class: 'btn btn-sm', type: 'button', onclick: loadMore }, '다시 불러오기'));
+      } else if (state.me.hlMore) {
+        footer = h('p', { class: 'muted small note-feed-end', 'aria-live': 'polite' }, '하이라이트를 더 불러오는 중…');
+        hlObserver = new IntersectionObserver((entries) => {
+          if (entries.some((e) => e.isIntersecting) && !state.me.hlLoading) loadMore();
+        }, { rootMargin: '800px 0px' });
+        requestAnimationFrame(() => { if (footer.isConnected) hlObserver?.observe(footer); });
+      } else if (hls.length > 6) {
+        footer = h('p', { class: 'muted small note-feed-end' }, `하이라이트 ${hls.length.toLocaleString()}개를 모두 봤어요`);
+      }
+    }
+    const total = state.me.hlTotal;
     return h('section', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '내 하이라이트')),
+      h('div', { class: 'card-head' },
+        h('h2', { class: 'card-title' }, '내 하이라이트', total ? h('span', { class: 'muted small notes-total' }, `${total.toLocaleString()}개`) : null)),
       exportBar,
-      list,
-      state.me.hlMore ? moreButton(async () => { await loadMyHighlights(false); renderMe(); }) : null);
+      cards,
+      footer);
+  }
+
+  /** One highlighted verse as a card: where it is, the verse in marker, the QT it came from. */
+  function hlCard(hl) {
+    const href = noteHref(hl);
+    return h('li', { class: 'hl-card' },
+      h('div', { class: 'hl-card-head' },
+        h('a', { class: 'hl-card-ref', href }, icon('marker'), verseLabel(hl.reference, hl.verse) || formatDay(hl.date)),
+        h('button', {
+          class: 'hl-card-del', type: 'button', title: '삭제', 'aria-label': `${verseLabel(hl.reference, hl.verse)} 하이라이트 삭제`,
+          onclick: () => deleteHighlight(hl),
+        }, icon('close'))),
+      h('blockquote', { class: 'hl-card-text' }, h('span', { class: 'hl-mark' }, hl.text)),
+      h('div', { class: 'hl-card-foot' },
+        h('a', { class: 'hl-card-qt', href }, `${formatDay(hl.date)} QT`, hl.title ? h('span', { class: 'muted' }, ` · ${hl.title}`) : null),
+        h('time', { class: 'hl-card-time', datetime: hl.created_at.replace(' ', 'T') }, formatStamp(hl.created_at))));
   }
 
   function moreButton(load) {
@@ -3393,6 +3431,7 @@
     return withBusy(async () => {
       await api('highlight_delete', { body: { id: hl.id } });
       state.me.highlights = state.me.highlights.filter((x) => x.id !== hl.id);
+      if (state.me.hlTotal) state.me.hlTotal--;
       if (state.day?.date === hl.date) state.day.highlights = state.day.highlights.filter((x) => x.line !== hl.line);
       renderMe();
       toast('삭제했어요.');
