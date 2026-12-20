@@ -919,19 +919,23 @@ function route_my_highlights(): void
 {
     $u = require_user();
     $offset = max(0, (int) ($_GET['offset'] ?? 0));
-    $limit = 30;
+    $limit = 20;
+    // Newest highlighted first; 내 기록 shows them as cards, 20 more as the member scrolls.
     $st = db()->prepare(<<<'SQL'
         SELECT h.id, h.date, h.line, h.verse, h.text, h.reference, h.created_at, q.title
         FROM highlights h LEFT JOIN qt_days q ON q.date = h.date
         WHERE h.user_id = ?
-        ORDER BY h.date DESC, h.line ASC
+        ORDER BY h.created_at DESC, h.id DESC
         LIMIT ? OFFSET ?
         SQL);
     $st->execute([$u['id'], $limit + 1, $offset]);
     $rows = $st->fetchAll();
+    $cnt = db()->prepare('SELECT COUNT(*) FROM highlights WHERE user_id = ?');
+    $cnt->execute([$u['id']]);
     json_out([
         'highlights' => array_map(fn ($h) => ['id' => (int) $h['id'], 'line' => (int) $h['line']] + $h, array_slice($rows, 0, $limit)),
         'has_more' => count($rows) > $limit,
+        'total' => (int) $cnt->fetchColumn(),
     ]);
 }
 
