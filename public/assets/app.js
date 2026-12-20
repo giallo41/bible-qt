@@ -313,7 +313,8 @@
   // #YYYY-MM-DD  -> day view
   // #me, #me/notes, #me/highlights -> personal records
   // #admin -> admin statistics
-  // #plan, #plan/<1-66>[/<date>] -> 권별 QT (book list / a book's chapters / one reading)
+  // #plan -> 권별 QT: where the member left off (else the book list); #plan/list -> the book list;
+  // #plan/<1-66>[/<date>] -> a book's chapters / one reading
   // #bible, #bible/<1-66>[/<post id>] -> 성경 지식 (book list / a book's newest or given post)
   function route() {
     const hash = decodeURIComponent(location.hash.slice(1));
@@ -327,7 +328,7 @@
       const [, b = '', d = ''] = hash.split('/');
       const n = /^\d{1,2}$/.test(b) && Number(b) >= 1 && Number(b) <= 66 ? Number(b) : 0;
       showPage('plan');
-      openPlan(n, n && isValidDate(d) ? d : '');
+      openPlan(n, n && isValidDate(d) ? d : '', { resume: hash === 'plan' });
       return;
     }
     if (hash === 'bible' || hash.startsWith('bible/')) {
@@ -2424,7 +2425,37 @@
     state.plan.books = planByBook(data.days);
   }
 
-  async function openPlan(book, date) {
+  /**
+   * Where a member who has finished 권별 QT before goes on: the first not-yet-done reading after
+   * the one finished most recently, in Bible order (into the next book when one ends).
+   * null when they never finished one, or nothing undone comes after it.
+   */
+  function planResumeTarget() {
+    const done = state.plan.done || {};
+    const order = [];
+    for (const b of state.plan.books || []) for (const e of b.entries) order.push({ n: b.n, e });
+    let last = -1;
+    let lastAt = '';
+    order.forEach((x, i) => {
+      const at = done[x.e.date];
+      if (at && at >= lastAt) { last = i; lastAt = at; }
+    });
+    if (last < 0) return null;
+    return order.slice(last + 1).find((x) => !done[x.e.date]) || null;
+  }
+
+  /** On #plan: jump to where the member left off, if anywhere. True when it did. */
+  function planResume() {
+    if (state.view !== 'plan' || location.hash !== '#plan') return false;
+    const next = planResumeTarget();
+    if (!next) return false;
+    // Replace, so Back doesn't land on #plan and bounce here again.
+    location.replace(`#plan/${next.n}/${next.e.date}`);
+    toast(`이어서 읽기: ${bookName(next.n)} ${next.e.label || ''}`.trim());
+    return true;
+  }
+
+  async function openPlan(book, date, { resume = false } = {}) {
     const moved = state.plan.book !== book || state.plan.date !== date;
     state.plan.book = book;
     state.plan.date = date;
@@ -2433,6 +2464,7 @@
       return;
     }
     if (!book) state.plan.query = '';
+    if (resume && state.plan.books && planResume()) return; // already loaded: go on without showing the list first
     if (moved && state.view === 'plan') window.scrollTo(0, 0);
     renderPlan();
     try {
@@ -2443,6 +2475,7 @@
     } catch (e) {
       state.plan.error = e.message;
     }
+    if (resume && !state.plan.error && planResume()) return;
     if (state.view === 'plan' && state.plan.book === book && state.plan.date === date && state.user) renderPlan();
   }
 
@@ -2458,7 +2491,7 @@
     const ready = state.plan.books && (!date || state.plan.item[date]);
     if (error && !ready) {
       pageShell(book ? bookName(book) : '권별 QT', null,
-        h('div', { class: 'kb-nav' }, h('a', { class: 'kb-back', href: book ? `#plan/${book}` : '#plan' }, icon('left'), book ? '목록으로' : '66권 목록')),
+        h('div', { class: 'kb-nav' }, h('a', { class: 'kb-back', href: book ? `#plan/${book}` : '#plan/list' }, icon('left'), book ? '목록으로' : '66권 목록')),
         h('section', { class: 'card empty-state' }, h('p', null, error),
           h('button', { class: 'btn', type: 'button', onclick: () => openPlan(book, date) }, '다시 시도')));
       return;
@@ -2541,7 +2574,7 @@
     let prev = n - 1; while (prev >= 1 && !has(prev)) prev--;
     let next = n + 1; while (next <= 66 && !has(next)) next++;
     const nav = h('div', { class: 'kb-nav' },
-      h('a', { class: 'kb-back', href: '#plan' }, icon('left'), '66권 목록'),
+      h('a', { class: 'kb-back', href: '#plan/list' }, icon('left'), '66권 목록'),
       h('span', { class: 'spacer' }),
       prev >= 1 ? h('a', { class: 'kb-step', href: `#plan/${prev}`, 'aria-label': `이전 책: ${bookName(prev)}` }, icon('left'), bookName(prev)) : null,
       next <= 66 ? h('a', { class: 'kb-step', href: `#plan/${next}`, 'aria-label': `다음 책: ${bookName(next)}` }, bookName(next), icon('right')) : null);
