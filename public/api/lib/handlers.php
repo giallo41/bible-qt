@@ -83,6 +83,7 @@ function handle_request(): void
             'admin_member_delete' => 'route_admin_member_delete',
             'visit' => 'route_visit',
             'track_youtube' => 'route_track_youtube',
+            'admin_music_set' => 'route_admin_music_set',
             'traffic' => 'route_traffic',
         ],
     ];
@@ -460,6 +461,7 @@ function route_me(): void
         'new_comments' => $u === null ? 0 : count_new_comments((int) $u['id']),
         'new_likes' => $u === null ? 0 : count_new_likes((int) $u['id']),
         'new_reports' => $u === null ? 0 : count_new_reports((int) $u['id']),
+        'music_url' => music_url(),
     ]);
 }
 
@@ -860,6 +862,24 @@ function normalize_youtube_url(string $url): string
         $seconds = (int) ($m[1] ?? 0) * 3600 + (int) ($m[2] ?? 0) * 60 + (int) ($m[3] ?? 0);
     }
     return 'https://www.youtube.com/watch?v=' . $id . ($seconds > 0 ? "&t={$seconds}s" : '');
+}
+
+/** Played in the same player once a QT's 말씀 video ends (admin › YouTube); '' = off. */
+const MUSIC_DEFAULT_URL = 'https://www.youtube.com/watch?v=1RBqJP3gV04';
+
+function music_url(): string
+{
+    $v = setting_get('music_url', "\0");
+    return $v === "\0" ? MUSIC_DEFAULT_URL : $v; // never set yet: the first pick
+}
+
+/** Admin: change (or clear, to turn off) the meditation music that follows each 말씀 video. */
+function route_admin_music_set(): void
+{
+    require_admin();
+    $url = normalize_youtube_url(text_in('url', 500, '유튜브 링크'));
+    setting_set('music_url', $url);
+    json_out(['music_url' => $url]);
 }
 
 // ---------- highlights ----------
@@ -2421,5 +2441,6 @@ function route_admin_youtube(): void
         ],
         'daily' => array_values($daily),
         'videos' => $byVideo,
+        'music_url' => music_url(),
     ]);
 }

@@ -1013,19 +1013,67 @@
     }
   }
 
+  const YT_EMBED = 'https://www.youtube-nocookie.com';
+
+  /**
+   * When the 말씀 video ends, play the meditation music (admin › YouTube) in the same player.
+   * The site's CSP doesn't allow YouTube's API script, so this speaks the embed's postMessage
+   * protocol directly: say we're listening, then watch for playerState 0 (ended).
+   * Wired on the iframe's load: copies made by a re-render never load, so they never listen.
+   */
+  function followWithMusic(iframe, music, caption) {
+    let switched = false;
+    let heard = false;
+    const send = (msg) => iframe.contentWindow?.postMessage(JSON.stringify({ id: 'bqt', channel: 'widget', ...msg }), YT_EMBED);
+    const onMessage = (e) => {
+      if (e.origin !== YT_EMBED || e.source !== iframe.contentWindow) return;
+      if (!iframe.isConnected) { window.removeEventListener('message', onMessage); return; }
+      let d;
+      try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch { return; }
+      heard = true;
+      const ps = d?.event === 'onStateChange' ? d.info : d?.event === 'infoDelivery' ? d.info?.playerState : undefined;
+      if (ps === 0 && !switched) {
+        switched = true;
+        send({ event: 'command', func: 'loadVideoById', args: [{ videoId: music.id, startSeconds: music.start || 0 }] });
+        if (caption) {
+          caption.replaceChildren(icon('play'), '묵상 음악이 이어서 재생되고 있어요');
+          caption.classList.add('on');
+        }
+      }
+    };
+    iframe.addEventListener('load', () => {
+      window.removeEventListener('message', onMessage);
+      window.addEventListener('message', onMessage);
+      heard = false;
+      let tries = 0;
+      const ping = () => {
+        if (heard || tries++ > 20 || !iframe.isConnected) return;
+        send({ event: 'listening' });
+        send({ event: 'command', func: 'addEventListener', args: ['onStateChange'] });
+        setTimeout(ping, 500);
+      };
+      ping();
+    });
+  }
+
   function youtubeBlock(url, date) {
     const yt = parseYouTube(url);
     if (!yt) return null;
     if (state.playing === date) {
-      const src = `https://www.youtube-nocookie.com/embed/${yt.id}?autoplay=1&rel=0&playsinline=1${yt.start ? `&start=${yt.start}` : ''}`;
-      return h('div', { class: 'yt-player', 'data-key': `${date}:${yt.id}` },
-        h('iframe', {
-          src,
-          title: '말씀 듣기 (YouTube)',
-          allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
-          allowfullscreen: true,
-          referrerpolicy: 'strict-origin-when-cross-origin',
-        }));
+      const music = parseYouTube(state.musicUrl || '');
+      // enablejsapi: the player reports its state by postMessage, so the music can follow.
+      const src = `${YT_EMBED}/embed/${yt.id}?autoplay=1&rel=0&playsinline=1${yt.start ? `&start=${yt.start}` : ''}`
+        + (music ? `&enablejsapi=1&origin=${encodeURIComponent(location.origin)}` : '');
+      const iframe = h('iframe', {
+        src,
+        title: '말씀 듣기 (YouTube)',
+        allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
+        allowfullscreen: true,
+        referrerpolicy: 'strict-origin-when-cross-origin',
+      });
+      const caption = music ? h('p', { class: 'yt-next', 'aria-live': 'polite' }, icon('play'), '말씀이 끝나면 묵상 음악이 이어서 재생돼요') : null;
+      if (music) followWithMusic(iframe, music, caption);
+      return h('div', { class: 'yt-player', 'data-key': `${date}:${yt.id}` }, h('div', { class: 'yt-frame' }, iframe), caption);
     }
     return h('div', { class: 'yt-row' },
       h('button', {
@@ -3799,6 +3847,44 @@
     ];
   }
 
+  /** 관리 › YouTube: the meditation music that follows every 말씀 video (change it any time). */
+  function musicCard(y) {
+    const current = y.music_url || '';
+    const yt = parseYouTube(current);
+    const input = h('input', { type: 'text', autocomplete: 'off', spellcheck: false, maxlength: 500, value: current, placeholder: 'https://www.youtube.com/watch?v=...', inputmode: 'url', 'aria-label': '묵상 음악 유튜브 링크' });
+    const save = async (url, btn) => {
+      btn.disabled = true;
+      try {
+        const r = await api('admin_music_set', { body: { url } });
+        y.music_url = r.music_url;
+        state.musicUrl = r.music_url;
+        toast(r.music_url ? '묵상 음악을 바꿨어요. 다음 재생부터 적용돼요.' : '묵상 음악을 껐어요.');
+        renderAdmin();
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+      }
+    };
+    return h('section', { class: 'card music-card' },
+      h('div', { class: 'card-head' },
+        h('h2', { class: 'card-title' }, '말씀 후 이어지는 묵상 음악'),
+        h('span', { class: 'muted small' }, '말씀 영상이 끝나면 같은 플레이어에서 이 영상이 이어서 재생돼요.')),
+      yt ? h('a', { class: 'music-now', href: current, target: '_blank', rel: 'noopener' },
+        h('img', { src: `https://i.ytimg.com/vi/${yt.id}/mqdefault.jpg`, alt: '', loading: 'lazy' }),
+        h('span', null, h('strong', null, '지금 설정된 영상'), h('span', { class: 'muted small' }, current)))
+        : h('p', { class: 'muted' }, '지금은 꺼져 있어요. 말씀 영상이 끝나도 아무것도 이어서 재생되지 않아요.'),
+      h('form', {
+        class: 'music-form',
+        onsubmit: (e) => { e.preventDefault(); save(input.value.trim(), e.submitter || e.target.querySelector('button[type=submit]')); },
+      },
+      input,
+      h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '저장'),
+      current ? h('button', {
+        class: 'btn btn-ghost btn-sm', type: 'button',
+        onclick: (e) => { if (confirm('묵상 음악을 끌까요?')) save('', e.currentTarget); },
+      }, '끄기') : null));
+  }
+
   function adminYouTube(y) {
     const t = y.totals;
     const rows = y.videos.length
@@ -3825,6 +3911,7 @@
         ['최근 30일 클릭한 사람', `${t.visitors_30.toLocaleString()}명`],
         ['링크가 있는 말씀', `${t.videos.toLocaleString()}개`],
       ]),
+      musicCard(y),
       h('div', { class: 'card' }, barChart({ title: '일별 YouTube 클릭 (최근 30일)', unit: '회', data: dailySeries(y.daily, 'clicks'), labelEvery: 7 })),
       h('section', { class: 'card' },
         h('div', { class: 'card-head' },
@@ -4963,6 +5050,7 @@
       state.newComments = me.new_comments || 0;
       state.newLikes = me.new_likes || 0;
       state.newReports = me.new_reports || 0;
+      state.musicUrl = me.music_url || '';
     } catch {
       const now = new Date();
       state.today = ymd(now.getFullYear(), now.getMonth() + 1, now.getDate());

@@ -597,8 +597,19 @@ body[data-view="guide"] .cal-col, body[data-view="guide"] #day { display: none; 
 .yt-text strong { font-size: .95rem; }
 .yt-text span { font-size: .8rem; color: var(--muted); }
 .yt-ext { font-size: .82rem; color: var(--muted); }
-.yt-player { margin-top: 14px; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000; }
-.yt-player iframe { width: 100%; height: 100%; border: 0; display: block; }
+.yt-player { margin-top: 14px; }
+.yt-frame { aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #000; }
+.yt-frame iframe { width: 100%; height: 100%; border: 0; display: block; }
+.yt-next { display: flex; align-items: center; gap: 6px; margin: 8px 2px 0; font-size: .82rem; color: var(--muted); }
+.yt-next .icon { width: 14px; height: 14px; flex: none; }
+.yt-next.on { color: var(--primary); font-weight: 600; }
+/* 관리 › YouTube: meditation music */
+.music-now { display: flex; align-items: center; gap: 12px; margin: 4px 0 12px; color: var(--text); text-decoration: none; min-width: 0; }
+.music-now img { width: 120px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; flex: none; }
+.music-now > span { display: grid; gap: 2px; min-width: 0; }
+.music-now .small { overflow-wrap: anywhere; }
+.music-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.music-form input { flex: 1 1 260px; min-width: 0; }
 
 /* ================= v2: passage collapse & highlights ================= */
 .passage.collapsed {
