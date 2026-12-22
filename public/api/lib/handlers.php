@@ -1901,13 +1901,8 @@ function admin_user_rows(?string $from, ?string $to): array
                 COALESCE((SELECT MAX(created_at) FROM highlights WHERE user_id = u.id), ''),
                 COALESCE((SELECT MAX(created_at) FROM note_comments WHERE user_id = u.id), ''),
                 COALESCE((SELECT MAX(created_at) FROM note_likes WHERE user_id = u.id), '')
-            ), '') AS last_active_at,
-            lm.created_at AS last_meditation_at, lm.date AS last_meditation_date,
-            COALESCE(NULLIF(q.reference, ''), q.title) AS last_meditation_ref
+            ), '') AS last_active_at
         FROM users u
-        -- Their latest 묵상 (whenever written) and the passage it was on; only the reference, never the text.
-        LEFT JOIN notes lm ON lm.id = (SELECT id FROM notes WHERE user_id = u.id AND kind = 'meditation' ORDER BY created_at DESC, id DESC LIMIT 1)
-        LEFT JOIN qt_days q ON q.date = lm.date
         WHERE u.is_admin = 0
         ORDER BY u.created_at DESC
         SQL;
@@ -1967,7 +1962,26 @@ function route_admin_user(): void
             'last_seen_at' => $user['last_seen_at'],
         ],
         'visit_months' => array_map(fn ($ym, $n) => ['ym' => $ym, 'days' => $n], array_keys($visitMonths), $visitMonths),
+        'recent_done' => recent_done($id),
     ] + user_stats($id));
+}
+
+/** The last $limit passages a member marked done (오늘 QT 완료 or 권별 QT), newest first: when and which passage. */
+function recent_done(int $uid, int $limit = 3): array
+{
+    $st = db()->prepare(<<<SQL
+        SELECT d.date, d.done_at, d.source, COALESCE(NULLIF(q.reference, ''), q.title, '') AS reference
+        FROM (
+            SELECT date, created_at AS done_at, 'qt' AS source FROM checks WHERE user_id = :u
+            UNION ALL
+            SELECT date, done_at, 'plan' AS source FROM plan_checks WHERE user_id = :u
+        ) d
+        LEFT JOIN qt_days q ON q.date = d.date
+        ORDER BY d.done_at DESC
+        LIMIT {$limit}
+        SQL);
+    $st->execute([':u' => $uid]);
+    return $st->fetchAll();
 }
 
 // ---------- awards ----------
