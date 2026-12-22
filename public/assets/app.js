@@ -3546,6 +3546,7 @@
     { key: 'comments', label: '댓글', num: true },
     { key: 'likes_received', label: '받은 좋아요', num: true },
     { key: 'likes_given', label: '누른 좋아요', num: true },
+    { key: 'last_meditation_at', label: '마지막 묵상 본문' }, // sorts by when it was written
   ];
   const ACTIVITY_COLUMNS = USER_COLUMNS.filter((c) => c.num && c.key !== 'visit_days' && c.key !== 'likes_received');
 
@@ -3966,6 +3967,12 @@
             return h('td', null, h('div', { class: 'user-cell' },
               h('strong', null, u.name, u.is_admin ? h('span', { class: 'badge' }, '관리자') : null),
               h('span', { class: 'muted small' }, u.email)));
+          }
+          if (c.key === 'last_meditation_at') {
+            if (!u.last_meditation_at) return h('td', { class: 'muted' }, '-');
+            return h('td', { class: 'last-med' },
+              h('strong', null, u.last_meditation_ref || '(본문 없음)'),
+              h('span', { class: 'muted small' }, `${formatDateShort(u.last_meditation_date)} 본문 · ${formatDateShort(u.last_meditation_at)} 작성`));
           }
           const v = u[c.key];
           return h('td', { class: c.num ? 'num' : null }, c.fmt ? c.fmt(v) : (v ?? 0).toLocaleString());

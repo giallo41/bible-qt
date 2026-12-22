@@ -1747,3 +1747,7 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .pager .icon { width: 18px; height: 18px; }
 .pager-gap { color: var(--muted); padding: 0 2px; }
 .nowrap { white-space: nowrap; }
+
+/* 관리 › 사용자별 활동: 마지막 묵상 본문 */
+.data-table td.last-med { white-space: nowrap; }
+.data-table td.last-med strong { display: block; font-weight: 600; }
