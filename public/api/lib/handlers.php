@@ -1901,8 +1901,13 @@ function admin_user_rows(?string $from, ?string $to): array
                 COALESCE((SELECT MAX(created_at) FROM highlights WHERE user_id = u.id), ''),
                 COALESCE((SELECT MAX(created_at) FROM note_comments WHERE user_id = u.id), ''),
                 COALESCE((SELECT MAX(created_at) FROM note_likes WHERE user_id = u.id), '')
-            ), '') AS last_active_at
+            ), '') AS last_active_at,
+            lm.created_at AS last_meditation_at, lm.date AS last_meditation_date,
+            COALESCE(NULLIF(q.reference, ''), q.title) AS last_meditation_ref
         FROM users u
+        -- Their latest 묵상 (whenever written) and the passage it was on; only the reference, never the text.
+        LEFT JOIN notes lm ON lm.id = (SELECT id FROM notes WHERE user_id = u.id AND kind = 'meditation' ORDER BY created_at DESC, id DESC LIMIT 1)
+        LEFT JOIN qt_days q ON q.date = lm.date
         WHERE u.is_admin = 0
         ORDER BY u.created_at DESC
         SQL;
