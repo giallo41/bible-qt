@@ -1748,6 +1748,7 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .pager-gap { color: var(--muted); padding: 0 2px; }
 .nowrap { white-space: nowrap; }
 
-/* 관리 › 사용자별 활동: 마지막 묵상 본문 */
-.data-table td.last-med { white-space: nowrap; }
-.data-table td.last-med strong { display: block; font-weight: 600; }
+/* 관리 › 회원 상세: 최근 완료한 묵상 본문 */
+.recent-done { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.recent-done li { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.recent-done strong { font-weight: 600; }
