@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 260" role="img" aria-label="크리스마스 트리">
+  <defs>
+    <linearGradient id="leaf" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3fa66a"/>
+      <stop offset="1" stop-color="#1f6b43"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffe9a3" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#ffe9a3" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <!-- snow on the ground -->
+  <ellipse cx="110" cy="246" rx="92" ry="10" fill="#e8f0f4" opacity="0.9"/>
+  <!-- trunk -->
+  <rect x="98" y="214" width="24" height="30" rx="3" fill="#7a4b2a"/>
+  <!-- tiers -->
+  <path d="M110 58 L52 138 H168 Z" fill="url(#leaf)"/>
+  <path d="M110 92 L36 180 H184 Z" fill="url(#leaf)"/>
+  <path d="M110 128 L22 222 H198 Z" fill="url(#leaf)"/>
+  <!-- garlands -->
+  <path d="M68 128 Q110 146 152 124" fill="none" stroke="#f4d35e" stroke-width="3" stroke-linecap="round"/>
+  <path d="M52 170 Q112 194 168 164" fill="none" stroke="#f4d35e" stroke-width="3" stroke-linecap="round"/>
+  <path d="M36 212 Q110 236 184 206" fill="none" stroke="#f4d35e" stroke-width="3" stroke-linecap="round"/>
+  <!-- ornaments -->
+  <g stroke="#ffffff" stroke-opacity="0.35" stroke-width="1.5">
+    <circle cx="92" cy="112" r="6" fill="#e0475b"/>
+    <circle cx="128" cy="104" r="5" fill="#f4d35e"/>
+    <circle cx="80" cy="158" r="6" fill="#f4d35e"/>
+    <circle cx="118" cy="150" r="6.5" fill="#e0475b"/>
+    <circle cx="150" cy="166" r="5.5" fill="#6fb7e8"/>
+    <circle cx="62" cy="200" r="6.5" fill="#6fb7e8"/>
+    <circle cx="100" cy="196" r="6" fill="#f4d35e"/>
+    <circle cx="140" cy="204" r="7" fill="#e0475b"/>
+    <circle cx="170" cy="198" r="5" fill="#f4d35e"/>
+  </g>
+  <!-- star -->
+  <circle cx="110" cy="50" r="26" fill="url(#glow)"/>
+  <path d="M110 30 L115.9 43.9 L131 45.3 L119.6 55.2 L123 70 L110 62.2 L97 70 L100.4 55.2 L89 45.3 L104.1 43.9 Z" fill="#f4c542" stroke="#fff4c2" stroke-width="1.5" stroke-linejoin="round"/>
+  <!-- snowflakes -->
+  <g fill="#ffffff" opacity="0.85">
+    <circle cx="26" cy="40" r="2.5"/>
+    <circle cx="190" cy="30" r="2"/>
+    <circle cx="200" cy="96" r="2.5"/>
+    <circle cx="16" cy="118" r="2"/>
+    <circle cx="44" cy="76" r="1.6"/>
+    <circle cx="176" cy="70" r="1.6"/>
+    <circle cx="206" cy="150" r="1.8"/>
+    <circle cx="12" cy="170" r="1.6"/>
+  </g>
+</svg>
