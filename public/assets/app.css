@@ -1752,3 +1752,29 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .recent-done { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
 .recent-done li { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .recent-done strong { font-weight: 600; }
+
+/* ================= 성탄 묵상 (12/24·25) ================= */
+.xmas-banner { display: flex; align-items: center; gap: 14px; text-decoration: none; color: var(--text);
+  border: 1px solid color-mix(in srgb, #c8a23a 45%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, #1f6b43 14%, var(--surface)), color-mix(in srgb, #b3343f 10%, var(--surface))); }
+.xmas-banner img { flex: none; }
+.xmas-banner .xmas-banner-text { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.xmas-banner > .icon { flex: none; color: var(--muted); }
+.xmas-dialog { max-width: 400px; overflow: hidden;
+  background: radial-gradient(120% 70% at 50% 0%, #1d4a35 0%, #14261e 55%, #101814 100%); color: #f4efe4; border: 1px solid #c8a23a55; }
+.xmas-dialog .muted { color: #c9c2b2; }
+.xmas-body { position: relative; text-align: center; display: grid; justify-items: center; gap: 6px; padding-top: 22px; }
+.xmas-close { position: absolute; top: 6px; right: 6px; }
+.xmas-close .icon-btn { color: #f4efe4; }
+.xmas-logo { margin: 0; display: grid; line-height: .95; font-family: 'Snell Roundhand', 'Apple Chancery', 'Brush Script MT', 'Segoe Script', Georgia, serif;
+  font-style: italic; font-weight: 700; color: #f4c542; text-shadow: 0 2px 12px #f4c54255; }
+.xmas-logo span:first-child { font-size: 2rem; transform: translateX(-28px); }
+.xmas-logo span:last-child { font-size: 2.6rem; }
+.xmas-tree { width: 150px; height: auto; margin: 4px 0 2px; filter: drop-shadow(0 6px 16px #0008); }
+.xmas-date { margin: 0; font-size: .82rem; letter-spacing: .08em; color: #e8b4b8; font-weight: 600; }
+.xmas-title { margin: 0; font-size: 1.2rem; color: #fff; }
+.xmas-sub { margin: 0; color: #f4d98a; font-size: .95rem; }
+.xmas-actions { display: grid; gap: 8px; width: 100%; margin-top: 10px; }
+.xmas-actions .btn-primary { background: #c8343f; border-color: #c8343f; color: #fff; text-decoration: none; }
+.xmas-banner:hover { border-color: #c8a23a; }
+.xmas-actions .btn-ghost { color: #d9d2c2; }

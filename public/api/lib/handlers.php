@@ -462,6 +462,7 @@ function route_me(): void
         'new_likes' => $u === null ? 0 : count_new_likes((int) $u['id']),
         'new_reports' => $u === null ? 0 : count_new_reports((int) $u['id']),
         'music_url' => music_url(),
+        'christmas' => christmas_qt(),
     ]);
 }
 
@@ -862,6 +863,23 @@ function normalize_youtube_url(string $url): string
         $seconds = (int) ($m[1] ?? 0) * 3600 + (int) ($m[2] ?? 0) * 60 + (int) ($m[3] ?? 0);
     }
     return 'https://www.youtube.com/watch?v=' . $id . ($seconds > 0 ? "&t={$seconds}s" : '');
+}
+
+/** 성탄 묵상: on these local dates 오늘 QT also invites everyone to this chapter of 마태복음 (권별 QT). */
+const CHRISTMAS_QT = ['2026-12-24' => 1, '2026-12-25' => 2];
+
+/** Today's (viewer's local date) Christmas chapter and where it sits in 권별 QT, or null. */
+function christmas_qt(): ?array
+{
+    $date = today();
+    $chapter = CHRISTMAS_QT[$date] ?? null;
+    if ($chapter === null) {
+        return null;
+    }
+    $st = db()->prepare('SELECT date, reference, title FROM qt_days WHERE reference = ? OR reference LIKE ? ORDER BY date LIMIT 1');
+    $st->execute(["마태복음 {$chapter}장", "마태복음 {$chapter}:%"]);
+    $r = $st->fetch();
+    return $r ? ['date' => $date, 'chapter' => $chapter, 'plan_date' => $r['date'], 'reference' => $r['reference'], 'title' => $r['title']] : null;
 }
 
 /** Played in the same player once a QT's 말씀 video ends (admin › YouTube); '' = off. */

@@ -799,10 +799,51 @@
       state.user?.is_admin ? h('div', { class: 'admin-bar' },
         h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, day.qt ? '말씀·해설 편집' : '말씀·해설 등록'),
         isFuture ? h('span', { class: 'admin-note' }, icon('lock'), `회원에게는 ${formatDay(date)} 현지 시간 00:00에 공개돼요`) : null) : null,
+      christmasBanner(date),
       ...qtCards(day),
       notesCard(day, isFuture),
       sharedCard(day),
     ].filter(Boolean));
+  }
+
+  // ---------- 성탄 묵상 (12/24 마태복음 1장, 12/25 2장) ----------
+  // On those local dates, 오늘 QT opens with an overlay inviting everyone to that chapter in
+  // 권별 QT (once per visit), and keeps a small banner above the QT for later.
+  const XMAS_TREE = 'assets/christmas-tree.svg';
+  const christmasHref = (x) => `#plan/40/${x.plan_date}`;
+
+  function christmasBanner(date) {
+    const x = state.christmas;
+    if (!x || date !== x.date) return null;
+    if (!sessionStorage.getItem(`bibleqt.xmas.${x.date}`)) {
+      sessionStorage.setItem(`bibleqt.xmas.${x.date}`, '1');
+      setTimeout(openChristmas, 300);
+    }
+    return h('a', { class: 'card xmas-banner', href: christmasHref(x) },
+      h('img', { src: XMAS_TREE, alt: '', width: 44, height: 52 }),
+      h('span', { class: 'xmas-banner-text' },
+        h('strong', null, `성탄 묵상 · ${x.reference}`),
+        h('span', { class: 'muted small' }, '오늘 QT와 함께 권별 QT에서 묵상할 수 있어요')),
+      icon('right'));
+  }
+
+  function openChristmas() {
+    const x = state.christmas;
+    const dlg = $('#xmas-dialog');
+    if (!x || !dlg || dlg.open || state.view !== 'day') return;
+    const [, m, d] = parts(x.date);
+    dlg.replaceChildren(h('div', { class: 'dialog-body xmas-body' },
+      h('div', { class: 'xmas-close' }, closeButton(dlg)),
+      h('p', { class: 'xmas-logo', 'aria-label': 'Merry Christmas' }, h('span', null, 'Merry'), h('span', null, 'Christmas')),
+      h('img', { class: 'xmas-tree', src: XMAS_TREE, alt: '크리스마스 트리', width: 176, height: 208 }),
+      h('p', { class: 'xmas-date' }, `${m}월 ${d}일 ${x.chapter === 1 ? '성탄 전야' : '성탄절'}`),
+      h('h2', { class: 'xmas-title' }, `오늘은 ${x.reference}도 함께 묵상해요`),
+      x.title ? h('p', { class: 'xmas-sub' }, `“${x.title}”`) : null,
+      h('p', { class: 'muted small' }, '오늘 QT와 별개로, 권별 QT에서 예수 그리스도의 탄생 말씀을 묵상할 수 있어요.'),
+      h('div', { class: 'xmas-actions' },
+        h('a', { class: 'btn btn-primary', href: christmasHref(x), onclick: () => dlg.close() }, `${x.reference} QT 하러 가기`),
+        h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => dlg.close() }, '오늘 QT 먼저 할게요'))));
+    dlg.showModal();
   }
 
   function checkButton(day, isFuture) {
@@ -5052,7 +5093,7 @@
 
   // ---------- boot ----------
   async function init() {
-    ['#auth-dialog', '#qt-dialog', '#kb-dialog', '#guide-dialog', '#user-dialog', '#account-dialog', '#member-dialog'].forEach((s) => setupDialog($(s)));
+    ['#auth-dialog', '#qt-dialog', '#kb-dialog', '#guide-dialog', '#user-dialog', '#account-dialog', '#member-dialog', '#xmas-dialog'].forEach((s) => setupDialog($(s)));
     try {
       const me = await api('me');
       state.user = me.user;
@@ -5063,6 +5104,7 @@
       state.newLikes = me.new_likes || 0;
       state.newReports = me.new_reports || 0;
       state.musicUrl = me.music_url || '';
+      state.christmas = me.christmas || null;
     } catch {
       const now = new Date();
       state.today = ymd(now.getFullYear(), now.getMonth() + 1, now.getDate());
