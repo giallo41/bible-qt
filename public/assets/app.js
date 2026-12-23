@@ -871,7 +871,8 @@
     });
   }
 
-  function qtCards(day, { readOnly = false } = {}) {
+  /** readOnly: 권별 QT's reading (no 성경 지식 chip); verses can still be highlighted there (plan). */
+  function qtCards(day, { readOnly = false, plan = false } = {}) {
     const qt = day.qt;
     if (!qt) {
       return [h('section', { class: 'card empty-state' },
@@ -885,7 +886,7 @@
         qt.reference ? h('p', { class: 'qt-ref' }, qt.reference) : null,
         readOnly ? null : kbChip(qt.reference),
         qt.youtube_url ? youtubeBlock(qt.youtube_url, day.date) : null,
-        qt.passage ? passageBlock(day, { readOnly }) : null));
+        qt.passage ? passageBlock(day, { plan }) : null));
     }
     if (qt.commentary) cards.push(commentaryCard(day));
     if (qt.questions?.length) {
@@ -1161,14 +1162,13 @@
     return true;
   }
 
-  function passageBlock(day, { readOnly = false } = {}) {
+  function passageBlock(day, { plan = false } = {}) {
     const lines = passageLines(day.qt.passage);
     const marked = new Map((day.highlights || []).map((hl) => [hl.line, hl.text]));
     const collapsible = lines.length > PASSAGE_PREVIEW_LINES;
     const expanded = !collapsible || state.expanded.has(`p:${day.date}`);
     const visible = expanded ? lines : lines.slice(0, PASSAGE_PREVIEW_LINES);
-    // Highlighting is an 오늘 QT feature; 권별 QT reads the passage read-only.
-    const canMark = !!state.user && !readOnly;
+    const canMark = !!state.user;
 
     const verseEl = (ln, i) => {
       const on = marked.get(i) === ln.text;
@@ -1180,8 +1180,8 @@
         tabindex: '0',
         'aria-pressed': String(on),
         'aria-label': `${ln.verse ? `${ln.verse}절 ` : ''}${on ? '하이라이트 해제' : '하이라이트'}`,
-        onclick: () => toggleHighlight(day.date, i),
-        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleHighlight(day.date, i); } },
+        onclick: () => toggleHighlight(day.date, i, plan),
+        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleHighlight(day.date, i, plan); } },
       }, content);
     };
 
@@ -1197,8 +1197,8 @@
           rerenderView();
         },
       }, expanded ? '접기' : `더보기 (${lines.length - PASSAGE_PREVIEW_LINES}절 더)`, icon(expanded ? 'up' : 'down')) : null,
-      readOnly ? null : h('p', { class: 'passage-hint' }, icon('marker'),
-        canMark ? '마음에 닿는 구절을 누르면 하이라이트로 모아 둘 수 있어요.' : '로그인하면 구절을 하이라이트해 모아 볼 수 있어요.'));
+      h('p', { class: 'passage-hint' }, icon('marker'),
+        canMark ? '마음에 닿는 구절을 누르면 하이라이트로 모아 두고, 묵상·감사 글에 인용할 수 있어요.' : '로그인하면 구절을 하이라이트해 모아 볼 수 있어요.'));
   }
 
   /** ctx.plan: the 권별 QT page — notes may be written ahead and count as 권별 QT 완료. */
@@ -1290,8 +1290,7 @@
       }, v.label)));
 
     const shareHint = h('span', { class: 'share-hint' }, shareHintText(state.share));
-    // Native append writes null as the text "null": 권별 QT has no quote bar.
-    form.append(...[seg, quoteBar(day, ta, { hint: !ctx.plan }), ta,
+    form.append(...[seg, quoteBar(day, ta, { hint: true }), ta,
       h('div', { class: 'form-row' },
         h('div', { class: 'share-row' },
           shareSwitch(state.share, (v) => {
@@ -1762,13 +1761,15 @@
     });
   }
 
-  function toggleHighlight(date, line) {
+  /** plan: marked on the 권별 QT page, which may be ahead of the date's release. */
+  function toggleHighlight(date, line, plan = false) {
     return withBusy(async () => {
-      const data = await api('highlight_toggle', { body: { date, line } });
+      const data = await api('highlight_toggle', { body: plan ? { date, line, plan: 1 } : { date, line } });
       if (state.day && state.day.date === data.date) state.day.highlights = data.highlights;
+      if (state.plan.item[data.date]) state.plan.item[data.date].highlights = data.highlights;
       state.me.highlights = null; // invalidate collection
       state.me.stats = null;
-      renderDay();
+      rerenderView();
       toast(data.added ? '하이라이트에 담았어요.' : '하이라이트를 해제했어요.');
     });
   }
@@ -2732,7 +2733,7 @@
       movable ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtMove(n, date) }, '공개일 변경') : null,
       h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, '말씀·해설 편집')) : null;
 
-    pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, adminBar, ...qtCards(day, { readOnly: true }),
+    pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, adminBar, ...qtCards(day, { readOnly: true, plan: true }),
       completeBar, notesCard(day, false, { plan: true }), sharedCard(day));
   }
 

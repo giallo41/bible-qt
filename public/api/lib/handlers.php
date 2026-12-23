@@ -919,7 +919,8 @@ function route_highlight_toggle(): void
     if (!is_int($line) || $line < 0) {
         fail('구절을 선택해 주세요.');
     }
-    $qt = can_view_date($date, $u) ? find_qt($date) : null;
+    // 권별 QT (plan): members may read, and so mark, any entered QT, as route_day allows.
+    $qt = !empty(input()['plan']) || can_view_date($date, $u) ? find_qt($date) : null;
     $lines = $qt === null ? [] : passage_lines($qt['passage']);
     if (!isset($lines[$line])) {
         fail('구절을 찾을 수 없습니다.', 404);
