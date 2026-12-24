@@ -318,6 +318,15 @@ function is_checked(int $uid, string $date): bool
     return (bool) $st->fetchColumn();
 }
 
+/** Whether a day already counts toward 성경 읽기 (same rule as route_my_books): done in 오늘 QT or 권별 QT. */
+function counts_for_books(int $uid, string $date): bool
+{
+    $st = db()->prepare('SELECT EXISTS (SELECT 1 FROM checks WHERE user_id = :u AND date = :d AND date <= :t)
+        OR EXISTS (SELECT 1 FROM plan_checks WHERE user_id = :u AND date = :d)');
+    $st->execute([':u' => $uid, ':d' => $date, ':t' => today()]);
+    return (bool) $st->fetchColumn();
+}
+
 function day_payload(string $date, ?array $u): array
 {
     $notes = [];
@@ -661,13 +670,15 @@ function route_note_save(): void
         $db->prepare('INSERT INTO notes (user_id, date, kind, body, is_public, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
             ->execute([$u['id'], $date, $kind, $body, $isPublic, $t, $t]);
     }
+    // book_day: this note made the day newly count toward 성경 읽기, so it may have finished a book.
+    $counted = counts_for_books((int) $u['id'], $date);
     if ($fromPlan) {
         $st = $db->prepare('INSERT OR IGNORE INTO plan_checks (user_id, date, done_at) VALUES (?, ?, ?)');
         $st->execute([$u['id'], $date, now()]);
         $newlyDone = $st->rowCount() > 0;
         $st = $db->prepare('SELECT done_at FROM plan_checks WHERE user_id = ? AND date = ?');
         $st->execute([$u['id'], $date]);
-        json_out(day_payload($date, $u) + ['newly_plan_done' => $newlyDone, 'plan_done_at' => $st->fetchColumn() ?: null, 'new_awards' => []]);
+        json_out(day_payload($date, $u) + ['newly_plan_done' => $newlyDone, 'plan_done_at' => $st->fetchColumn() ?: null, 'new_awards' => [], 'book_day' => !$counted]);
     }
     // Writing a meditation or thanks note marks the day as done (never a day still to come).
     $wasChecked = is_checked((int) $u['id'], $date);
@@ -678,7 +689,8 @@ function route_note_save(): void
             ->execute([$u['id'], $date, now()]);
         $earned = new_awards($before, award_counts((int) $u['id']));
     }
-    json_out(day_payload($date, $u) + ['newly_checked' => !$wasChecked && $date <= today(), 'new_awards' => $earned]);
+    json_out(day_payload($date, $u) + ['newly_checked' => !$wasChecked && $date <= today(), 'new_awards' => $earned,
+        'book_day' => !$counted && counts_for_books((int) $u['id'], $date)]);
 }
 
 function route_note_delete(): void
@@ -699,6 +711,7 @@ function route_check(): void
 {
     $u = require_user();
     $date = past_or_today(date_param(input()['date'] ?? null));
+    $counted = counts_for_books((int) $u['id'], $date);
     $earned = [];
     if (!empty(input()['checked'])) {
         $before = award_counts((int) $u['id']);
@@ -708,7 +721,8 @@ function route_check(): void
     } else {
         db()->prepare('DELETE FROM checks WHERE user_id = ? AND date = ?')->execute([$u['id'], $date]);
     }
-    json_out(['date' => $date, 'checked' => is_checked((int) $u['id'], $date), 'new_awards' => $earned]);
+    json_out(['date' => $date, 'checked' => is_checked((int) $u['id'], $date), 'new_awards' => $earned,
+        'book_day' => !$counted && counts_for_books((int) $u['id'], $date)]);
 }
 
 function route_qt_save(): void
@@ -2178,6 +2192,7 @@ function route_plan_check(): void
         fail('완료할 수 있는 QT가 아닙니다.');
     }
     $uid = (int) $u['id'];
+    $counted = counts_for_books($uid, $date);
     if (!empty(input()['done'])) {
         db()->prepare('INSERT OR IGNORE INTO plan_checks (user_id, date, done_at) VALUES (?, ?, ?)')
             ->execute([$uid, $date, now()]);
@@ -2187,7 +2202,8 @@ function route_plan_check(): void
     $st = db()->prepare('SELECT done_at FROM plan_checks WHERE user_id = ? AND date = ?');
     $st->execute([$uid, $date]);
     $doneAt = $st->fetchColumn();
-    json_out(['date' => $date, 'done' => $doneAt !== false, 'done_at' => $doneAt ?: null]);
+    json_out(['date' => $date, 'done' => $doneAt !== false, 'done_at' => $doneAt ?: null,
+        'book_day' => !$counted && $doneAt !== false]);
 }
 
 function route_my_awards(): void
