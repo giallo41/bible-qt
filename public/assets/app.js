@@ -1723,7 +1723,7 @@
         toast(data.newly_plan_done ? '기록했어요. 권별 QT 완료로 체크되었어요.'
           : data.newly_checked ? '기록했어요. QT 완료로 체크되었어요.' : payload.id ? '수정했어요.' : '기록했어요.');
       }
-      if (data.book_day) celebrateBooks(data.date);
+      celebrateBooks(data.date, { counted: data.book_day, plan: data.newly_plan_done });
     });
   }
 
@@ -1759,7 +1759,7 @@
       renderDay();
       refreshMonth();
       if (!announceAwards(data.new_awards)) toast(data.checked ? 'QT 완료로 체크했어요.' : '체크를 해제했어요.');
-      if (data.book_day) celebrateBooks(data.date);
+      celebrateBooks(data.date, { counted: data.book_day });
     });
   }
 
@@ -2747,7 +2747,7 @@
       state.me.books = null; // 성경 읽기 folds these in
       rerenderView();
       toast(data.done ? '권별 QT 완료로 기록했어요.' : '완료를 취소했어요.');
-      if (data.book_day) celebrateBooks(data.date);
+      celebrateBooks(data.date, { counted: data.book_day, plan: data.done });
     });
   }
 
@@ -3027,12 +3027,21 @@
   const READ_TIERS = ['', 'gold', 'jade', 'royal']; // 1st, 2nd, 3rd+ full read
 
   // ---------- 완독 축하 ----------
-  /** After `date` newly counts as done: if that finished a book (again), celebrate it. */
-  async function celebrateBooks(date) {
+  /**
+   * After `date` is completed, celebrate each book it finished: the 완독 count went up (counted:
+   * the day is new to 성경 읽기), or it was the book's last open 권별 QT entry (plan) — which may
+   * not raise the count, when that day was already done as 오늘 QT.
+   */
+  async function celebrateBooks(date, { counted = false, plan = false } = {}) {
+    const planDone = new Set(!plan ? [] : (state.plan.books || [])
+      .filter((b) => b.entries.some((e) => e.date === date) && b.entries.every((e) => state.plan.done[e.date]))
+      .map((b) => b.n));
+    if (!counted && !planDone.size) return;
     let days;
     try { ({ days } = await api('my_books')); } catch { return; } // the completion itself is saved
-    const before = bookProgress(days.filter((d) => d.date !== date));
-    const finished = bookProgress(days).filter((b, i) => b.reads > before[i].reads);
+    const before = bookProgress(counted ? days.filter((d) => d.date !== date) : days);
+    // reads > 0: a book whose chapters aren't all entered yet isn't finished.
+    const finished = bookProgress(days).filter((b, i) => b.reads > before[i].reads || (planDone.has(b.n) && b.reads > 0));
     if (finished.length) openBookDone(finished);
   }
 
