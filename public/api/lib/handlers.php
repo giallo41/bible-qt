@@ -23,6 +23,8 @@ function handle_request(): void
             'my_comments' => 'route_my_comments',
             'my_reports' => 'route_my_reports',
             'my_report' => 'route_my_report',
+            'my_notice' => 'route_my_notice',
+            'admin_notices' => 'route_admin_notices',
             'my_books' => 'route_my_books',
             'plan' => 'route_plan',
             'qt_usage' => 'route_qt_usage',
@@ -84,6 +86,8 @@ function handle_request(): void
             'visit' => 'route_visit',
             'track_youtube' => 'route_track_youtube',
             'admin_music_set' => 'route_admin_music_set',
+            'admin_notice_send' => 'route_admin_notice_send',
+            'admin_notice_delete' => 'route_admin_notice_delete',
             'traffic' => 'route_traffic',
         ],
     ];

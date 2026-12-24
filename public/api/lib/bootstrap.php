@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 23;
+const SCHEMA_VERSION = 24;
 
 function migrate(PDO $pdo): void
 {
@@ -180,6 +180,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 23) {
             migrate_v23($pdo);
+        }
+        if ($version < 24) {
+            migrate_v24($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -701,4 +704,29 @@ function migrate_v22(PDO $pdo): void
 function migrate_v23(PDO $pdo): void
 {
     $pdo->exec("ALTER TABLE users ADD COLUMN timezone TEXT NOT NULL DEFAULT ''");
+}
+
+/** 공지: admin messages to every member (notice.php), and who has opened each. */
+function migrate_v24(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE notices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            link TEXT NOT NULL DEFAULT '',
+            link_label TEXT NOT NULL DEFAULT '',
+            sent_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            devices INTEGER NOT NULL DEFAULT 0,
+            delivered INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE notice_reads (
+            notice_id INTEGER NOT NULL REFERENCES notices(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            read_at TEXT NOT NULL,
+            PRIMARY KEY (notice_id, user_id)
+        ) WITHOUT ROWID;
+        CREATE INDEX notice_reads_user ON notice_reads(user_id);
+        SQL);
 }

@@ -778,11 +778,12 @@ function route_admin_report_test(): void
 
 // ---------- 내 기록 > 메시지 수신함 ----------
 
+/** Unopened messages in the inbox: weekly reports and 공지. */
 function count_new_reports(int $uid): int
 {
     $st = db()->prepare("SELECT COUNT(*) FROM report_sends WHERE user_id = ? AND html <> '' AND read_at IS NULL");
     $st->execute([$uid]);
-    return (int) $st->fetchColumn();
+    return (int) $st->fetchColumn() + count_new_notices($uid);
 }
 
 function route_my_reports(): void
@@ -800,7 +801,7 @@ function route_my_reports(): void
         'at' => $r['at'],
         'is_new' => (bool) $r['is_new'],
     ], $st->fetchAll());
-    json_out(['reports' => $rows]);
+    json_out(['reports' => $rows, 'notices' => my_notices((int) $u['id'])]);
 }
 
 /** One kept report; opening it marks it read. */
