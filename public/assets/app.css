@@ -484,7 +484,7 @@ textarea:focus, input:focus { outline: none; border-color: var(--primary); box-s
 }
 .nav-link:hover { background: var(--surface-2); color: var(--text); }
 .nav-link.active { color: var(--primary); background: var(--primary-soft); }
-/* NEW: a fresh 성경 지식 post for a book being read in 오늘 QT, not opened yet. */
+/* NEW: a fresh 성경 지식 post for a book being read (오늘 QT or 권별 QT), not opened yet. */
 .new-mark {
   display: inline-block;
   padding: 0 5px;

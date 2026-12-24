@@ -13,9 +13,9 @@ if (!defined('BIBLEQT')) {
 
 const KNOWLEDGE_TITLE_MAX = 120;
 const KNOWLEDGE_CONTENT_MAX = 50000;
-/** A post this new, not opened yet, puts NEW on the 성경 지식 tab (for books read in 오늘 QT). */
+/** A post this new, not opened yet, puts NEW on the 성경 지식 tab (for books being read). */
 const KNOWLEDGE_NEW_DAYS = 3;
-/** "The books being read in 오늘 QT": books of the QTs released in this many days (today included). */
+/** "The books being read": books of the 오늘 QTs released, and of the 권별 QTs the member finished, in this many days (today included). */
 const KNOWLEDGE_NEW_QT_DAYS = 7;
 
 function book_param(mixed $v): int
@@ -52,8 +52,9 @@ function find_post(int $id): ?array
 /**
  * Books that have posts: how many, the newest post's title and date, `unread` (posts this
  * member hasn't opened) and `fresh` (one of those is under KNOWLEDGE_NEW_DAYS old: the
- * 성경 지식 tab and the 오늘 QT chip show NEW for it when the book is being read in 오늘 QT).
- * `recent_refs` are the references of the recent 오늘 QTs: the client parses them into books.
+ * 성경 지식 tab and the chip on a reading show NEW for it when the book is being read).
+ * `recent_refs` are the references of the recent 오늘 QTs and of the 권별 QTs this member
+ * finished recently: the client parses them into books.
  */
 function route_knowledge_list(): void
 {
@@ -85,8 +86,15 @@ function route_knowledge_list(): void
         $r['fresh'] = (bool) $r['fresh'];
     }
     unset($r);
-    $st = db()->prepare("SELECT reference FROM qt_days WHERE date BETWEEN ? AND ? AND reference <> ''");
-    $st->execute([date('Y-m-d', strtotime(today() . ' -' . (KNOWLEDGE_NEW_QT_DAYS - 1) . ' days')), today()]);
+    $st = db()->prepare(<<<'SQL'
+        SELECT reference FROM qt_days WHERE reference <> '' AND (date BETWEEN :from AND :today
+            OR date IN (SELECT date FROM plan_checks WHERE user_id = :uid AND done_at >= :from))
+        SQL);
+    $st->execute([
+        ':from' => date('Y-m-d', strtotime(today() . ' -' . (KNOWLEDGE_NEW_QT_DAYS - 1) . ' days')),
+        ':today' => today(),
+        ':uid' => (int) $u['id'],
+    ]);
     json_out(['books' => $rows, 'recent_refs' => $st->fetchAll(PDO::FETCH_COLUMN)]);
 }
 

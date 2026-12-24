@@ -50,7 +50,7 @@
     me: { tab: 'stats', reacted: [], comments: null, commentsMore: false, books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, hosting: null, error: '', sort: { key: 'last_seen_at', dir: -1 },
       period: { key: '30', from: '', to: '' }, periodLoading: false, customOpen: false }, // 사용자별 활동 기간
-    kb: { list: null, listTried: false, recentBooks: new Set(), book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
+    kb: { list: null, listTried: false, recentBooks: new Set(), planBooks: new Set(), book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
     guide: { list: null, id: 0, posts: {}, error: '' }, // 이용 안내
     plan: { book: 0, date: '', query: '', days: null, books: null, done: {}, item: {}, taken: {}, error: '' }, // 권별 QT
     guestDays: 7, // days a visitor who isn't signed in can read (server says how many)
@@ -644,7 +644,7 @@
   function resetUserCaches() {
     state.me = { ...state.me, comments: null, commentsMore: false, stats: null, notes: null, highlights: null, awards: null, books: null, bookSel: 0, error: '' };
     state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, hosting: null, error: '' };
-    state.kb = { ...state.kb, list: null, listTried: false, recentBooks: new Set(), items: {}, error: '' };
+    state.kb = { ...state.kb, list: null, listTried: false, recentBooks: new Set(), planBooks: new Set(), items: {}, error: '' };
     state.plan = { ...state.plan, days: null, books: null, done: {}, item: {}, error: '' };
   }
 
@@ -871,8 +871,8 @@
     });
   }
 
-  /** readOnly: 권별 QT's reading (no 성경 지식 chip); verses can still be highlighted there (plan). */
-  function qtCards(day, { readOnly = false, plan = false } = {}) {
+  /** plan: 권별 QT's reading; planBook is the book it was opened from (its 성경 지식 gets the chip). */
+  function qtCards(day, { plan = false, planBook = 0 } = {}) {
     const qt = day.qt;
     if (!qt) {
       return [h('section', { class: 'card empty-state' },
@@ -884,7 +884,7 @@
         h('div', { class: 'card-label' }, '말씀'),
         qt.title ? h('h2', { class: 'qt-title' }, qt.title) : null,
         qt.reference ? h('p', { class: 'qt-ref' }, qt.reference) : null,
-        readOnly ? null : kbChip(qt.reference),
+        kbChip(planBook || bookFromReference(qt.reference)),
         qt.youtube_url ? youtubeBlock(qt.youtube_url, day.date) : null,
         qt.passage ? passageBlock(day, { plan }) : null));
     }
@@ -1904,9 +1904,10 @@
   }
 
   // Each post this member hasn't opened shows NEW in 성경 지식 (on its book and in the post list).
-  // The 성경 지식 tab and the 오늘 QT chip only say NEW for a book being read in 오늘 QT lately
+  // The 성경 지식 tab and the chip on a reading only say NEW for a book being read lately (오늘 QT,
+  // or this member's 권별 QT: finished there in the last days, or opened since the app started)
   // that has such a post from the last 3 days, so old unread posts don't keep them lit.
-  const kbIsNew = (n) => !!state.kb.list?.get(n)?.fresh && state.kb.recentBooks.has(n);
+  const kbIsNew = (n) => !!state.kb.list?.get(n)?.fresh && (state.kb.recentBooks.has(n) || state.kb.planBooks.has(n));
   const kbUnread = (n) => state.kb.list?.get(n)?.unread || 0;
   const kbNewBooks = () => (state.user && state.kb.list ? [...state.kb.list.keys()].filter(kbIsNew) : []);
   const newMark = (cls) => h('span', { class: `new-mark ${cls}`, 'aria-label': '새 글' }, 'NEW');
@@ -1918,19 +1919,17 @@
     try { await loadKbList(); } catch { return; }
     if (kbNewBooks().join() === before) return; // nothing to redraw (don't disturb a note being typed)
     renderAccount();
-    if (state.view === 'day') renderDay();
-    else if (state.view === 'bible') renderBible();
+    if (['day', 'plan', 'bible'].includes(state.view)) rerenderView();
   }
 
-  /** "📖 시편 성경 지식" under the QT reference, when that book has an article. */
-  function kbChip(reference) {
-    if (!state.user || !reference) return null;
+  /** "📖 시편 성경 지식" under the QT reference (오늘 QT and 권별 QT), when book n has an article. */
+  function kbChip(n) {
+    if (!state.user || !n) return null;
     if (!state.kb.list) {
-      if (!state.kb.listTried) loadKbList().then(() => { if (state.view === 'day') renderDay(); }, () => {});
+      if (!state.kb.listTried) loadKbList().then(() => { renderAccount(); if (['day', 'plan'].includes(state.view)) rerenderView(); }, () => {});
       return null;
     }
-    const n = bookFromReference(reference);
-    if (!n || !state.kb.list.has(n)) return null;
+    if (!state.kb.list.has(n)) return null;
     return h('a', { class: 'kb-chip', href: `#bible/${n}` }, icon('book'), `${bookName(n)} 성경 지식`, kbIsNew(n) ? newMark('chip-new') : null);
   }
 
@@ -2556,6 +2555,10 @@
       return;
     }
     if (!book) state.plan.query = '';
+    if (book && date && !state.kb.planBooks.has(book)) {
+      state.kb.planBooks.add(book); // being read now: the 성경 지식 tab says NEW for it too
+      renderAccount();
+    }
     if (resume && state.plan.books && planResume()) return; // already loaded: go on without showing the list first
     if (moved && state.view === 'plan') window.scrollTo(0, 0);
     renderPlan();
@@ -2735,7 +2738,7 @@
       movable ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtMove(n, date) }, '공개일 변경') : null,
       h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, '말씀·해설 편집')) : null;
 
-    pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, adminBar, ...qtCards(day, { readOnly: true, plan: true }),
+    pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, adminBar, ...qtCards(day, { plan: true, planBook: n }),
       completeBar, notesCard(day, false, { plan: true }), sharedCard(day));
   }
 
