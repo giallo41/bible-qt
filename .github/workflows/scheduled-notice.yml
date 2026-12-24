@@ -1,0 +1,43 @@
+name: Scheduled notice (공지 예약 발송)
+
+# Sends a 공지 an admin scheduled (관리 > 공지 보내기) at its time. GitHub starts scheduled runs
+# hours late (the weekly report's half-hourly ones came 1.5-6 hours apart), so a run doesn't
+# just check: when a notice is due within WAIT_MAX it stays and sends it on time, asking again
+# every few minutes in case it was changed. With nothing waiting it ends at once. Any page load
+# after the time also sends it, and each notice goes out only once.
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: scheduled-notice
+  cancel-in-progress: false
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      WAIT_MAX: 20400 # 5h40m: a job may run 6 hours
+    steps:
+      - name: Send due notices
+        run: |
+          end=$(( $(date +%s) + WAIT_MAX ))
+          fails=0
+          while :; do
+            if body=$(curl -fsS --max-time 150 -X POST \
+                -H 'X-Requested-With: fetch' -H 'Content-Type: application/json' -d '{}' \
+                'https://bibleqt.org/api/index.php?r=notice_cron'); then
+              fails=0
+              echo "$(date -u +%H:%M:%S) $body"
+              next=$(echo "$body" | python3 -c 'import json,sys; n = json.load(sys.stdin)["next_in"]; print(-1 if n is None else n)')
+            else
+              fails=$((fails + 1))
+              [ "$fails" -ge 5 ] && { echo "::error::notice_cron call failed"; exit 1; }
+              next=60
+            fi
+            [ "$next" -lt 0 ] && break
+            [ $(( $(date +%s) + next )) -gt "$end" ] && break
+            sleep $(( next < 300 ? next + 1 : 300 ))
+          done

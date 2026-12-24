@@ -4006,38 +4006,81 @@
   const NOTICE_DRAFT = 'bibleqt:notice-draft';
   const NOTICE_FIELDS = ['title', 'body', 'link', 'link_label'];
 
+  /** A server stamp or Date → the value a datetime-local input takes, in this device's time. */
+  function localInputValue(d) {
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
   function adminNotice(data) {
     const a = data.audience;
+    const waiting = data.notices.filter((n) => n.scheduled_at);
+    const sent = data.notices.filter((n) => !n.scheduled_at);
+    // values.id: a waiting notice being changed (gone from the list = sent or called off meanwhile).
     const draft = readDraft(NOTICE_DRAFT)?.values || {};
+    const editing = waiting.find((n) => n.id === draft.id) || null;
     const err = h('p', { class: 'form-error', role: 'alert' });
+    const when = h('input', { type: 'datetime-local', name: 'when', id: 'f-notice-when', 'aria-label': '보낼 날짜와 시간', value: draft.when || '', min: localInputValue(new Date()) });
+    const later = h('input', { type: 'radio', name: 'timing', value: 'later', checked: !!draft.when });
+    const nowRadio = h('input', { type: 'radio', name: 'timing', value: 'now', checked: !draft.when });
+    const whenRow = h('div', { class: 'notice-when' }, when, h('span', { class: 'hint' }, '이 기기의 시간 기준이에요. 몇 분 늦게 도착할 수 있어요.'));
     const form = h('form', { class: 'form' },
+      editing ? h('div', { class: 'draft-notice', role: 'status' }, h('span', null, h('strong', null, '예약한 공지를 수정하고 있어요.'), ` (${formatStamp(editing.scheduled_at)} 예약)`),
+        h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { clearDraft(NOTICE_DRAFT); renderAdmin(); } }, '수정 그만하기')) : null,
       field('제목', h('input', { type: 'text', name: 'title', id: 'f-notice-title', maxlength: 60, required: true, value: draft.title || '', placeholder: '예: 성탄절, 마태복음 1장을 함께 묵상해요' }), '알림에 굵게 보이는 글이에요. 짧을수록 잘 보여요.'),
       commentaryField(draft.body || '', { name: 'body', id: 'f-notice-body', label: '내용', tall: 'tall', hint: `알림에는 앞부분만 서식 없이 보이고, 누르면 서식이 적용된 전체 내용이 열려요. ${COMMENTARY_HINT}` }),
       field('버튼 링크 (선택)', h('input', { type: 'text', name: 'link', id: 'f-notice-link', maxlength: 500, inputmode: 'url', autocomplete: 'off', value: draft.link || '', placeholder: 'https://bibleqt.org/#plan/40/2028-05-20' }), '보여 주고 싶은 BibleQT 화면을 열고 주소를 복사해 붙여 넣으세요. 내용 아래에 큰 버튼으로 보여요.'),
       field('버튼 이름 (선택)', h('input', { type: 'text', name: 'link_label', id: 'f-notice-label', maxlength: 30, value: draft.link_label || '', placeholder: '바로 가기' })),
+      h('fieldset', { class: 'notice-timing' },
+        h('legend', null, '보내는 시간'),
+        h('label', { class: 'check-row' }, nowRadio, ' 지금 보내기'),
+        h('label', { class: 'check-row' }, later, ' 예약하기'),
+        whenRow),
       err);
     const collect = () => Object.fromEntries(NOTICE_FIELDS.map((f) => [f, form.elements[f].value.trim()]));
-    form.addEventListener('input', () => {
-      const values = collect();
-      if (NOTICE_FIELDS.some((f) => values[f])) writeDraft(NOTICE_DRAFT, { values, at: Date.now() }); else clearDraft(NOTICE_DRAFT);
-    });
     const testBtn = h('button', { class: 'btn', type: 'button' }, '내 기기로 테스트');
-    const sendBtn = h('button', { class: 'btn btn-primary', type: 'submit' }, '모든 회원에게 보내기');
+    const sendBtn = h('button', { class: 'btn btn-primary', type: 'submit' });
+    const sync = () => {
+      whenRow.hidden = !later.checked;
+      when.required = later.checked;
+      sendBtn.textContent = later.checked ? (editing ? '예약 수정하기' : '예약하기') : '모든 회원에게 보내기';
+    };
+    sync();
+    form.addEventListener('input', () => {
+      if (later.checked && !when.value) { // start from the next full hour
+        const d = new Date(Date.now() + 3600e3);
+        d.setMinutes(0);
+        when.value = localInputValue(d);
+      }
+      sync();
+      const values = { ...collect(), ...(later.checked ? { when: when.value } : {}), ...(editing ? { id: editing.id } : {}) };
+      if (editing || NOTICE_FIELDS.some((f) => values[f])) writeDraft(NOTICE_DRAFT, { values, at: Date.now() }); else clearDraft(NOTICE_DRAFT);
+    });
     const submit = async (test) => {
-      if (!form.reportValidity()) return;
-      if (!test && !confirm(`회원 ${a.members}명의 메시지 수신함으로 보내고, 알림을 켠 ${a.push_members}명에게는 바로 알림이 가요.\n보낸 알림은 취소할 수 없어요. 보낼까요?`)) return;
+      if (test) when.required = false; // a test goes out now, whatever the time says
+      const valid = form.reportValidity();
+      sync();
+      if (!valid) return;
+      const at = !test && later.checked ? new Date(when.value) : null;
+      if (at && !(at > new Date())) { err.textContent = '예약 시간은 지금보다 뒤로 정해 주세요.'; return; }
+      const who = `회원 ${a.members}명의 메시지 수신함으로 보내고, 알림을 켠 ${a.push_members}명에게는 바로 알림이 가요.`;
+      if (at && !confirm(`${at.toLocaleString('ko-KR', { dateStyle: 'full', timeStyle: 'short' })}에 보내도록 예약할까요?\n보내기 전까지 수정하거나 취소할 수 있어요.`)) return;
+      if (!test && !at && !confirm(`${who}\n보낸 알림은 취소할 수 없어요. 보낼까요?`)) return;
       err.textContent = '';
       testBtn.disabled = sendBtn.disabled = true;
       try {
-        const r = await api('admin_notice_send', { body: { ...collect(), test } });
+        const r = await api('admin_notice_send', { body: { ...collect(), test, ...(test ? {} : { id: editing?.id ?? null, send_at: at ? Math.floor(at / 1000) : null }) } });
         if (test) {
           toast(r.sent ? `내 기기 ${r.sent}대로 테스트 알림을 보냈어요.` : '테스트 알림을 보내지 못했어요. 알림을 껐다가 다시 켜 주세요.');
+          return;
+        }
+        clearDraft(NOTICE_DRAFT);
+        if (at) {
+          toast(`${formatStamp(r.scheduled_at)}에 보내도록 예약했어요.`);
         } else {
-          clearDraft(NOTICE_DRAFT);
           toast(`공지를 보냈어요. (알림 전송 ${r.sent}/${r.devices}대)`);
           setAlerts({ reports: r.new_reports });
-          openAdmin('notice');
         }
+        openAdmin('notice');
       } catch (e) {
         err.textContent = e.message;
       } finally {
@@ -4049,30 +4092,45 @@
     form.append(h('div', { class: 'form-actions' }, testBtn, h('span', { class: 'spacer' }), sendBtn));
 
     const remove = async (n) => {
-      if (!confirm(`"${n.title}" 공지를 모든 회원의 메시지 수신함에서 지울까요?\n이미 도착한 알림은 회수되지 않아요.`)) return;
+      if (!confirm(n.scheduled_at ? `"${n.title}" 공지의 예약을 취소하고 지울까요?`
+        : `"${n.title}" 공지를 모든 회원의 메시지 수신함에서 지울까요?\n이미 도착한 알림은 회수되지 않아요.`)) return;
       try {
         const r = await api('admin_notice_delete', { body: { id: n.id } });
-        toast('공지를 지웠어요.');
+        if (editing?.id === n.id) clearDraft(NOTICE_DRAFT);
+        toast(n.scheduled_at ? '예약을 취소했어요.' : '공지를 지웠어요.');
         setAlerts({ reports: r.new_reports });
         openAdmin('notice');
       } catch (e) { toast(e.message); }
     };
+    const edit = (n) => {
+      const d = readDraft(NOTICE_DRAFT)?.values;
+      if (d && d.id !== n.id && !confirm('쓰고 있던 공지를 지우고 이 예약을 수정할까요?')) return;
+      const { y, m, d: day, hm } = localParts(n.scheduled_at);
+      writeDraft(NOTICE_DRAFT, { values: { ...Object.fromEntries(NOTICE_FIELDS.map((f) => [f, n[f]])), id: n.id, when: `${y}-${pad(m)}-${pad(day)}T${hm}` }, at: Date.now() });
+      renderAdmin();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    const list = (rows, meta) => h('ul', { class: 'notice-sent' }, rows.map((n) => h('li', null,
+      h('details', null,
+        h('summary', null, h('strong', null, n.title), h('span', { class: 'muted small' }, meta(n))),
+        h('div', { class: 'md notice-body' }, renderMarkdown(n.body)),
+        n.link ? h('p', { class: 'muted small' }, `버튼: ${n.link_label || '바로 가기'} → ${n.link}`) : null,
+        h('div', { class: 'notice-actions' },
+          n.scheduled_at ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => edit(n) }, '수정') : null,
+          h('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: () => remove(n) }, n.scheduled_at ? '예약 취소' : '삭제'))))));
     return [
       h('section', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '새 공지')),
+        h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, editing ? '예약한 공지 수정' : '새 공지')),
         h('p', { class: 'muted small notice-audience' }, `회원 ${a.members}명 모두의 내 기록 > 메시지 수신함에 남고, 알림을 켠 ${a.push_members}명(기기 ${a.devices}대)에게는 바로 알림이 가요.`),
         form),
+      waiting.length ? h('section', { class: 'card notice-waiting' },
+        h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '예약한 공지'), h('span', { class: 'count-pill' }, `${waiting.length}개`)),
+        list(waiting, (n) => `${formatStamp(n.scheduled_at)}에 보낼 예정`)) : null,
       h('section', { class: 'card' },
         h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '보낸 공지')),
-        data.notices.length ? h('ul', { class: 'notice-sent' }, data.notices.map((n) => h('li', null,
-          h('details', null,
-            h('summary', null, h('strong', null, n.title),
-              h('span', { class: 'muted small' }, `${formatStamp(n.created_at)} · 읽음 ${n.reads}/${n.members}명 · 알림 전송 ${n.delivered}/${n.devices}대`)),
-            h('div', { class: 'md notice-body' }, renderMarkdown(n.body)),
-            n.link ? h('p', { class: 'muted small' }, `버튼: ${n.link_label || '바로 가기'} → ${n.link}`) : null,
-            h('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: () => remove(n) }, '삭제')))))
+        sent.length ? list(sent, (n) => `${formatStamp(n.created_at)} · 읽음 ${n.reads}/${n.members}명 · 알림 전송 ${n.delivered}/${n.devices}대`)
           : h('p', { class: 'muted empty-pad' }, '아직 보낸 공지가 없어요.')),
-    ];
+    ].filter(Boolean);
   }
 
   /** 관리 › YouTube: the meditation music that follows every 말씀 video (change it any time). */
