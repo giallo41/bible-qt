@@ -355,7 +355,7 @@ h1, h2, h3, p { margin: 0; }
 
 .note-form { display: flex; flex-direction: column; gap: 10px; }
 .note-form .seg { align-self: flex-start; }
-textarea, input[type="text"], input[type="email"], input[type="password"], input[type="date"], input[type="search"], select {
+textarea, input[type="text"], input[type="email"], input[type="password"], input[type="date"], input[type="datetime-local"], input[type="search"], select {
   width: 100%;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1809,4 +1809,9 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .notice-sent li + li { border-top: 1px solid var(--line); }
 .notice-sent summary { display: grid; gap: 2px; padding: 12px 0; cursor: pointer; }
 .notice-sent details[open] { padding-bottom: 14px; }
-.notice-sent details .btn { margin-top: 10px; }
+.notice-actions { display: flex; gap: 8px; margin-top: 12px; }
+.notice-timing { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+.notice-timing legend { padding: 0; margin-bottom: 8px; font-size: .85rem; font-weight: 600; }
+.notice-when { display: grid; gap: 4px; justify-items: start; padding-left: 26px; }
+.notice-when[hidden] { display: none; }
+.notice-when input { width: auto; max-width: 100%; }

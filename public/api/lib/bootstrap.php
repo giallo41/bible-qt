@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 24;
+const SCHEMA_VERSION = 25;
 
 function migrate(PDO $pdo): void
 {
@@ -183,6 +183,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 24) {
             migrate_v24($pdo);
+        }
+        if ($version < 25) {
+            migrate_v25($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -704,6 +707,12 @@ function migrate_v22(PDO $pdo): void
 function migrate_v23(PDO $pdo): void
 {
     $pdo->exec("ALTER TABLE users ADD COLUMN timezone TEXT NOT NULL DEFAULT ''");
+}
+
+/** 공지 예약: when a notice waits to be sent (server time); NULL once it has gone out. */
+function migrate_v25(PDO $pdo): void
+{
+    $pdo->exec('ALTER TABLE notices ADD COLUMN scheduled_at TEXT');
 }
 
 /** 공지: admin messages to every member (notice.php), and who has opened each. */

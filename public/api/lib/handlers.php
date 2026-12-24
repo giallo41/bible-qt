@@ -88,6 +88,7 @@ function handle_request(): void
             'admin_music_set' => 'route_admin_music_set',
             'admin_notice_send' => 'route_admin_notice_send',
             'admin_notice_delete' => 'route_admin_notice_delete',
+            'notice_cron' => 'route_notice_cron',
             'traffic' => 'route_traffic',
         ],
     ];
@@ -179,7 +180,9 @@ function rate_limit(string $bucket, string $key, int $max, int $window, string $
     $db->prepare('DELETE FROM rate_hits WHERE bucket = ? AND at < ?')->execute([$bucket, $now - $window]);
     $st = $db->prepare('SELECT COUNT(*) FROM rate_hits WHERE bucket = ? AND key = ? AND at > ?');
     $st->execute([$bucket, $key, $now - $window]);
-    if ((int) $st->fetchColumn() >= $max) {
+    $hits = (int) $st->fetchColumn();
+    $st->closeCursor(); // an open read would keep its lock, and two requests at once would block each other's insert
+    if ($hits >= $max) {
         fail($message, 429);
     }
     $db->prepare('INSERT INTO rate_hits (bucket, key, at) VALUES (?, ?, ?)')->execute([$bucket, $key, $now]);
@@ -466,6 +469,7 @@ function route_me(): void
         // Remembered for the weekly report, sent at Sunday 05:00 where the member is.
         db()->prepare('UPDATE users SET timezone = ? WHERE id = ?')->execute([$tz, $u['id']]);
     }
+    notice_nudge(); // every page load: send a scheduled 공지 whose time has come
     json_out([
         'user' => public_user($u),
         'today' => today(),

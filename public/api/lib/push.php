@@ -153,7 +153,7 @@ function push_notify(int $uid, array $msg): void
 
 function push_pending(): bool
 {
-    return !empty($GLOBALS['push_queue']);
+    return !empty($GLOBALS['push_queue']) || !empty($GLOBALS['notice_due']);
 }
 
 /** Send what was queued. Runs after the reply (see json_out), so it never slows a tap down. */
