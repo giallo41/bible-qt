@@ -1799,3 +1799,14 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 @keyframes done-in { from { opacity: 0; transform: translateY(12px); } }
 @keyframes done-pop { from { opacity: 0; transform: scale(.4); } }
 @media (prefers-reduced-motion: reduce) { .done-card, .medal-xl { animation: none; } }
+
+/* ================= 공지 ================= */
+.notice-body { overflow-wrap: anywhere; }
+.notice-go { margin-top: 20px; text-decoration: none; }
+@media (max-width: 560px) { .inbox-view .notice-body { padding: 0 6px; } }
+.notice-audience { margin: 0 0 14px; }
+.notice-sent { list-style: none; margin: 0; padding: 0; }
+.notice-sent li + li { border-top: 1px solid var(--line); }
+.notice-sent summary { display: grid; gap: 2px; padding: 12px 0; cursor: pointer; }
+.notice-sent details[open] { padding-bottom: 14px; }
+.notice-sent details .btn { margin-top: 10px; }

@@ -46,7 +46,7 @@
     commenting: false, // a comment request in flight
     newComments: 0, // comments by others on my notes since I last opened 내 기록 > 받은 댓글
     newLikes: 0, // hearts on my notes since I last opened 내 기록 > 묵상·감사 기록 (who gave them isn't shown)
-    newReports: 0, // weekly reports in 내 기록 > 메시지 수신함 not opened yet
+    newReports: 0, // messages (weekly reports, 공지) in 내 기록 > 메시지 수신함 not opened yet
     me: { tab: 'stats', reacted: [], comments: null, commentsMore: false, books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, hosting: null, error: '', sort: { key: 'last_seen_at', dir: -1 },
       period: { key: '30', from: '', to: '' }, periodLoading: false, customOpen: false }, // 사용자별 활동 기간
@@ -341,7 +341,7 @@
     if (hash.startsWith('me/inbox')) {
       const [, , w = ''] = hash.split('/');
       showPage('me');
-      state.me.report = isValidDate(w) ? w : '';
+      state.me.report = isValidDate(w) || /^n\d{1,9}$/.test(w) ? w : ''; // a week, or n<id> for a 공지
       openMe('inbox');
       return;
     }
@@ -353,7 +353,7 @@
     }
     if (hash === 'admin' || hash.startsWith('admin/')) {
       showPage('admin');
-      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube', 'admin/members': 'members', 'admin/hosting': 'hosting', 'admin/report': 'report' }[hash] || 'overview');
+      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube', 'admin/members': 'members', 'admin/hosting': 'hosting', 'admin/report': 'report', 'admin/notice': 'notice' }[hash] || 'overview');
       return;
     }
     let date = isValidDate(hash) ? hash : state.today;
@@ -3419,18 +3419,22 @@
   }
 
   /** 내 기록 > 받은 댓글: others' comments on my shared notes, newest first; new ones marked. */
-  // ---------- 내 기록 > 메시지 수신함 (weekly reports kept as messages) ----------
+  // ---------- 내 기록 > 메시지 수신함 (weekly reports and 공지) ----------
   async function loadInbox() {
     const week = state.me.report;
     if (!week) {
       const data = await api('my_reports');
-      state.me.reports = data.reports;
+      // One list, newest first; a 공지 goes by the key n<id> where a report has its week.
+      state.me.reports = [...data.reports, ...(data.notices || []).map((n) => ({ ...n, notice: true, week: `n${n.id}` }))]
+        .sort((a, b) => (a.at < b.at ? 1 : -1));
       state.me.reportView = null;
       return;
     }
     if (state.me.reportView?.week === week) return;
     state.me.reportView = null;
-    const r = await api('my_report', { params: { week } });
+    const r = week[0] === 'n'
+      ? { ...await api('my_notice', { params: { id: week.slice(1) } }), notice: true, week }
+      : await api('my_report', { params: { week } });
     state.me.reportView = r;
     const row = state.me.reports?.find((x) => x.week === week);
     if (row) row.is_new = false;
@@ -3439,10 +3443,26 @@
 
   const reportRange = (from, to) => `${Number(from.slice(5, 7))}월 ${Number(from.slice(8))}일 ~ ${Number(to.slice(5, 7))}월 ${Number(to.slice(8))}일`;
 
+  function noticeView(n) {
+    const body = h('div', { class: 'md notice-body' }, renderMarkdown(n.body));
+    // Links into this app stay in this window (the installed app would open a browser).
+    for (const a of body.querySelectorAll('a[href]')) if (a.origin === location.origin && a.hash) a.removeAttribute('target');
+    const inApp = n.link?.startsWith('#');
+    return h('section', { class: 'card inbox-view' },
+      h('div', { class: 'inbox-view-head' },
+        h('a', { class: 'btn btn-ghost btn-sm', href: '#me/inbox' }, '← 목록'),
+        h('div', null,
+          h('h2', { class: 'card-title' }, n.title),
+          h('p', { class: 'muted small' }, `공지 · ${formatStamp(n.at)}`))),
+      body,
+      n.link ? h('a', { class: 'btn btn-primary btn-block notice-go', href: n.link, target: inApp ? null : '_blank', rel: inApp ? null : 'noopener noreferrer' }, n.link_label || '바로 가기') : null);
+  }
+
   function meInbox() {
     const r = state.me.reportView;
     if (state.me.report) {
       if (!r) return loadingCard();
+      if (r.notice) return noticeView(r);
       const frame = h('iframe', { class: 'report-frame inbox-frame', title: r.title, sandbox: 'allow-same-origin' }); // no scripts; same origin only so its height can be read
       frame.addEventListener('load', () => {
         try { frame.style.height = `${frame.contentDocument.documentElement.scrollHeight + 4}px`; } catch { /* keep the default height */ }
@@ -3460,15 +3480,15 @@
     if (!rows) return loadingCard();
     const list = rows.length ? h('ul', { class: 'inbox-list' }, rows.map((m) => h('li', null,
       h('a', { class: `inbox-item${m.is_new ? ' is-new' : ''}`, href: `#me/inbox/${m.week}` },
-        h('span', { class: 'inbox-icon', 'aria-hidden': 'true' }, icon('mail')),
+        h('span', { class: 'inbox-icon', 'aria-hidden': 'true' }, icon(m.notice ? 'bell' : 'mail')),
         h('span', { class: 'inbox-main' },
           h('span', { class: 'inbox-title' }, m.title, m.is_new ? newMark('row-new') : null),
-          h('span', { class: 'muted small' }, `주간 묵상 리포트 · ${reportRange(m.week, m.to)}`)),
+          h('span', { class: 'muted small' }, m.notice ? '공지' : `주간 묵상 리포트 · ${reportRange(m.week, m.to)}`)),
         h('time', { class: 'muted small inbox-time', datetime: m.at.replace(' ', 'T') }, formatStamp(m.at))))))
-      : h('p', { class: 'muted empty-pad' }, '아직 받은 메시지가 없어요. 주간 묵상 리포트를 받으면 메일과 함께 이곳에도 차곡차곡 쌓여요.');
+      : h('p', { class: 'muted empty-pad' }, '아직 받은 메시지가 없어요. 공지와 주간 묵상 리포트가 이곳에 차곡차곡 쌓여요.');
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '메시지 수신함')),
-      h('p', { class: 'muted small received-intro' }, '매주 일요일 아침에 받은 주간 묵상 리포트예요. 누르면 리포트 전체를 볼 수 있어요.'),
+      h('p', { class: 'muted small received-intro' }, '공지와 매주 일요일 아침에 받은 주간 묵상 리포트예요. 누르면 전체 내용을 볼 수 있어요.'),
       list);
   }
 
@@ -3624,6 +3644,7 @@
     ['visits', '접속 통계', '#admin/visits'],
     ['youtube', 'YouTube', '#admin/youtube'],
     ['members', '회원 관리', '#admin/members'],
+    ['notice', '공지 보내기', '#admin/notice'],
     ['report', '주간 리포트', '#admin/report'],
     ['hosting', '호스팅', '#admin/hosting'],
   ];
@@ -3634,6 +3655,7 @@
     members: ['members', 'admin_members'],
     hosting: ['hosting', 'admin_hosting'],
     report: ['report', 'admin_report'],
+    notice: ['notice', 'admin_notices'],
   };
 
   async function openAdmin(tab = state.admin.tab) {
@@ -3658,7 +3680,7 @@
   function adminShell(...content) {
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '관리 메뉴' },
       ADMIN_TABS.map(([k, label, href]) => h('a', { href, class: state.admin.tab === k ? 'active' : null, 'aria-current': state.admin.tab === k ? 'page' : null }, label)));
-    const subtitle = { members: '회원 계정 관리', hosting: 'Cafe24 호스팅 용량과 트래픽', report: '선택한 회원에게 매주 보내는 묵상 리포트 메일' }[state.admin.tab] || '회원 활동 통계 (관리자 계정 제외)';
+    const subtitle = { members: '회원 계정 관리', hosting: 'Cafe24 호스팅 용량과 트래픽', report: '선택한 회원에게 매주 보내는 묵상 리포트 메일', notice: '모든 회원에게 보내는 앱 알림과 메시지' }[state.admin.tab] || '회원 활동 통계 (관리자 계정 제외)';
     pageShell('관리', subtitle, scrollTabs(tabs), ...content);
   }
 
@@ -3763,6 +3785,7 @@
     if (tab === 'members') { adminShell(adminMembers(data.members)); return; }
     if (tab === 'hosting') { adminShell(...adminHosting(data)); return; }
     if (tab === 'report') { adminShell(...adminReport(data)); return; }
+    if (tab === 'notice') { adminShell(...adminNotice(data)); return; }
     const s = data;
     const t = s.totals;
     const daily = (key) => s.daily.map((d) => {
@@ -3976,6 +3999,79 @@
         labelEvery: 7,
       })),
       h('p', { class: 'muted small' }, '정확한 수치는 ', h('a', { href: 'https://hosting.cafe24.com/', target: '_blank', rel: 'noopener' }, 'Cafe24 호스팅 관리'), '에서 확인할 수 있어요.'),
+    ];
+  }
+
+  // ---------- 관리 > 공지 보내기 ----------
+  const NOTICE_DRAFT = 'bibleqt:notice-draft';
+  const NOTICE_FIELDS = ['title', 'body', 'link', 'link_label'];
+
+  function adminNotice(data) {
+    const a = data.audience;
+    const draft = readDraft(NOTICE_DRAFT)?.values || {};
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const form = h('form', { class: 'form' },
+      field('제목', h('input', { type: 'text', name: 'title', id: 'f-notice-title', maxlength: 60, required: true, value: draft.title || '', placeholder: '예: 성탄절, 마태복음 1장을 함께 묵상해요' }), '알림에 굵게 보이는 글이에요. 짧을수록 잘 보여요.'),
+      commentaryField(draft.body || '', { name: 'body', id: 'f-notice-body', label: '내용', tall: 'tall', hint: `알림에는 앞부분만 서식 없이 보이고, 누르면 서식이 적용된 전체 내용이 열려요. ${COMMENTARY_HINT}` }),
+      field('버튼 링크 (선택)', h('input', { type: 'text', name: 'link', id: 'f-notice-link', maxlength: 500, inputmode: 'url', autocomplete: 'off', value: draft.link || '', placeholder: 'https://bibleqt.org/#plan/40/2028-05-20' }), '보여 주고 싶은 BibleQT 화면을 열고 주소를 복사해 붙여 넣으세요. 내용 아래에 큰 버튼으로 보여요.'),
+      field('버튼 이름 (선택)', h('input', { type: 'text', name: 'link_label', id: 'f-notice-label', maxlength: 30, value: draft.link_label || '', placeholder: '바로 가기' })),
+      err);
+    const collect = () => Object.fromEntries(NOTICE_FIELDS.map((f) => [f, form.elements[f].value.trim()]));
+    form.addEventListener('input', () => {
+      const values = collect();
+      if (NOTICE_FIELDS.some((f) => values[f])) writeDraft(NOTICE_DRAFT, { values, at: Date.now() }); else clearDraft(NOTICE_DRAFT);
+    });
+    const testBtn = h('button', { class: 'btn', type: 'button' }, '내 기기로 테스트');
+    const sendBtn = h('button', { class: 'btn btn-primary', type: 'submit' }, '모든 회원에게 보내기');
+    const submit = async (test) => {
+      if (!form.reportValidity()) return;
+      if (!test && !confirm(`회원 ${a.members}명의 메시지 수신함으로 보내고, 알림을 켠 ${a.push_members}명에게는 바로 알림이 가요.\n보낸 알림은 취소할 수 없어요. 보낼까요?`)) return;
+      err.textContent = '';
+      testBtn.disabled = sendBtn.disabled = true;
+      try {
+        const r = await api('admin_notice_send', { body: { ...collect(), test } });
+        if (test) {
+          toast(r.sent ? `내 기기 ${r.sent}대로 테스트 알림을 보냈어요.` : '테스트 알림을 보내지 못했어요. 알림을 껐다가 다시 켜 주세요.');
+        } else {
+          clearDraft(NOTICE_DRAFT);
+          toast(`공지를 보냈어요. (알림 전송 ${r.sent}/${r.devices}대)`);
+          setAlerts({ reports: r.new_reports });
+          openAdmin('notice');
+        }
+      } catch (e) {
+        err.textContent = e.message;
+      } finally {
+        testBtn.disabled = sendBtn.disabled = false;
+      }
+    };
+    testBtn.onclick = () => submit(true);
+    form.addEventListener('submit', (e) => { e.preventDefault(); submit(false); });
+    form.append(h('div', { class: 'form-actions' }, testBtn, h('span', { class: 'spacer' }), sendBtn));
+
+    const remove = async (n) => {
+      if (!confirm(`"${n.title}" 공지를 모든 회원의 메시지 수신함에서 지울까요?\n이미 도착한 알림은 회수되지 않아요.`)) return;
+      try {
+        const r = await api('admin_notice_delete', { body: { id: n.id } });
+        toast('공지를 지웠어요.');
+        setAlerts({ reports: r.new_reports });
+        openAdmin('notice');
+      } catch (e) { toast(e.message); }
+    };
+    return [
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '새 공지')),
+        h('p', { class: 'muted small notice-audience' }, `회원 ${a.members}명 모두의 내 기록 > 메시지 수신함에 남고, 알림을 켠 ${a.push_members}명(기기 ${a.devices}대)에게는 바로 알림이 가요.`),
+        form),
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '보낸 공지')),
+        data.notices.length ? h('ul', { class: 'notice-sent' }, data.notices.map((n) => h('li', null,
+          h('details', null,
+            h('summary', null, h('strong', null, n.title),
+              h('span', { class: 'muted small' }, `${formatStamp(n.created_at)} · 읽음 ${n.reads}/${n.members}명 · 알림 전송 ${n.delivered}/${n.devices}대`)),
+            h('div', { class: 'md notice-body' }, renderMarkdown(n.body)),
+            n.link ? h('p', { class: 'muted small' }, `버튼: ${n.link_label || '바로 가기'} → ${n.link}`) : null,
+            h('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: () => remove(n) }, '삭제')))))
+          : h('p', { class: 'muted empty-pad' }, '아직 보낸 공지가 없어요.')),
     ];
   }
 
