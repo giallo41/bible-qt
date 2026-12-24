@@ -1723,6 +1723,7 @@
         toast(data.newly_plan_done ? '기록했어요. 권별 QT 완료로 체크되었어요.'
           : data.newly_checked ? '기록했어요. QT 완료로 체크되었어요.' : payload.id ? '수정했어요.' : '기록했어요.');
       }
+      if (data.book_day) celebrateBooks(data.date);
     });
   }
 
@@ -1758,6 +1759,7 @@
       renderDay();
       refreshMonth();
       if (!announceAwards(data.new_awards)) toast(data.checked ? 'QT 완료로 체크했어요.' : '체크를 해제했어요.');
+      if (data.book_day) celebrateBooks(data.date);
     });
   }
 
@@ -2718,7 +2720,7 @@
         isDone ? icon('check') : null,
         h('span', null, isDone ? `${formatDateShort(state.plan.done[date])}에 완료했어요` : '이 QT를 다 읽으셨나요?')),
       h('button', {
-        class: `btn ${isDone ? '' : 'btn-primary'}`, type: 'button', disabled: state.busy,
+        class: `btn ${isDone ? '' : 'btn-primary'}`, type: 'button',
         onclick: () => togglePlanCheck(n, date, !isDone),
       }, isDone ? '완료 취소' : '권별 QT 완료'));
 
@@ -2745,6 +2747,7 @@
       state.me.books = null; // 성경 읽기 folds these in
       rerenderView();
       toast(data.done ? '권별 QT 완료로 기록했어요.' : '완료를 취소했어요.');
+      if (data.book_day) celebrateBooks(data.date);
     });
   }
 
@@ -3022,6 +3025,84 @@
   }
 
   const READ_TIERS = ['', 'gold', 'jade', 'royal']; // 1st, 2nd, 3rd+ full read
+
+  // ---------- 완독 축하 ----------
+  /** After `date` newly counts as done: if that finished a book (again), celebrate it. */
+  async function celebrateBooks(date) {
+    let days;
+    try { ({ days } = await api('my_books')); } catch { return; } // the completion itself is saved
+    const before = bookProgress(days.filter((d) => d.date !== date));
+    const finished = bookProgress(days).filter((b, i) => b.reads > before[i].reads);
+    if (finished.length) openBookDone(finished);
+  }
+
+  function openBookDone(books) {
+    const dlg = $('#done-dialog');
+    if (dlg.open) dlg.close();
+    const canvas = h('canvas', { class: 'done-confetti', 'aria-hidden': 'true' });
+    dlg.replaceChildren(
+      h('div', { class: 'done-card' },
+        h('p', { class: 'done-kicker' }, '축하해요!'),
+        books.map((b) => {
+          const [name, abbr] = BOOKS[b.n - 1];
+          return h('div', { class: 'done-book' },
+            medal(READ_TIERS[Math.min(b.reads, 3)], abbr, b.reads > 1 ? `×${b.reads}` : '완독', { size: 'xl' }),
+            h('h2', null, `${name} ${b.reads}회 완독`),
+            h('p', { class: 'muted' }, b.total > 1 ? `전체 ${b.total}장을 모두 QT했어요.` : '한 장을 모두 QT했어요.'));
+        }),
+        h('div', { class: 'done-actions' },
+          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => dlg.close() }, '확인'),
+          h('a', { class: 'btn btn-ghost', href: '#me/books', onclick: () => dlg.close() }, '성경 읽기 기록 보기'))),
+      canvas);
+    dlg.showModal();
+    fireConfetti(canvas);
+  }
+
+  /** A short burst from both lower corners; none for people who prefer reduced motion. */
+  function fireConfetti(canvas) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { canvas.remove(); return; }
+    const LIFE = 2800;
+    const W = innerWidth;
+    const H = innerHeight;
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    const g = canvas.getContext('2d');
+    const colors = ['#f4c542', '#e0475b', '#4fae7b', '#6fb7e8', '#b9a2f0', '#ffffff'];
+    const bits = Array.from({ length: 140 }, (_, i) => {
+      const left = i % 2 === 0;
+      const angle = (50 + Math.random() * 35) * (Math.PI / 180);
+      const speed = H * (0.9 + Math.random() * 0.75); // px/s, so it fills any screen height
+      return {
+        x: left ? 0 : W, y: H * 0.8,
+        vx: Math.cos(angle) * speed * (left ? 1 : -1) * Math.min(1, W / H + 0.15), vy: -Math.sin(angle) * speed,
+        w: 6 + Math.random() * 6, h: 4 + Math.random() * 5, spin: Math.random() * 12 - 6,
+        delay: Math.floor(i / 2) % 2 ? 350 : 0, color: colors[i % colors.length],
+      };
+    });
+    const t0 = performance.now();
+    const frame = (now) => {
+      const t = now - t0;
+      if (!canvas.isConnected || t > LIFE + 350) { canvas.remove(); return; }
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, W, H);
+      for (const b of bits) {
+        const s = (t - b.delay) / 1000;
+        if (s < 0) continue;
+        const drag = (1 - Math.exp(-1.6 * s)) / 1.6;
+        g.save();
+        g.globalAlpha = Math.max(0, Math.min(1, (LIFE / 1000 - s) / 0.7));
+        g.translate(b.x + b.vx * drag, b.y + b.vy * drag + 0.28 * H * s * s);
+        g.rotate(b.spin * s);
+        g.scale(1, Math.cos(b.spin * s * 1.7)); // flutter
+        g.fillStyle = b.color;
+        g.fillRect(-b.w / 2, -b.h / 2, b.w, b.h);
+        g.restore();
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }
 
   function progressRing(value, max, label) {
     const r = 22;
@@ -5094,7 +5175,7 @@
 
   // ---------- boot ----------
   async function init() {
-    ['#auth-dialog', '#qt-dialog', '#kb-dialog', '#guide-dialog', '#user-dialog', '#account-dialog', '#member-dialog', '#xmas-dialog'].forEach((s) => setupDialog($(s)));
+    ['#auth-dialog', '#qt-dialog', '#kb-dialog', '#guide-dialog', '#user-dialog', '#account-dialog', '#member-dialog', '#xmas-dialog', '#done-dialog'].forEach((s) => setupDialog($(s)));
     try {
       const me = await api('me');
       state.user = me.user;
