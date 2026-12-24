@@ -1815,3 +1815,6 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .notice-when { display: grid; gap: 4px; justify-items: start; padding-left: 26px; }
 .notice-when[hidden] { display: none; }
 .notice-when input { width: auto; max-width: 100%; }
+
+/* 비밀번호 찾기: 스팸함 안내 */
+.sent-box .spam-hint { margin: 12px 0; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--text); }
