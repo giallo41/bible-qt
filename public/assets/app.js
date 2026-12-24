@@ -4407,8 +4407,8 @@
               h('div', { class: 'dialog-head' }, h('h2', null, '메일을 확인해 주세요'), closeButton(dlg)),
               h('div', { class: 'sent-box', role: 'status' },
                 h('p', null, h('strong', null, prefillEmail), '(으)로 가입된 계정이 있으면 임시 비밀번호를 보냈어요.'),
+                h('p', { class: 'spam-hint' }, h('strong', null, '메일이 오지 않으면 스팸함을 확인해 주세요.'), h('br'), '보내는 사람: admin@bibleqt.org'),
                 h('ul', null,
-                  h('li', null, '메일이 보이지 않으면 스팸함도 확인해 주세요. 보내는 사람: admin@bibleqt.org'),
                   h('li', null, `임시 비밀번호는 ${data.ttl_minutes}분 동안 쓸 수 있어요. 로그인하면 바로 새 비밀번호로 바꾸도록 안내해 드려요.`),
                   h('li', null, '기존 비밀번호가 생각나면 그대로 로그인해도 돼요.'))),
               h('button', { class: 'btn btn-primary btn-block', type: 'button', onclick: () => { mode = 'login'; render(); } }, '로그인하기'));
@@ -4418,7 +4418,7 @@
           }
         },
       },
-      h('p', { class: 'muted small' }, '가입할 때 입력한 이메일을 적어 주세요. 그 주소로 임시 비밀번호를 보내 드려요.'),
+      h('p', { class: 'muted small' }, '가입할 때 입력한 이메일을 적어 주세요. 그 주소로 임시 비밀번호를 보내 드려요. 메일이 오지 않으면 스팸함을 확인해 주세요.'),
       field('이메일', emailInput),
       err, submit, back);
       body.append(
