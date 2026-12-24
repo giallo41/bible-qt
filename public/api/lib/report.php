@@ -589,6 +589,17 @@ function report_pending(DateTimeImmutable $now): array
     return $out;
 }
 
+/** Seconds until the next chosen member's Sunday 05:00, so the scheduled job can wait for it; null = no one chosen. */
+function report_next_in(DateTimeImmutable $now): ?int
+{
+    $next = null;
+    foreach (db()->query('SELECT DISTINCT timezone FROM users WHERE weekly_report = 1')->fetchAll(PDO::FETCH_COLUMN) as $zone) {
+        $at = report_due_week((string) $zone, $now)[1]->modify('+7 days')->getTimestamp(); // 05:00 local, also across a clock change
+        $next = min($next ?? $at, $at);
+    }
+    return $next === null ? null : $next - $now->getTimestamp();
+}
+
 /**
  * Sends what is due: each chosen member's past week once their Sunday 05:00 has come (within
  * REPORT_SEND_WINDOW). Each (member, week) is claimed first, so overlapping triggers can't
@@ -656,7 +667,8 @@ function report_nudge(): void
 function route_report_cron(): void
 {
     rate_limit('report_cron', ip_hash(), 30, 3600, '요청이 너무 많아요.');
-    json_out(report_run());
+    $out = report_run();
+    json_out($out + ['next_in' => report_next_in(new DateTimeImmutable('now'))]);
 }
 
 function route_admin_report(): void

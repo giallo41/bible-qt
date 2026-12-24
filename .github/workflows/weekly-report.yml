@@ -2,15 +2,21 @@ name: Weekly report (주간 묵상 리포트)
 
 # Each member gets the report at Sunday 05:00 in their own time zone (KST 05:00 = Saturday
 # 20:00 UTC), covering the Sunday–Saturday that just ended. Around the world that moment
-# falls between Saturday 15:00 UTC (UTC+14) and Sunday 17:00 UTC (UTC-12), so the server is
-# asked every 30 minutes across that span; it sends only members whose 05:00 has come, each
-# week once, so extra calls do nothing. GitHub may start scheduled runs late; site visits
-# Sunday–Wednesday (KST) also send anything still pending.
+# falls between Saturday 15:00 UTC (UTC+14) and Sunday 17:00 UTC (UTC-12).
+#
+# GitHub starts scheduled runs hours late (these came 1.5-6 hours apart), so a run doesn't just
+# check: it stays while some member's 05:00 is within STAY_MAX and sends right then. A job may
+# run 6 hours at most, so one that runs out of time starts the next itself. The schedule only has
+# to get a first run going, hence the early start on Saturday. Each member's week goes out only
+# once, and site visits Sunday–Wednesday (KST) also send anything still pending.
 on:
   schedule:
-    - cron: '*/30 15-23 * * 6'
-    - cron: '*/30 0-17 * * 0'
+    - cron: '7,37 9-23 * * 6'
+    - cron: '7,37 0-17 * * 0'
   workflow_dispatch:
+
+permissions:
+  actions: write # to start the next run
 
 concurrency:
   group: weekly-report
@@ -19,15 +25,38 @@ concurrency:
 jobs:
   send:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STAY_MAX: 43200 # 12h: wait for a 05:00 this close, else leave it to a later run
+      RUN_MAX: 19200 # 5h20m, then hand over
+      HANDOVER: 1500 # but not when a 05:00 is under 25 minutes away
     steps:
-      - name: Send due reports
+      - name: Send reports as each 05:00 comes
         run: |
-          for i in $(seq 1 15); do
-            body=$(curl -fsS --max-time 120 -X POST \
-              -H 'X-Requested-With: fetch' -H 'Content-Type: application/json' -d '{}' \
-              'https://bibleqt.org/api/index.php?r=report_cron') || { echo "::error::report_cron call failed"; exit 1; }
-            echo "$body"
-            pending=$(echo "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("pending", 0))')
-            [ "$pending" = "0" ] && break
-            sleep 5
+          end=$(( $(date +%s) + RUN_MAX ))
+          fails=0
+          while :; do
+            if body=$(curl -fsS --max-time 150 -X POST \
+                -H 'X-Requested-With: fetch' -H 'Content-Type: application/json' -d '{}' \
+                'https://bibleqt.org/api/index.php?r=report_cron'); then
+              fails=0
+              echo "$(date -u +%H:%M:%S) $body"
+              # Mails go out in batches: ask again at once while some are pending.
+              next=$(echo "$body" | python3 -c 'import json,sys; d = json.load(sys.stdin); n = d.get("next_in"); print(4 if d.get("pending") else -1 if n is None else n)')
+            else
+              fails=$((fails + 1))
+              [ "$fails" -ge 5 ] && { echo "::error::report_cron call failed"; exit 1; }
+              next=60
+            fi
+            if [ "$next" -lt 0 ] || [ "$next" -gt "$STAY_MAX" ]; then
+              echo "Nothing due soon."
+              break
+            fi
+            if [ "$(date +%s)" -ge "$end" ] && [ "$next" -gt "$HANDOVER" ]; then
+              echo "Out of time: starting the next run."
+              gh workflow run weekly-report.yml --repo "$GITHUB_REPOSITORY" --ref main
+              break
+            fi
+            sleep $(( next < 300 ? next + 1 : 300 ))
           done
