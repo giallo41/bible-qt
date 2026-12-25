@@ -139,10 +139,10 @@ function report_data(int $uid, string $from, string $to): array
                 'title' => (string) ($n['title'] ?? ''),
                 'shared' => (bool) $n['is_public'],
             ];
-            $medShared += (int) $n['is_public'];
+            $medShared += $n['is_public'] ? 1 : 0;
         } else {
             $thanks['count']++;
-            $thanks['shared'] += (int) $n['is_public'];
+            $thanks['shared'] += $n['is_public'] ? 1 : 0;
         }
     }
 
