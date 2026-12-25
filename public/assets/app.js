@@ -1919,7 +1919,7 @@
       return { label: `${mo}월`, full: `${y}년 ${mo}월`, value: m[key] };
     });
     return h('div', { class: 'chart-grid-2' },
-      h('div', { class: 'card' }, barChart({ title: '월별 QT 완료일', unit: '일', data: data('checked') })),
+      h('div', { class: 'card' }, barChart({ title: '월별 QT 완료일 (실제 완료한 날)', unit: '일', data: data('checked') })),
       h('div', { class: 'card' }, barChart({ title: '월별 묵상·감사 기록', unit: '개', data: data('notes') })));
   }
 
@@ -3013,7 +3013,7 @@
     const t = s.totals;
     return h('div', { class: 'stack' },
       statTiles([
-        ['QT 완료', `${t.checked_days.toLocaleString()}일`],
+        ['QT 완료', `${t.checked_days.toLocaleString()}일`, `말씀 ${t.checked_qts.toLocaleString()}편`],
         ['현재 연속', `${s.streak}일`, s.streak ? '오늘도 이어가요' : null],
         ['최장 연속', `${s.longest_streak}일`],
         ['묵상', t.meditation],
@@ -3343,7 +3343,7 @@
       h('section', { class: 'card' },
         h('div', { class: 'card-head' },
           h('h2', { class: 'card-title' }, '연속 QT 배지'),
-          h('span', { class: 'muted small' }, '연속한 날수만큼 반복해서 받아요. 예: 9일 연속이면 3일 배지 3회')),
+          h('span', { class: 'muted small' }, '실제로 QT를 완료한 날 기준이에요. 연속한 날수만큼 반복해서 받아요. 예: 9일 연속이면 3일 배지 3회')),
         h('ul', { class: 'award-grid' }, streakCards)),
       h('section', { class: 'card' },
         h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '월 개근 배지'), h('span', { class: 'count-pill' }, `${a.months.length}개`)),
@@ -4367,7 +4367,7 @@
           `가입 ${formatStamp(s.user.created_at)} · 최근 로그인 ${formatStamp(s.user.last_login_at)} · 최근 접속 ${formatStamp(s.user.last_seen_at)}`),
         h('div', { class: 'stack' },
           statTiles([
-            ['QT 완료', `${t.checked_days}일`],
+            ['QT 완료', `${t.checked_days}일`, `말씀 ${t.checked_qts}편`],
             ['현재 연속', `${s.streak}일`],
             ['최장 연속', `${s.longest_streak}일`],
             ['묵상', t.meditation],
