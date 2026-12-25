@@ -892,9 +892,7 @@
     if (qt.questions?.length) {
       cards.push(h('section', { class: 'card questions', 'aria-label': '묵상 질문' },
         h('div', { class: 'card-label' }, '묵상 질문'),
-        h('ol', { class: 'question-list' }, qt.questions.map((q, i) => h('li', null,
-          h('span', { class: 'question-num', 'aria-hidden': 'true' }, `Q${i + 1}`),
-          h('p', null, q))))));
+        h('ol', { class: 'question-list' }, qt.questions.map((q, i) => h('li', null, questionItem(day, q, i, plan))))));
     }
     return cards;
   }
@@ -1229,6 +1227,62 @@
     return card;
   }
 
+  // ---------- answering a 묵상 질문 ----------
+  /** How a question reads inside a note: one line, "Q1. …". */
+  const questionLine = (q, i) => `Q${i + 1}. ${q.replace(/\s+/g, ' ').trim()}`;
+
+  /** Is there anything in the text besides the day's questions themselves? */
+  function hasAnswer(text, day) {
+    return !!(day.qt?.questions || []).reduce((t, q, i) => t.replace(questionLine(q, i), ''), text).trim();
+  }
+
+  /** A question: press it to answer in the note box below. Plain text on a day that takes no notes yet. */
+  function questionItem(day, q, i, plan) {
+    const num = h('span', { class: 'question-num', 'aria-hidden': 'true' }, `Q${i + 1}`);
+    if (!plan && day.date > state.today) return h('div', { class: 'question' }, num, h('span', { class: 'question-text' }, q));
+    return h('button', { class: 'question', type: 'button', onclick: () => answerQuestion(day, q, i, plan) },
+      num, h('span', { class: 'question-body' },
+        h('span', { class: 'question-text' }, q),
+        h('span', { class: 'question-go' }, icon('marker'), '이 질문으로 묵상 쓰기')));
+  }
+
+  /** Put the question in the note box (once; typed text stays) with the cursor where its answer goes. */
+  function answerQuestion(day, q, i, plan) {
+    if (!state.user) { openAuth('login'); return; }
+    if (state.busy) return;
+    if (state.kind !== 'meditation') {
+      state.kind = 'meditation';
+      rerenderView();
+    }
+    const ta = $(plan ? '#plan-note-input' : '#note-input');
+    if (!ta) return;
+    const line = questionLine(q, i);
+    let at = ta.value.indexOf(line);
+    if (at < 0) {
+      const text = ta.value.trimEnd();
+      const next = `${text}${text ? '\n\n' : ''}${line}\n`;
+      if (next.length > NOTE_MAX) {
+        toast(`${NOTE_MAX.toLocaleString()}자를 넘어서 질문을 넣을 수 없어요.`);
+      } else {
+        ta.value = next;
+        ta.dispatchEvent(new Event('input')); // keeps the draft, counter and buttons in step
+      }
+      at = ta.value.length;
+    } else {
+      // Already there: go to the end of its answer (up to the next question, if one follows).
+      const start = at + line.length;
+      const others = day.qt.questions.map((o, k) => ta.value.indexOf(questionLine(o, k), start)).filter((p) => p >= 0);
+      const stop = others.length ? Math.min(...others) : ta.value.length;
+      const answer = ta.value.slice(start, stop);
+      at = start + (answer.trim() ? answer.trimEnd().length : Math.min(1, answer.length));
+    }
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(at, at);
+    if (at === ta.value.length) ta.scrollTop = ta.scrollHeight;
+    const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    ta.form.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+  }
+
   const counterText = (len) => `${len.toLocaleString()} / ${NOTE_MAX.toLocaleString()}`;
 
   function shareSwitch(checked, onChange) {
@@ -1262,13 +1316,13 @@
       value: state.draft,
     });
     const counter = h('span', { class: 'counter' }, counterText(state.draft.length));
-    const submit = h('button', { class: 'btn btn-primary', type: 'submit', disabled: !state.draft.trim() || state.busy }, '기록하기');
+    const submit = h('button', { class: 'btn btn-primary', type: 'submit', disabled: !hasAnswer(state.draft, day) || state.busy }, '기록하기');
     const form = h('form', {
       class: 'note-form',
       onsubmit: async (e) => {
         e.preventDefault();
         const body = ta.value.trim();
-        if (!body || state.busy) return;
+        if (!hasAnswer(body, day) || state.busy) return; // a question alone isn't a note yet
         await saveNote({ date: day.date, kind: state.kind, body, is_public: state.share, ...(ctx.plan ? { source: 'plan' } : {}) },
           () => { state.draft = ''; });
       },
@@ -1276,7 +1330,7 @@
     ta.addEventListener('input', () => {
       state.draft = ta.value;
       counter.textContent = counterText(ta.value.length);
-      submit.disabled = !ta.value.trim() || state.busy;
+      submit.disabled = !hasAnswer(ta.value, day) || state.busy;
     });
     ta.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); form.requestSubmit(); }
