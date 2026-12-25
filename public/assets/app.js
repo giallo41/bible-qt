@@ -48,7 +48,7 @@
     newLikes: 0, // hearts on my notes since I last opened 내 기록 > 묵상·감사 기록 (who gave them isn't shown)
     newReports: 0, // messages (weekly reports, 공지) in 내 기록 > 메시지 수신함 not opened yet
     me: { tab: 'stats', reacted: [], comments: null, commentsMore: false, books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
-    admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, hosting: null, error: '', sort: { key: 'last_seen_at', dir: -1 },
+    admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, groups: null, hosting: null, error: '', sort: { key: 'last_seen_at', dir: -1 },
       period: { key: '30', from: '', to: '' }, periodLoading: false, customOpen: false }, // 사용자별 활동 기간
     kb: { list: null, listTried: false, recentBooks: new Set(), planBooks: new Set(), book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
     guide: { list: null, id: 0, posts: {}, error: '' }, // 이용 안내
@@ -353,7 +353,7 @@
     }
     if (hash === 'admin' || hash.startsWith('admin/')) {
       showPage('admin');
-      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube', 'admin/members': 'members', 'admin/hosting': 'hosting', 'admin/report': 'report', 'admin/notice': 'notice' }[hash] || 'overview');
+      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube', 'admin/members': 'members', 'admin/groups': 'groups', 'admin/hosting': 'hosting', 'admin/report': 'report', 'admin/notice': 'notice' }[hash] || 'overview');
       return;
     }
     let date = isValidDate(hash) ? hash : state.today;
@@ -643,7 +643,7 @@
 
   function resetUserCaches() {
     state.me = { ...state.me, comments: null, commentsMore: false, stats: null, notes: null, highlights: null, awards: null, books: null, bookSel: 0, error: '' };
-    state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, hosting: null, error: '' };
+    state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, groups: null, hosting: null, error: '' };
     state.kb = { ...state.kb, list: null, listTried: false, recentBooks: new Set(), planBooks: new Set(), items: {}, error: '' };
     state.plan = { ...state.plan, days: null, books: null, done: {}, item: {}, error: '' };
   }
@@ -1285,6 +1285,13 @@
 
   const counterText = (len) => `${len.toLocaleString()} / ${NOTE_MAX.toLocaleString()}`;
 
+  // Sharing is on or off per note. Where a shared note goes (my 공동체 or everyone) is one
+  // setting in 계정 관리.
+  const myGroups = () => state.user?.groups || [];
+  const groupNames = (list = myGroups().map((g) => g.name)) => list.join(', ');
+  const shareScope = () => (state.user?.share_default === 'group' ? 'group' : 'all');
+  const shareLevel = (on) => (on ? shareScope() : 'none');
+
   function shareSwitch(checked, onChange) {
     const input = h('input', { type: 'checkbox', class: 'switch-input', checked, onchange: (e) => onChange(e.target.checked) });
     return h('label', { class: 'switch' }, input, h('span', { class: 'switch-track', 'aria-hidden': 'true' }),
@@ -1292,8 +1299,12 @@
   }
 
   /** What sharing does: shown with my name right away, also on 권별 QT passages not yet open as 오늘 QT. */
-  function shareHintText(on) {
-    return on ? '이 본문을 보는 모든 사람에게 이름과 함께 바로 보여요.' : '나만 볼 수 있어요.';
+  function shareHintText(level, names = groupNames()) {
+    if (level === 'group') {
+      return names ? `${names} 회원에게만 이름과 함께 보여요.`
+        : '속한 공동체가 없어 공유할 수 없어요. 계정 관리에서 공유 범위를 바꿔 주세요.';
+    }
+    return level === 'all' ? '이 본문을 보는 모든 사람에게 이름과 함께 바로 보여요.' : '나만 볼 수 있어요.';
   }
 
   function noteForm(day, ctx = {}) {
@@ -1323,7 +1334,7 @@
         e.preventDefault();
         const body = ta.value.trim();
         if (!hasAnswer(body, day) || state.busy) return; // a question alone isn't a note yet
-        await saveNote({ date: day.date, kind: state.kind, body, is_public: state.share, ...(ctx.plan ? { source: 'plan' } : {}) },
+        await saveNote({ date: day.date, kind: state.kind, body, share: shareLevel(state.share), ...(ctx.plan ? { source: 'plan' } : {}) },
           () => { state.draft = ''; });
       },
     });
@@ -1343,14 +1354,14 @@
         onclick: () => { state.kind = k; rerenderView(); $(`#${inputId}`)?.focus(); },
       }, v.label)));
 
-    const shareHint = h('span', { class: 'share-hint' }, shareHintText(state.share));
+    const shareHint = h('span', { class: 'share-hint' }, shareHintText(shareLevel(state.share)));
     form.append(...[seg, quoteBar(day, ta, { hint: true }), ta,
       h('div', { class: 'form-row' },
         h('div', { class: 'share-row' },
           shareSwitch(state.share, (v) => {
             state.share = v;
             writeSharePref(v);
-            shareHint.textContent = shareHintText(v);
+            shareHint.textContent = shareHintText(shareLevel(v));
           }),
           shareHint),
         h('div', { class: 'submit-row' }, counter, submit))].filter(Boolean));
@@ -1427,21 +1438,30 @@
       h('div', { class: 'quote-chips' }, chips));
   }
 
-  function visibilityBadge(isPublic) {
-    if (!isPublic) return h('span', { class: 'vis' }, icon('lock'), '나만 보기');
-    return h('span', { class: 'vis vis-public' }, icon('users'), '공유 중');
+  function visibilityBadge(note) {
+    if (note.share === 'group') return groupBadge(note);
+    if (!note.is_public) return h('span', { class: 'vis' }, icon('lock'), '나만 보기');
+    return h('span', { class: 'vis vis-public' }, icon('users'), '전체 공유');
+  }
+
+  /** Which 공동체 a note went to (on others' notes: the ones I am in too). */
+  function groupBadge(note) {
+    return h('span', { class: 'vis vis-group', title: '이 공동체에만 보여요' }, icon('users'), groupNames(note.groups) || '공동체');
   }
 
   function noteItem(note, date, ctx = {}) {
     const meta = h('div', { class: 'note-meta' },
       h('span', { class: `kind kind-${note.kind}` }, KINDS[note.kind]?.label ?? note.kind),
-      visibilityBadge(note.is_public),
+      visibilityBadge(note),
       h('time', { datetime: note.created_at.replace(' ', 'T') }, formatStamp(note.created_at)),
       note.updated_at !== note.created_at ? h('span', null, '(수정됨)') : null,
       likeCount(note));
 
     if (state.editingId === note.id) {
-      let isPublic = note.is_public;
+      let share = note.share || (note.is_public ? 'all' : 'none');
+      // Left on, a shared note stays where it was shared; switched on, it goes where 계정 관리 says.
+      const hintFor = (v) => shareHintText(v, note.share === 'group' ? groupNames(note.groups) : groupNames());
+      const shareHint = h('span', { class: 'share-hint' }, hintFor(share));
       const ta = h('textarea', { 'aria-label': '기록 수정', maxlength: NOTE_MAX, rows: 4, value: note.body });
       const save = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '저장');
       ta.addEventListener('input', () => { save.disabled = !ta.value.trim(); });
@@ -1454,11 +1474,11 @@
           e.preventDefault();
           const body = ta.value.trim();
           if (!body || state.busy) return;
-          await saveNote({ id: note.id, kind: note.kind, body, is_public: isPublic, ...(ctx.plan ? { source: 'plan' } : {}) },
+          await saveNote({ id: note.id, kind: note.kind, body, share, ...(ctx.plan ? { source: 'plan' } : {}) },
             () => { state.editingId = null; });
         },
       }, quoteBar(dayFor(date), ta), ta, h('div', { class: 'form-row' },
-        shareSwitch(isPublic, (v) => { isPublic = v; }),
+        h('div', { class: 'share-row' }, shareSwitch(share !== 'none', (on) => { share = shareLevel(on); shareHint.textContent = hintFor(share); }), shareHint),
         h('div', { class: 'submit-row' },
           h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { state.editingId = null; rerenderView(); } }, '취소'),
           save)));
@@ -1490,6 +1510,7 @@
       h('div', { class: 'note-meta' },
         h('span', { class: 'author' }, n.author),
         h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
+        n.share === 'group' ? groupBadge(n) : null,
         h('time', { datetime: n.created_at.replace(' ', 'T') }, formatStamp(n.created_at)),
         state.user?.is_admin ? h('span', { class: 'note-actions' },
           h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => unshareNote(n) }, '공유 해제')) : null),
@@ -3445,7 +3466,7 @@
       body,
       more,
       h('div', { class: 'note-meta note-card-foot' },
-        visibilityBadge(n.is_public),
+        visibilityBadge(n),
         likeCount(n),
         n.is_public && n.comment_count ? h('span', { class: 'comment-static', 'aria-label': `댓글 ${n.comment_count}개` }, icon('comment'), n.comment_count) : null,
         h('time', { class: 'note-card-time' }, formatStamp(n.created_at))));
@@ -3724,6 +3745,7 @@
     ['visits', '접속 통계', '#admin/visits'],
     ['youtube', 'YouTube', '#admin/youtube'],
     ['members', '회원 관리', '#admin/members'],
+    ['groups', '공동체', '#admin/groups'],
     ['notice', '공지 보내기', '#admin/notice'],
     ['report', '주간 리포트', '#admin/report'],
     ['hosting', '호스팅', '#admin/hosting'],
@@ -3733,6 +3755,7 @@
     visits: ['visits', 'admin_visits'],
     youtube: ['youtube', 'admin_youtube'],
     members: ['members', 'admin_members'],
+    groups: ['groups', 'admin_groups'],
     hosting: ['hosting', 'admin_hosting'],
     report: ['report', 'admin_report'],
     notice: ['notice', 'admin_notices'],
@@ -3760,7 +3783,7 @@
   function adminShell(...content) {
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '관리 메뉴' },
       ADMIN_TABS.map(([k, label, href]) => h('a', { href, class: state.admin.tab === k ? 'active' : null, 'aria-current': state.admin.tab === k ? 'page' : null }, label)));
-    const subtitle = { members: '회원 계정 관리', hosting: 'Cafe24 호스팅 용량과 트래픽', report: '선택한 회원에게 매주 보내는 묵상 리포트 메일', notice: '모든 회원에게 보내는 앱 알림과 메시지' }[state.admin.tab] || '회원 활동 통계 (관리자 계정 제외)';
+    const subtitle = { members: '회원 계정 관리', groups: '나눔을 함께 보는 공동체와 소속 회원', hosting: 'Cafe24 호스팅 용량과 트래픽', report: '선택한 회원에게 매주 보내는 묵상 리포트 메일', notice: '모든 회원에게 보내는 앱 알림과 메시지' }[state.admin.tab] || '회원 활동 통계 (관리자 계정 제외)';
     pageShell('관리', subtitle, scrollTabs(tabs), ...content);
   }
 
@@ -3863,6 +3886,7 @@
     if (tab === 'visits') { adminShell(...adminVisits(data)); return; }
     if (tab === 'youtube') { adminShell(...adminYouTube(data)); return; }
     if (tab === 'members') { adminShell(adminMembers(data.members)); return; }
+    if (tab === 'groups') { adminShell(...adminGroups(data)); return; }
     if (tab === 'hosting') { adminShell(...adminHosting(data)); return; }
     if (tab === 'report') { adminShell(...adminReport(data)); return; }
     if (tab === 'notice') { adminShell(...adminNotice(data)); return; }
@@ -4514,6 +4538,50 @@
   }
 
   // ---------- my account ----------
+  /** 계정 관리 > 공동체와 공유 설정: my groups (only an admin changes them) and where the notes I share go. */
+  function shareSection() {
+    const groups = myGroups();
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const hint = h('p', { class: 'muted small' });
+    let level = shareScope();
+    const showHint = () => {
+      hint.textContent = `${level === 'group' && !groups.length ? '속한 공동체가 없어 지금은 공유할 수 없어요.'
+        : `글을 쓸 때 "다른 사람과 공유"를 켜면 ${level === 'group' ? `${groupNames()} 회원에게만` : '모든 사람에게'} 보여요.`} 이미 쓴 글의 공유 범위는 바뀌지 않아요.`;
+    };
+    const radios = Object.entries({ group: '공동체 공유', all: '전체 공유' }).map(([k, label]) => {
+      const off = k === 'group' && !groups.length;
+      const input = h('input', {
+        type: 'radio', name: 'share_default', value: k, checked: k === level, disabled: off,
+        onchange: async () => {
+          const before = level;
+          err.textContent = '';
+          try {
+            const data = await api('account_share', { body: { share_default: k } });
+            state.user = data.user;
+            level = k;
+            showHint();
+            if (state.view === 'day' || state.view === 'plan') rerenderView();
+            toast(`공유 범위를 "${label}"로 바꿨어요.`);
+          } catch (ex) {
+            for (const r of radios) { const i = r.querySelector('input'); i.checked = i.value === before; }
+            err.textContent = ex.message;
+          }
+        },
+      });
+      return h('label', { class: `share-option${off ? ' is-off' : ''}` }, input, h('span', null, label));
+    });
+    showHint();
+    return h('section', { class: 'account-section share-section' },
+      h('h3', { class: 'section-title' }, '공동체와 공유 설정'),
+      h('div', { class: 'share-groups' }, h('span', { class: 'muted small' }, '소속 공동체'),
+        groups.length ? groups.map((g) => h('span', { class: 'group-chip' }, icon('users'), g.name))
+          : h('span', { class: 'small' }, '아직 없어요')),
+      h('p', { class: 'muted small' }, '공동체는 관리자가 지정해요.'),
+      h('p', { class: 'share-title' }, '공유 범위'),
+      h('div', { class: 'share-options', role: 'radiogroup', 'aria-label': '공유 범위' }, radios),
+      hint, err);
+  }
+
   function openAccount() {
     if (!state.user) return;
     const dlg = $('#account-dialog');
@@ -4618,6 +4686,7 @@
       state.mustChangePassword ? h('div', { class: 'notice', role: 'status' },
         h('strong', null, '임시 비밀번호로 로그인했어요.'), ' 계정을 안전하게 지키려면 지금 새 비밀번호로 바꿔 주세요. 아래 "임시 비밀번호" 칸에는 방금 로그인할 때 쓴 비밀번호를 넣으면 돼요.') : null,
       state.mustChangePassword ? null : nameForm,
+      state.mustChangePassword ? null : shareSection(),
       state.mustChangePassword ? null : pushSection(),
       state.mustChangePassword ? null : emailForm,
       pwForm,
@@ -4801,6 +4870,132 @@
     ];
   }
 
+  // ---------- 관리 > 공동체 ----------
+  // Groups of members who can share notes with each other only. Only admins make them and
+  // choose who belongs; a member can be in several.
+  function adminGroups(data) {
+    const st = state.admin;
+    st.groupQuery ??= '';
+    const open = data.groups.find((g) => g.id === st.groupOpen) || null;
+    const store = (d) => { state.admin.groups = d; state.admin.members = null; };
+    /** After a change: redraw, and learn my own 공동체 again in case they changed. */
+    const settled = async (d) => {
+      store(d);
+      renderAdmin();
+      try {
+        const me = await api('me');
+        if (state.user && me.user?.id === state.user.id) state.user = me.user;
+      } catch { /* next refresh */ }
+    };
+
+    const newErr = h('p', { class: 'form-error', role: 'alert' });
+    const newName = h('input', { type: 'text', maxlength: data.name_max, required: true, placeholder: '예: 은혜교회, 청년부', 'aria-label': '새 공동체 이름' });
+    const addBtn = h('button', { class: 'btn btn-primary', type: 'submit' }, '만들기');
+    const listCard = h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, `공동체 ${data.groups.length}개`),
+        h('span', { class: 'muted small' }, '공동체를 누르면 회원을 지정할 수 있어요.')),
+      h('form', {
+        class: 'group-new',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          newErr.textContent = '';
+          addBtn.disabled = true;
+          try {
+            const d = await api('admin_group_save', { body: { name: newName.value } });
+            st.groupOpen = d.id;
+            st.groupQuery = '';
+            await settled(d);
+            toast('공동체를 만들었어요. 아래에서 회원을 지정해 주세요.');
+          } catch (ex) { newErr.textContent = ex.message; } finally { addBtn.disabled = false; }
+        },
+      }, newName, addBtn),
+      newErr,
+      data.groups.length ? h('div', { class: 'group-list' }, data.groups.map((g) => h('button', {
+        type: 'button', class: 'group-pick', 'aria-pressed': String(g === open),
+        onclick: () => { st.groupOpen = g === open ? 0 : g.id; st.groupQuery = ''; renderAdmin(); },
+      }, h('strong', null, g.name), h('span', { class: 'muted small' }, `${g.members.length}명`))))
+        : h('p', { class: 'muted' }, '아직 공동체가 없어요. 이름을 적고 만들어 보세요.'));
+    if (!open) return [listCard];
+
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const nameIn = h('input', { type: 'text', maxlength: data.name_max, required: true, value: open.name, 'aria-label': '공동체 이름' });
+    const saveBtn = h('button', { class: 'btn', type: 'submit' }, '이름 저장');
+    const remove = h('button', {
+      class: 'btn btn-ghost btn-danger', type: 'button',
+      onclick: async () => {
+        const notes = open.notes ? ` 이 공동체에만 공유한 나눔은 '나만 보기'로 바뀌고, 글은 지워지지 않아요. (공유된 글 ${open.notes}개)` : '';
+        if (!confirm(`"${open.name}" 공동체를 삭제할까요?${notes}`)) return;
+        try {
+          const d = await api('admin_group_delete', { body: { id: open.id } });
+          st.groupOpen = 0;
+          await settled(d);
+          toast('공동체를 삭제했어요.');
+        } catch (ex) { err.textContent = ex.message; }
+      },
+    }, '공동체 삭제');
+    const count = h('span', { class: 'count-pill' });
+    const tbody = h('tbody');
+    const inGroup = new Set(open.members);
+    const rows = () => {
+      count.textContent = `${inGroup.size}명`;
+      const qq = st.groupQuery.trim().toLowerCase();
+      const list = data.members.filter((m) => !qq || `${m.name} ${m.email}`.toLowerCase().includes(qq))
+        .sort((a, b) => open.members.includes(b.id) - open.members.includes(a.id)); // members first, as when it was opened
+      tbody.replaceChildren(...list.map((m) => {
+        const box = h('input', { type: 'checkbox', id: `group-m-${m.id}`, checked: inGroup.has(m.id) });
+        const others = data.groups.filter((g) => g !== open && g.members.includes(m.id)).map((g) => g.name);
+        box.addEventListener('change', async () => {
+          const on = box.checked;
+          box.disabled = true;
+          err.textContent = '';
+          try {
+            store(await api('admin_group_member', { body: { group_id: open.id, user_id: m.id, on } }));
+            if (on) inGroup.add(m.id); else inGroup.delete(m.id);
+            count.textContent = `${inGroup.size}명`;
+            // The list above shows the new count without moving the rows being ticked.
+            const pick = document.querySelector('.group-pick[aria-pressed="true"] .muted');
+            if (pick) pick.textContent = `${inGroup.size}명`;
+            if (m.id === state.user.id) api('me').then((me) => { if (me.user) state.user = me.user; }, () => {});
+            toast(on ? `${m.name}님을 ${open.name}에 넣었어요.` : `${m.name}님을 ${open.name}에서 뺐어요.`);
+          } catch (ex) {
+            box.checked = !on;
+            err.textContent = ex.message;
+          } finally { box.disabled = false; }
+        });
+        return h('tr', null, h('td', { class: 'check-cell' }, box),
+          h('td', null, h('label', { class: 'user-cell', for: box.id },
+            h('strong', null, m.name, m.is_admin ? h('span', { class: 'badge' }, '관리자') : null),
+            h('span', { class: 'muted small' }, m.email))),
+          h('td', { class: 'muted small' }, others.join(', ')));
+      }));
+      if (!list.length) tbody.append(h('tr', null, h('td', { colspan: 3, class: 'muted' }, '찾는 회원이 없어요.')));
+    };
+    rows();
+    const search = h('input', {
+      type: 'search', class: 'report-search', placeholder: '이름·이메일로 찾기', value: st.groupQuery, 'aria-label': '회원 찾기',
+      oninput: (e) => { st.groupQuery = e.target.value; rows(); },
+    });
+    return [listCard, h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, open.name), count),
+      h('form', {
+        class: 'group-new',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          err.textContent = '';
+          saveBtn.disabled = true;
+          try {
+            await settled(await api('admin_group_save', { body: { id: open.id, name: nameIn.value } }));
+            toast('공동체 이름을 바꿨어요.');
+          } catch (ex) { err.textContent = ex.message; } finally { saveBtn.disabled = false; }
+        },
+      }, nameIn, saveBtn, remove),
+      err,
+      h('p', { class: 'muted small group-note' }, '체크하면 바로 저장돼요. 새로 들어온 회원은 이 공동체에 이미 공유된 나눔도 볼 수 있고, 빠진 회원은 바로 볼 수 없게 돼요. 관리자도 이 공동체에 들어 있어야 공동체 나눔을 볼 수 있어요.'),
+      search,
+      h('div', { class: 'table-scroll' }, h('table', { class: 'data-table report-table' },
+        h('thead', null, h('tr', null, ['', '회원', '다른 공동체'].map((t) => h('th', { scope: 'col' }, t)))), tbody)))];
+  }
+
   function adminMembers(members) {
     const me = state.user.id;
     const row = (m) => h('tr', { class: 'row-link', tabindex: '0',
@@ -4810,7 +5005,8 @@
       h('strong', null, m.name,
         m.is_admin ? h('span', { class: 'badge' }, '관리자') : null,
         m.id === me ? h('span', { class: 'badge badge-muted' }, '나') : null),
-      h('span', { class: 'muted small' }, m.email))),
+      h('span', { class: 'muted small' }, m.email),
+      m.groups ? h('span', { class: 'small member-groups' }, m.groups) : null)),
     h('td', null, formatDateShort(m.created_at)),
     h('td', null, formatDateShort(m.last_login_at)),
     h('td', null, formatDateShort(m.last_seen_at)),
@@ -5399,6 +5595,8 @@
     try {
       const me = await api('me');
       setAlerts(alertsFrom(me));
+      // An admin may have changed my 공동체 meanwhile.
+      if (state.user && me.user?.id === state.user.id) state.user = me.user;
       refreshKbNew();
       if (me.today === state.today) return;
       state.today = me.today;

@@ -9,6 +9,7 @@ defined('BIBLEQT') or exit;
  */
 
 const EXPORT_WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const NOTE_SHARE_LABELS = [SHARE_NONE => '나만 보기', SHARE_GROUP => '공동체 공유', SHARE_ALL => '전체 공유'];
 const EXPORT_KINDS = ['meditation' => '묵상', 'thanks' => '감사'];
 
 /** Text safe for an XML text node (drops characters XML 1.0 forbids). */
@@ -77,7 +78,7 @@ function notes_xlsx(array $notes): array
 {
     $columns = [
         ['날짜', 12], ['요일', 6], ['종류', 7], ['말씀 제목', 22], ['본문 범위', 24],
-        ['내용', 70, true], ['공개', 7], ['좋아요', 8], ['작성 시각', 17], ['수정 시각', 17],
+        ['내용', 70, true], ['공개', 11], ['좋아요', 8], ['작성 시각', 17], ['수정 시각', 17],
     ];
     $rows = array_map(fn ($note) => [
         $note['date'],
@@ -86,7 +87,7 @@ function notes_xlsx(array $notes): array
         (string) ($note['title'] ?? ''),
         (string) ($note['reference'] ?? ''),
         $note['body'],
-        $note['is_public'] ? '공유' : '나만 보기',
+        NOTE_SHARE_LABELS[$note['is_public']] ?? '나만 보기',
         (int) $note['like_count'],
         substr($note['created_at'], 0, 16),
         $note['updated_at'] !== $note['created_at'] ? substr($note['updated_at'], 0, 16) : '',
@@ -248,7 +249,7 @@ function notes_docx(array $notes, string $author, string $kindLabel): array
         $body .= docx_date_heading($note, $currentDate);
         $meta = array_filter([
             substr($note['created_at'], 11, 5),
-            $note['is_public'] ? '공유' : '나만 보기',
+            NOTE_SHARE_LABELS[$note['is_public']] ?? '나만 보기',
             $note['like_count'] > 0 ? "좋아요 {$note['like_count']}" : '',
         ]);
         $body .= docx_para(
@@ -357,7 +358,7 @@ function route_export_notes(): void
     }
     $st = db()->prepare($sql . ' ORDER BY n.date, n.created_at, n.id');
     $st->execute($params);
-    $notes = array_map(fn ($n) => ['like_count' => (int) $n['like_count'], 'is_public' => (bool) $n['is_public']] + $n, $st->fetchAll());
+    $notes = array_map(fn ($n) => ['like_count' => (int) $n['like_count'], 'is_public' => (int) $n['is_public']] + $n, $st->fetchAll());
 
     $kindLabel = EXPORT_KINDS[$kind] ?? '묵상·감사';
     $base = 'BibleQT_' . str_replace('·', '', $kindLabel) . '기록_' . date('Ymd');

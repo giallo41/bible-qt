@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 27;
+const SCHEMA_VERSION = 28;
 
 function migrate(PDO $pdo): void
 {
@@ -192,6 +192,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 27) {
             migrate_v27($pdo);
+        }
+        if ($version < 28) {
+            migrate_v28($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -713,6 +716,35 @@ function migrate_v22(PDO $pdo): void
 function migrate_v23(PDO $pdo): void
 {
     $pdo->exec("ALTER TABLE users ADD COLUMN timezone TEXT NOT NULL DEFAULT ''");
+}
+
+/**
+ * 공동체 (groups.php): groups, who is in them, and which groups each group-shared note went to
+ * (notes.is_public = 2). share_default: where the notes a member shares go, 'group' or 'all' (NULL = not chosen: 'all').
+ */
+function migrate_v28(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE member_groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE group_members (
+            group_id INTEGER NOT NULL REFERENCES member_groups(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            added_at TEXT NOT NULL,
+            PRIMARY KEY (group_id, user_id)
+        ) WITHOUT ROWID;
+        CREATE INDEX group_members_user ON group_members(user_id);
+        CREATE TABLE note_groups (
+            note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+            group_id INTEGER NOT NULL REFERENCES member_groups(id) ON DELETE CASCADE,
+            PRIMARY KEY (note_id, group_id)
+        ) WITHOUT ROWID;
+        CREATE INDEX note_groups_group ON note_groups(group_id);
+        ALTER TABLE users ADD COLUMN share_default TEXT;
+        SQL);
 }
 
 /**
