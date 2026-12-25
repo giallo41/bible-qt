@@ -1348,6 +1348,7 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
   cursor: pointer;
 }
 .kb-toc button:hover { color: var(--primary); text-decoration: underline; }
+.kb-foot { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--line); }
 .kb-content h3, .kb-content h4, .kb-content h5 { scroll-margin-top: 84px; }
 .kb-list ul { list-style: none; margin: 4px 0 0; padding: 0; }
 .kb-list li + li { border-top: 1px solid var(--line); }
