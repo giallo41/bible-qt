@@ -439,12 +439,30 @@ function day_highlights(int $uid, string $date): array
     return array_map(fn ($h) => ['line' => (int) $h['line'], 'text' => $h['text']], $st->fetchAll());
 }
 
-/** Consecutive checked days ending today (or yesterday, if today isn't done yet). */
+/** Mark the day's 오늘 QT done, today (the member's local date), whichever day's passage it is. */
+function add_check(int $uid, string $date): void
+{
+    db()->prepare('INSERT OR IGNORE INTO checks (user_id, date, created_at, done_on) VALUES (?, ?, ?, ?)')
+        ->execute([$uid, $date, now(), today()]);
+}
+
+/**
+ * The days this member actually did 오늘 QT, oldest first: several passages done on one day
+ * are one day. Statistics, streaks and badges all count these, not the passages' own dates.
+ */
+function done_days(int $uid): array
+{
+    // done_on is empty only for a check saved by the previous version while a deploy was under way.
+    $st = db()->prepare("SELECT DISTINCT COALESCE(NULLIF(done_on, ''), substr(created_at, 1, 10)) AS day
+        FROM checks WHERE user_id = ? ORDER BY day");
+    $st->execute([$uid]);
+    return $st->fetchAll(PDO::FETCH_COLUMN);
+}
+
+/** Consecutive days with a QT done, ending today (or yesterday, if today isn't done yet). */
 function streak(int $uid): int
 {
-    $st = db()->prepare('SELECT date FROM checks WHERE user_id = ? AND date <= ? ORDER BY date DESC LIMIT 1000');
-    $st->execute([$uid, today()]);
-    $dates = $st->fetchAll(PDO::FETCH_COLUMN);
+    $dates = array_reverse(array_filter(done_days($uid), fn ($d) => $d <= today()));
     $expect = today();
     if (($dates[0] ?? null) !== $expect) {
         $expect = date('Y-m-d', strtotime($expect . ' -1 day'));
@@ -694,8 +712,7 @@ function route_note_save(): void
     $earned = [];
     if (!$wasChecked && $date <= today()) {
         $before = award_counts((int) $u['id']);
-        $db->prepare('INSERT OR IGNORE INTO checks (user_id, date, created_at) VALUES (?, ?, ?)')
-            ->execute([$u['id'], $date, now()]);
+        add_check((int) $u['id'], $date);
         $earned = new_awards($before, award_counts((int) $u['id']));
     }
     json_out(day_payload($date, $u) + ['newly_checked' => !$wasChecked && $date <= today(), 'new_awards' => $earned,
@@ -724,8 +741,7 @@ function route_check(): void
     $earned = [];
     if (!empty(input()['checked'])) {
         $before = award_counts((int) $u['id']);
-        db()->prepare('INSERT OR IGNORE INTO checks (user_id, date, created_at) VALUES (?, ?, ?)')
-            ->execute([$u['id'], $date, now()]);
+        add_check((int) $u['id'], $date);
         $earned = new_awards($before, award_counts((int) $u['id']));
     } else {
         db()->prepare('DELETE FROM checks WHERE user_id = ? AND date = ?')->execute([$u['id'], $date]);
@@ -1652,12 +1668,10 @@ function route_admin_hosting(): void
 
 function longest_streak(int $uid): int
 {
-    $st = db()->prepare('SELECT date FROM checks WHERE user_id = ? ORDER BY date');
-    $st->execute([$uid]);
     $best = 0;
     $run = 0;
     $prev = null;
-    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $d) {
+    foreach (done_days($uid) as $d) {
         $run = ($prev !== null && date('Y-m-d', strtotime($prev . ' +1 day')) === $d) ? $run + 1 : 1;
         $best = max($best, $run);
         $prev = $d;
@@ -1687,11 +1701,10 @@ function user_stats(int $uid): array
     };
     $months = recent_months(12);
     $monthly = array_fill_keys($months, ['checked' => 0, 'notes' => 0]);
-    $st = $db->prepare('SELECT substr(date, 1, 7) AS ym, COUNT(*) AS n FROM checks WHERE user_id = ? AND date >= ? GROUP BY ym');
-    $st->execute([$uid, $months[0] . '-01']);
-    foreach ($st->fetchAll() as $r) {
-        if (isset($monthly[$r['ym']])) {
-            $monthly[$r['ym']]['checked'] = (int) $r['n'];
+    $doneDays = done_days($uid);
+    foreach ($doneDays as $d) {
+        if (isset($monthly[substr($d, 0, 7)])) {
+            $monthly[substr($d, 0, 7)]['checked']++;
         }
     }
     $st = $db->prepare('SELECT substr(date, 1, 7) AS ym, COUNT(*) AS n FROM notes WHERE user_id = ? AND date >= ? GROUP BY ym');
@@ -1703,7 +1716,8 @@ function user_stats(int $uid): array
     }
     return [
         'totals' => [
-            'checked_days' => $count('SELECT COUNT(*) FROM checks WHERE user_id = ?'),
+            'checked_days' => count($doneDays),
+            'checked_qts' => $count('SELECT COUNT(*) FROM checks WHERE user_id = ?'),
             'notes' => $count('SELECT COUNT(*) FROM notes WHERE user_id = ?'),
             'meditation' => $count("SELECT COUNT(*) FROM notes WHERE user_id = ? AND kind = 'meditation'"),
             'thanks' => $count("SELECT COUNT(*) FROM notes WHERE user_id = ? AND kind = 'thanks'"),
@@ -2048,15 +2062,13 @@ function day_from_number(int $n): string
 }
 
 /**
- * Badges are derived from the check calendar, so they always agree with it.
+ * Badges are derived from the days a QT was actually done (done_days), like the streaks in 통계.
  * Streak badges repeat: an unbroken run of L days earns floor(L / N) of the N-day badge.
- * Month/year badges need every day of that calendar month/year checked.
+ * Month/year badges need a QT done on every day of that calendar month/year.
  */
 function compute_awards(int $uid): array
 {
-    $st = db()->prepare('SELECT date FROM checks WHERE user_id = ? AND date <= ? ORDER BY date');
-    $st->execute([$uid, today()]);
-    $dates = $st->fetchAll(PDO::FETCH_COLUMN);
+    $dates = done_days($uid);
 
     // Consecutive runs as [startDayNumber, length].
     $runs = [];

@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 26;
+const SCHEMA_VERSION = 27;
 
 function migrate(PDO $pdo): void
 {
@@ -189,6 +189,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 26) {
             migrate_v26($pdo);
+        }
+        if ($version < 27) {
+            migrate_v27($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -710,6 +713,28 @@ function migrate_v22(PDO $pdo): void
 function migrate_v23(PDO $pdo): void
 {
     $pdo->exec("ALTER TABLE users ADD COLUMN timezone TEXT NOT NULL DEFAULT ''");
+}
+
+/**
+ * The day each 오늘 QT was actually done, where the member was (`date` is the passage's day).
+ * Statistics, streaks and badges count these. Kept as a date so that travelling later
+ * doesn't move past days. Earlier checks: their KST time, in the member's last known zone.
+ */
+function migrate_v27(PDO $pdo): void
+{
+    $pdo->exec("ALTER TABLE checks ADD COLUMN done_on TEXT NOT NULL DEFAULT ''");
+    $rows = $pdo->query('SELECT c.user_id, c.date, c.created_at, u.timezone FROM checks c JOIN users u ON u.id = c.user_id')->fetchAll(PDO::FETCH_ASSOC);
+    $set = $pdo->prepare('UPDATE checks SET done_on = ? WHERE user_id = ? AND date = ?');
+    $server = new DateTimeZone(date_default_timezone_get());
+    foreach ($rows as $r) {
+        try {
+            $zone = $r['timezone'] !== '' ? new DateTimeZone($r['timezone']) : $server;
+        } catch (Exception) {
+            $zone = $server;
+        }
+        $at = new DateTimeImmutable($r['created_at'], $server);
+        $set->execute([$at->setTimezone($zone)->format('Y-m-d'), $r['user_id'], $r['date']]);
+    }
 }
 
 /**
