@@ -90,14 +90,19 @@ function report_book(string $reference): string
 }
 
 /**
- * One member's activity in [$from, $to] (dates, KST, inclusive), by when it happened.
+ * One member's activity in [$from, $to] (dates where the member is, inclusive), by when it
+ * happened, never by the passage's date: the same days as 내 기록 > 통계.
  * Counts only, plus which passages and verses: the notes' own words stay out of the mail.
  */
 function report_data(int $uid, string $from, string $to): array
 {
     $db = db();
-    $lo = $from . ' 00:00:00';
-    $hi = report_day_after($to) . ' 00:00:00';
+    // Times are stored in server time (KST): the member's own midnights, in those terms.
+    $zone = member_zone($uid);
+    $server = new DateTimeZone(date_default_timezone_get());
+    $midnight = fn (string $day) => (new DateTimeImmutable($day . ' 00:00:00', $zone))->setTimezone($server)->format('Y-m-d H:i:s');
+    $lo = $midnight($from);
+    $hi = $midnight(report_day_after($to));
     $q = function (string $sql, array $p = []) use ($db, $uid, $lo, $hi): array {
         $st = $db->prepare($sql);
         $st->execute(array_merge([$uid, $lo, $hi], $p));
@@ -109,8 +114,8 @@ function report_data(int $uid, string $from, string $to): array
     for ($d = $from; $d <= $to; $d = report_day_after($d)) {
         $days[$d] = ['date' => $d, 'meditation' => 0, 'thanks' => 0, 'highlights' => 0, 'comments' => 0, 'qt' => false, 'plan' => []];
     }
-    $bump = function (string $at, string $key) use (&$days): void {
-        $d = substr($at, 0, 10);
+    $bump = function (string $at, string $key) use (&$days, $zone): void {
+        $d = local_day($at, $zone);
         if (isset($days[$d])) {
             $days[$d][$key]++;
         }
@@ -179,10 +184,10 @@ function report_data(int $uid, string $from, string $to): array
         WHERE c.user_id = ? AND l.created_at >= ? AND l.created_at < ? AND l.user_id != c.user_id
         SQL);
 
-    // 오늘 QT 완료: the days ticked (by the QT's own date) during the week.
+    // 오늘 QT 완료: on the day each was ticked, whichever day's passage it was.
     $checks = $q('SELECT date, created_at FROM checks WHERE user_id = ? AND created_at >= ? AND created_at < ?');
     foreach ($checks as $c) {
-        $d = substr($c['created_at'], 0, 10);
+        $d = local_day($c['created_at'], $zone);
         if (isset($days[$d])) {
             $days[$d]['qt'] = true;
         }
@@ -194,7 +199,7 @@ function report_data(int $uid, string $from, string $to): array
         ORDER BY p.done_at, p.date
         SQL);
     foreach ($plan as $p) {
-        $d = substr($p['done_at'], 0, 10);
+        $d = local_day($p['done_at'], $zone);
         if (isset($days[$d])) {
             $days[$d]['plan'][] = ['reference' => (string) ($p['reference'] ?? ''), 'title' => (string) ($p['title'] ?? ''), 'date' => $p['date']];
         }
@@ -543,6 +548,20 @@ function report_inbox_title(array $user): string
 {
     $msg = report_message($user);
     return $msg['title'] !== '' ? $msg['title'] : $user['name'] . '님의 주간 묵상 리포트';
+}
+
+/** The zone a member was last seen in. */
+function member_zone(int $uid): DateTimeZone
+{
+    $st = db()->prepare('SELECT timezone FROM users WHERE id = ?');
+    $st->execute([$uid]);
+    return report_zone((string) $st->fetchColumn());
+}
+
+/** The date a stored (KST) time fell on in a zone. */
+function local_day(string $at, DateTimeZone $zone): string
+{
+    return (new DateTimeImmutable($at, new DateTimeZone(date_default_timezone_get())))->setTimezone($zone)->format('Y-m-d');
 }
 
 /** A member's zone (Asia/Seoul when unknown or no longer valid). */

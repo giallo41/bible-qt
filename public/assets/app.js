@@ -1920,7 +1920,7 @@
     });
     return h('div', { class: 'chart-grid-2' },
       h('div', { class: 'card' }, barChart({ title: '월별 QT 완료일 (실제 완료한 날)', unit: '일', data: data('checked') })),
-      h('div', { class: 'card' }, barChart({ title: '월별 묵상·감사 기록', unit: '개', data: data('notes') })));
+      h('div', { class: 'card' }, barChart({ title: '월별 묵상·감사 기록 (실제 작성한 날)', unit: '개', data: data('notes') })));
   }
 
   // ---------- 성경 지식 (Bible knowledge) ----------

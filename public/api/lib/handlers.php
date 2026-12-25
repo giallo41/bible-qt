@@ -1707,11 +1707,14 @@ function user_stats(int $uid): array
             $monthly[substr($d, 0, 7)]['checked']++;
         }
     }
-    $st = $db->prepare('SELECT substr(date, 1, 7) AS ym, COUNT(*) AS n FROM notes WHERE user_id = ? AND date >= ? GROUP BY ym');
-    $st->execute([$uid, $months[0] . '-01']);
-    foreach ($st->fetchAll() as $r) {
-        if (isset($monthly[$r['ym']])) {
-            $monthly[$r['ym']]['notes'] = (int) $r['n'];
+    // Notes by the day they were written (where the member is), not the passage's date.
+    $zone = member_zone($uid);
+    $st = $db->prepare('SELECT created_at FROM notes WHERE user_id = ?');
+    $st->execute([$uid]);
+    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $at) {
+        $ym = substr(local_day($at, $zone), 0, 7);
+        if (isset($monthly[$ym])) {
+            $monthly[$ym]['notes']++;
         }
     }
     return [
