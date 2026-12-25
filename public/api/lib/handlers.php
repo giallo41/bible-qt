@@ -60,6 +60,7 @@ function handle_request(): void
             'qt_image_upload' => 'route_qt_image_upload',
             'knowledge_save' => 'route_knowledge_save',
             'knowledge_delete' => 'route_knowledge_delete',
+            'knowledge_like' => 'route_knowledge_like',
             'guide_save' => 'route_guide_save',
             'guide_delete' => 'route_guide_delete',
             'contact' => 'route_contact',
@@ -1824,12 +1825,15 @@ function route_admin_stats(): void
     // Hearts given by members on notes that are still shared (what readers can see).
     $memberLikes = "(SELECT l.* FROM note_likes l JOIN notes n ON n.id = l.note_id
         WHERE n.is_public = 1 AND l.user_id IN {$members})";
+    // ... and on 성경 지식 posts.
+    $kbLikes = "(SELECT * FROM kb_post_likes WHERE user_id IN {$members})";
     // Who did anything (note, check, highlight, heart) on which day, by the time they did it.
     $activity = <<<SQL
         SELECT user_id, substr(created_at, 1, 10) AS day, 'note' AS what FROM notes WHERE user_id IN {$members}
         UNION ALL SELECT user_id, substr(created_at, 1, 10), 'check' FROM checks WHERE user_id IN {$members}
         UNION ALL SELECT user_id, substr(created_at, 1, 10), 'highlight' FROM highlights WHERE user_id IN {$members}
         UNION ALL SELECT user_id, substr(created_at, 1, 10), 'like' FROM note_likes WHERE user_id IN {$members}
+        UNION ALL SELECT user_id, substr(created_at, 1, 10), 'like' FROM kb_post_likes WHERE user_id IN {$members}
         SQL;
 
     $daily = [];
@@ -1864,8 +1868,10 @@ function route_admin_stats(): void
             'shared' => $one("SELECT COUNT(*) FROM notes WHERE is_public = 1 AND user_id IN {$members}"),
             'checks' => $one("SELECT COUNT(*) FROM checks WHERE user_id IN {$members}"),
             'highlights' => $one("SELECT COUNT(*) FROM highlights WHERE user_id IN {$members}"),
-            'likes' => $one("SELECT COUNT(*) FROM {$memberLikes}"),
-            'likes_7' => $one("SELECT COUNT(*) FROM {$memberLikes} WHERE substr(created_at, 1, 10) >= ?", [$since7]),
+            'likes' => $one("SELECT COUNT(*) FROM {$memberLikes}") + $one("SELECT COUNT(*) FROM {$kbLikes}"),
+            'likes_kb' => $one("SELECT COUNT(*) FROM {$kbLikes}"),
+            'likes_7' => $one("SELECT COUNT(*) FROM {$memberLikes} WHERE substr(created_at, 1, 10) >= ?", [$since7])
+                + $one("SELECT COUNT(*) FROM {$kbLikes} WHERE substr(created_at, 1, 10) >= ?", [$since7]),
         ],
         'daily' => array_values($daily),
         'top_liked' => top_liked_notes($memberLikes, $members),
@@ -1934,14 +1940,16 @@ function admin_user_rows(?string $from, ?string $to): array
             (SELECT COUNT(*) FROM highlights h WHERE h.user_id = u.id AND {$inH}) AS highlights,
             (SELECT COUNT(*) FROM note_comments c WHERE c.user_id = u.id AND {$inC}) AS comments,
             (SELECT COUNT(*) FROM {$memberLikes} l JOIN notes n ON n.id = l.note_id WHERE n.user_id = u.id AND {$inL}) AS likes_received,
-            (SELECT COUNT(*) FROM {$memberLikes} l WHERE l.user_id = u.id AND {$inL}) AS likes_given,
+            (SELECT COUNT(*) FROM {$memberLikes} l WHERE l.user_id = u.id AND {$inL})
+                + (SELECT COUNT(*) FROM kb_post_likes l WHERE l.user_id = u.id AND {$inL}) AS likes_given,
             NULLIF(MAX(
                 COALESCE((SELECT MAX(created_at) FROM notes WHERE user_id = u.id), ''),
                 COALESCE((SELECT MAX(created_at) FROM checks WHERE user_id = u.id), ''),
                 COALESCE((SELECT MAX(done_at) FROM plan_checks WHERE user_id = u.id), ''),
                 COALESCE((SELECT MAX(created_at) FROM highlights WHERE user_id = u.id), ''),
                 COALESCE((SELECT MAX(created_at) FROM note_comments WHERE user_id = u.id), ''),
-                COALESCE((SELECT MAX(created_at) FROM note_likes WHERE user_id = u.id), '')
+                COALESCE((SELECT MAX(created_at) FROM note_likes WHERE user_id = u.id), ''),
+                COALESCE((SELECT MAX(created_at) FROM kb_post_likes WHERE user_id = u.id), '')
             ), '') AS last_active_at
         FROM users u
         WHERE u.is_admin = 0

@@ -40,7 +40,7 @@
     expanded: new Set(), // `p:<date>` passage / `c:<date>` commentary fully shown
     sharedAll: false,
     playing: '', // date whose YouTube player is open
-    liking: new Set(), // note ids with a like request in flight
+    liking: new Set(), // like keys (see NOTE_LIKES / KB_LIKES) with a like request in flight
     commentsOpen: new Set(), // note ids whose comments are shown
     commentDrafts: {}, // note id -> comment being typed
     commenting: false, // a comment request in flight
@@ -1458,30 +1458,37 @@
     return h('span', { class: 'like-static', 'aria-label': `좋아요 ${note.like_count}개` }, icon('heart'), note.like_count);
   }
 
-  function likeButton(note) {
+  // What a heart button is on: its API route, a key for requests in flight, its name for
+  // screen readers, and how the screen catches up after the count changes.
+  const NOTE_LIKES = { route: 'note_like', key: (n) => `note:${n.id}`, what: (n) => `${n.author}님의 나눔`, refresh: () => rerenderView() };
+  const KB_LIKES = { route: 'knowledge_like', key: (p) => `kb:${p.id}`, what: (p) => `"${p.title}" 글`, refresh: refreshKbLike };
+
+  function likeButton(note, on = NOTE_LIKES) {
     const count = note.like_count || 0;
     const admin = !!state.user?.is_admin;
     return h('button', {
       class: 'like-btn',
       type: 'button',
+      'data-like': on.key(note),
       'aria-pressed': String(!!note.liked),
       'aria-label': admin
-        ? `${note.author}님의 나눔에 하트 하나 더 보내기, 현재 ${count}개`
-        : `${note.author}님의 나눔에 좋아요${note.liked ? ' 취소' : ''}, 현재 ${count}개`,
+        ? `${on.what(note)}에 하트 하나 더 보내기, 현재 ${count}개`
+        : `${on.what(note)}에 좋아요${note.liked ? ' 취소' : ''}, 현재 ${count}개`,
       title: admin ? '누를 때마다 하트가 하나씩 더해져요' : null,
       onclick: (e) => {
         if (!state.user) { openAuth('login'); return; }
-        if (admin) addAdminLike(note, e.currentTarget); else toggleLike(note);
+        if (admin) addAdminLike(note, e.currentTarget, on); else toggleLike(note, on);
       },
     }, icon('heart'), h('span', { class: 'like-num' }, count > 0 ? count : '좋아요'));
   }
 
   /** Admin: every tap is one more heart (no undo). Taps may overlap; the count settles once the last one answers. */
   const likePending = new Map();
-  async function addAdminLike(note, btn) {
+  async function addAdminLike(note, btn, on = NOTE_LIKES) {
+    const key = on.key(note);
     note.liked = true;
     note.like_count = (note.like_count || 0) + 1;
-    likePending.set(note.id, (likePending.get(note.id) || 0) + 1);
+    likePending.set(key, (likePending.get(key) || 0) + 1);
     // Bump the number in place: a full redraw would restart the pop on every tap.
     const num = btn?.querySelector('.like-num');
     if (num) num.textContent = note.like_count;
@@ -1491,37 +1498,52 @@
     btn?.classList.add('like-bump');
     let data = null;
     try {
-      data = await api('note_like', { body: { id: note.id, liked: true } });
+      data = await api(on.route, { body: { id: note.id, liked: true } });
     } catch (e) {
       note.like_count = Math.max(0, note.like_count - 1);
       toast(e.message);
     }
-    const left = likePending.get(note.id) - 1;
-    if (left > 0) { likePending.set(note.id, left); return; }
-    likePending.delete(note.id);
+    const left = likePending.get(key) - 1;
+    if (left > 0) { likePending.set(key, left); return; }
+    likePending.delete(key);
     if (data) { note.like_count = data.like_count; note.liked = data.liked; }
-    rerenderView();
+    on.refresh(note);
   }
 
   /** Optimistic: flip the heart at once, then settle on the server's count. */
-  async function toggleLike(note) {
-    if (state.liking.has(note.id)) return;
+  async function toggleLike(note, on = NOTE_LIKES) {
+    const key = on.key(note);
+    if (state.liking.has(key)) return;
     const before = { liked: note.liked, like_count: note.like_count };
     note.liked = !note.liked;
     note.like_count = Math.max(0, (note.like_count || 0) + (note.liked ? 1 : -1));
-    state.liking.add(note.id);
-    rerenderView();
+    state.liking.add(key);
+    on.refresh(note);
     try {
-      const data = await api('note_like', { body: { id: note.id, liked: note.liked } });
+      const data = await api(on.route, { body: { id: note.id, liked: note.liked } });
       note.liked = data.liked;
       note.like_count = data.like_count;
     } catch (e) {
       Object.assign(note, before);
       toast(e.message);
     } finally {
-      state.liking.delete(note.id);
-      rerenderView();
+      state.liking.delete(key);
+      on.refresh(note);
     }
+  }
+
+  /** Swap only the heart button: redrawing a long 성경 지식 article (images) could move the page. */
+  function refreshKbLike(post) {
+    // The newest post is cached both as "the book" and under its own number.
+    for (const { post: p } of Object.values(state.kb.items)) {
+      if (p?.id === post.id) Object.assign(p, { liked: post.liked, like_count: post.like_count });
+    }
+    const btn = state.view === 'bible' ? document.querySelector(`[data-like="${KB_LIKES.key(post)}"]`) : null;
+    if (!btn) return;
+    const focused = document.activeElement === btn;
+    const fresh = likeButton(post, KB_LIKES);
+    btn.replaceWith(fresh);
+    if (focused) fresh.focus({ preventScroll: true });
   }
 
   // ---------- comments on shared notes ----------
@@ -2099,7 +2121,8 @@
       h('p', { class: 'muted small kb-post-date' },
         formatLongDate(post.created_at), edited ? ` · ${formatDateShort(post.updated_at)} 수정` : null),
       toc,
-      h('div', { class: 'kb-content commentary md' }, nodes));
+      h('div', { class: 'kb-content commentary md' }, nodes),
+      h('div', { class: 'note-foot kb-foot' }, likeButton(post, KB_LIKES)));
   }
 
   /** Date + title rows. Under the newest post: the earlier ones; under an older post: all, current marked. */
@@ -3803,7 +3826,7 @@
         ['묵상·감사 기록', t.notes, `공유 ${t.shared.toLocaleString()}`],
         ['QT 완료 체크', t.checks],
         ['하이라이트', t.highlights],
-        ['좋아요', t.likes, `최근 7일 ${t.likes_7.toLocaleString()}`],
+        ['좋아요', t.likes, `성경 지식 ${t.likes_kb.toLocaleString()} · 최근 7일 ${t.likes_7.toLocaleString()}`],
       ]),
       h('div', { class: 'chart-grid-2' },
         h('div', { class: 'card' }, barChart({ title: '일별 활동 사용자 (최근 30일)', unit: '명', data: daily('active_users'), labelEvery: 7 })),

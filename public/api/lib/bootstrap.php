@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 25;
+const SCHEMA_VERSION = 26;
 
 function migrate(PDO $pdo): void
 {
@@ -186,6 +186,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 25) {
             migrate_v25($pdo);
+        }
+        if ($version < 26) {
+            migrate_v26($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -707,6 +710,24 @@ function migrate_v22(PDO $pdo): void
 function migrate_v23(PDO $pdo): void
 {
     $pdo->exec("ALTER TABLE users ADD COLUMN timezone TEXT NOT NULL DEFAULT ''");
+}
+
+/**
+ * Hearts on 성경 지식 posts, like those on shared notes: a member gives one per post (kept by
+ * route_knowledge_like), an admin one more with every tap, so there is no unique rule.
+ */
+function migrate_v26(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE kb_post_likes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            post_id INTEGER NOT NULL REFERENCES bible_knowledge_posts(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX kb_post_likes_post_user ON kb_post_likes(post_id, user_id);
+        CREATE INDEX kb_post_likes_user ON kb_post_likes(user_id);
+        SQL);
 }
 
 /** 공지 예약: when a notice waits to be sent (server time); NULL once it has gone out. */

@@ -131,6 +131,7 @@ function route_knowledge_book(): void
     }
     if ($post !== null) {
         kb_mark_read($uid, $post['id']);
+        $post += kb_likes($uid, $post['id']);
         foreach ($posts as &$p) {
             if ($p['id'] === $post['id']) {
                 $p['unread'] = false;
@@ -148,6 +149,39 @@ function route_knowledge_book(): void
             'fresh' => (bool) array_filter($unread, fn ($p) => $p['created_at'] >= $fresh),
         ],
     ]);
+}
+
+/** Hearts on a post (admins' included) and whether this member gave one. */
+function kb_likes(int $uid, int $postId): array
+{
+    $st = db()->prepare('SELECT COUNT(*), COALESCE(SUM(user_id = ?), 0) FROM kb_post_likes WHERE post_id = ?');
+    $st->execute([$uid, $postId]);
+    [$count, $mine] = array_map('intval', $st->fetch(PDO::FETCH_NUM));
+    return ['like_count' => $count, 'liked' => $mine > 0];
+}
+
+/**
+ * Heart (or un-heart) a post, by the rules of route_note_like: a member gives one, an admin
+ * adds one more with every tap. The admin statistics count members' hearts only.
+ */
+function route_knowledge_like(): void
+{
+    $u = require_user();
+    $uid = (int) $u['id'];
+    $id = post_id_param(input()['id'] ?? null);
+    if (find_post($id) === null) {
+        fail('글을 찾을 수 없습니다. 삭제되었을 수 있어요.', 404);
+    }
+    if (empty(input()['liked'])) {
+        db()->prepare('DELETE FROM kb_post_likes WHERE post_id = ? AND user_id = ?')->execute([$id, $uid]);
+    } elseif (!empty($u['is_admin'])) {
+        db()->prepare('INSERT INTO kb_post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)')->execute([$id, $uid, now()]);
+    } else {
+        db()->prepare('INSERT INTO kb_post_likes (post_id, user_id, created_at) SELECT ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM kb_post_likes WHERE post_id = ? AND user_id = ?)')
+            ->execute([$id, $uid, now(), $id, $uid]);
+    }
+    json_out(['id' => $id] + kb_likes($uid, $id));
 }
 
 /** Create (no id) or update a post. Editing keeps the original date. */
