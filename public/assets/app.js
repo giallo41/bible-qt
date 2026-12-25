@@ -3024,7 +3024,18 @@
         onclick: () => { openAccount(); $('#account-dialog').addEventListener('close', () => renderMe(), { once: true }); },
       }, state.mustChangePassword ? '비밀번호 바꾸기' : '계정 관리'),
       h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: logout }, '로그아웃'));
-    pageShell('내 기록', `${state.user.name}님의 QT 여정`, account, scrollTabs(tabs), body);
+    const groups = myGroupsCard();
+    pageShell('내 기록', `${state.user.name}님의 QT 여정`, account,
+      h('div', { class: `me-layout${groups ? ' has-groups' : ''}` }, groups, h('div', { class: 'me-main' }, scrollTabs(tabs), body)));
+  }
+
+  /** The groups I belong to, beside 내 기록 (above the tabs on a phone). Nothing to show without a group. */
+  function myGroupsCard() {
+    const groups = myGroups();
+    if (!groups.length) return null;
+    return h('aside', { class: 'card my-groups', 'aria-labelledby': 'my-groups-title' },
+      h('h2', { id: 'my-groups-title' }, '나의 공동체'),
+      h('ul', null, groups.map((g) => h('li', null, icon('users'), h('span', null, g.name)))));
   }
 
   const loadingCard = () => h('section', { class: 'card', 'aria-busy': 'true' },

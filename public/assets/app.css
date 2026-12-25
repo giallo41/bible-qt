@@ -1845,3 +1845,20 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .group-pick[aria-pressed="true"] { border-color: var(--primary); background: var(--primary-soft); }
 .group-note { margin: 4px 0 12px; }
 .member-groups { color: var(--accent); }
+/* 내 기록: my groups beside the records; on narrower screens a compact box above the tabs. */
+.me-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.me-main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.my-groups { padding: 14px 16px; }
+.my-groups h2 { font-size: .88rem; font-weight: 700; color: var(--muted); }
+.my-groups ul { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 0; padding: 0; list-style: none; }
+.my-groups li { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.my-groups li span { min-width: 0; }
+.my-groups li .icon { flex: none; width: 18px; height: 18px; color: var(--accent); }
+@media (min-width: 960px) {
+  .me-layout.has-groups { grid-template-columns: minmax(0, 1fr) 220px; gap: 24px; }
+  .me-main { grid-row: 1; }
+  .my-groups { grid-column: 2; grid-row: 1; align-self: start; position: sticky; top: 80px; max-height: calc(100vh - 100px); overflow-y: auto; }
+  .my-groups ul { flex-direction: column; flex-wrap: nowrap; gap: 0; }
+  .my-groups li { padding: 10px 0; }
+  .my-groups li + li { border-top: 1px solid var(--line); }
+}
