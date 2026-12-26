@@ -3971,6 +3971,7 @@
   // Counts (num) are for the chosen period; the dates are always as they are.
   const USER_COLUMNS = [
     { key: 'name', label: '이름' },
+    { key: 'push_on', label: '알림', flag: true },
     { key: 'created_at', label: '가입일', fmt: formatDateShort },
     { key: 'last_seen_at', label: '최근 접속', fmt: formatDateShort },
     { key: 'last_active_at', label: '최근 활동', fmt: formatDateShort },
@@ -4509,7 +4510,7 @@
       type: 'button',
       class: 'sort-btn',
       onclick: () => {
-        state.admin.sort = { key: c.key, dir: c.key === key ? -dir : (c.num ? -1 : 1) };
+        state.admin.sort = { key: c.key, dir: c.key === key ? -dir : (c.num || c.flag ? -1 : 1) };
         renderAdmin();
       },
     }, c.label, c.key === key ? icon(dir > 0 ? 'up' : 'down') : null));
@@ -4525,6 +4526,7 @@
           h('strong', null, periodText(served)),
           ` · 이 기간에 활동한 회원 ${active.toLocaleString()}명 / ${users.length.toLocaleString()}명`,
           h('span', { class: 'muted small' }, ' (숫자는 이 기간에 한 활동, 서버 시간 KST 기준)')]),
+      h('p', { class: 'muted small' }, `지금 알림을 켠 회원 ${users.filter((u) => u.push_on).length.toLocaleString()}명 / ${users.length.toLocaleString()}명 (한 기기라도 켜져 있으면 On)`),
       users.length === 0 ? h('p', { class: 'muted empty-pad' }, '아직 가입한 회원이 없어요.') : h('div', { class: `table-scroll${state.admin.periodLoading ? ' is-loading' : ''}` }, h('table', { class: 'data-table' },
         h('thead', null, h('tr', null, USER_COLUMNS.map(th))),
         h('tbody', null, sorted.map((u) => h('tr', {
@@ -4539,6 +4541,7 @@
               h('span', { class: 'muted small' }, u.email)));
           }
           const v = u[c.key];
+          if (c.flag) return h('td', null, h('span', { class: `badge${v ? '' : ' badge-muted'}` }, v ? 'On' : 'Off'));
           return h('td', { class: c.num ? 'num' : null }, c.fmt ? c.fmt(v) : (v ?? 0).toLocaleString());
         })))))));
   }
