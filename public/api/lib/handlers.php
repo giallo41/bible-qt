@@ -83,6 +83,7 @@ function handle_request(): void
             'account_password' => 'route_account_password',
             'account_email' => 'route_account_email',
             'account_share' => 'route_account_share',
+            'account_welcome' => 'route_account_welcome',
             'admin_group_save' => 'route_admin_group_save',
             'admin_group_delete' => 'route_admin_group_delete',
             'admin_group_member' => 'route_admin_group_member',
@@ -296,15 +297,17 @@ function public_user(?array $u): ?array
     if ($u === null) {
         return null;
     }
-    $st = db()->prepare('SELECT share_default FROM users WHERE id = ?');
+    $st = db()->prepare('SELECT share_default, show_welcome FROM users WHERE id = ?');
     $st->execute([(int) $u['id']]);
+    $set = $st->fetch();
     return [
         'id' => (int) $u['id'],
         'email' => $u['email'],
         'name' => $u['name'],
         'is_admin' => (bool) $u['is_admin'],
         'groups' => user_groups((int) $u['id']),
-        'share_default' => $st->fetchColumn() === 'group' ? 'group' : 'all',
+        'share_default' => ($set['share_default'] ?? null) === 'group' ? 'group' : 'all',
+        'show_welcome' => (bool) ($set['show_welcome'] ?? 0),
     ];
 }
 
@@ -594,7 +597,7 @@ function route_register(): void
         $isAdmin = (int) $db->query('SELECT COUNT(*) FROM users')->fetchColumn() === 0 ? 1 : 0;
         // Never reuse a deleted account's id (see retired_user_ids).
         $id = 1 + (int) $db->query('SELECT MAX(COALESCE((SELECT MAX(id) FROM users), 0), COALESCE((SELECT MAX(id) FROM retired_user_ids), 0))')->fetchColumn();
-        $db->prepare('INSERT INTO users (id, email, name, password_hash, is_admin, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        $db->prepare('INSERT INTO users (id, email, name, password_hash, is_admin, created_at, last_login_at, show_welcome) VALUES (?, ?, ?, ?, ?, ?, ?, 1)')
             ->execute([$id, $email, $name, password_hash($password, PASSWORD_DEFAULT), $isAdmin, now(), now()]);
         $uid = $id;
         $db->exec('COMMIT');
@@ -606,6 +609,14 @@ function route_register(): void
     }
     sign_in($uid);
     json_out(['user' => public_user(['id' => $uid, 'email' => $email, 'name' => $name, 'is_admin' => $isAdmin])]);
+}
+
+/** "더 이상 보지 않기" on the 처음 오신 분 안내 (unticking it turns the guide back on). */
+function route_account_welcome(): void
+{
+    $u = require_user();
+    db()->prepare('UPDATE users SET show_welcome = ? WHERE id = ?')->execute([empty(input()['show']) ? 0 : 1, $u['id']]);
+    json_out(['user' => public_user($u)]);
 }
 
 function route_login(): void

@@ -1862,3 +1862,13 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
   .my-groups li { padding: 10px 0; }
   .my-groups li + li { border-top: 1px solid var(--line); }
 }
+
+/* ---------- 처음 오신 분 안내 ---------- */
+.welcome-steps { display: grid; gap: 14px; margin: 16px 0 20px; padding: 0; list-style: none; }
+.welcome-steps li { display: flex; align-items: flex-start; gap: 12px; }
+.welcome-steps .icon { flex: none; width: 36px; height: 36px; padding: 8px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); }
+.welcome-steps p { margin-top: 2px; }
+.welcome-actions { display: grid; gap: 8px; }
+.welcome-actions a { text-decoration: none; }
+.welcome-never { display: flex; width: fit-content; align-items: center; gap: 8px; margin: 14px auto 0; padding: 4px; font-size: .92rem; cursor: pointer; }
+.welcome-never input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
