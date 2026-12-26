@@ -658,6 +658,7 @@
     refreshPushState(true); // a device already getting notifications now gets this member's
     trackVisit(); // attaches this visit to the account
     toast(message);
+    maybeWelcome();
   }
 
   // ---------- calendar ----------
@@ -817,7 +818,7 @@
     if (!x || date !== x.date) return null;
     if (!sessionStorage.getItem(`bibleqt.xmas.${x.date}`)) {
       sessionStorage.setItem(`bibleqt.xmas.${x.date}`, '1');
-      setTimeout(openChristmas, 300);
+      setTimeout(() => whenNoDialog(openChristmas), 300);
     }
     return h('a', { class: 'card xmas-banner', href: christmasHref(x) },
       h('img', { src: XMAS_TREE, alt: '', width: 44, height: 52 }),
@@ -4548,6 +4549,65 @@
     if (!dlg.open) dlg.showModal();
   }
 
+  // ---------- 처음 오신 분 안내 ----------
+  // New members see it each time they sign in or open the site until they tick "더 이상 보지 않기",
+  // which is kept with the account so it holds on their other devices too.
+  const WELCOME_STEPS = [
+    ['book', '말씀 읽기', '오늘 QT에서 본문과 해설을 읽고 묵상 질문에 답해 보세요.'],
+    ['marker', '묵상·감사 쓰기', '한 줄이면 충분해요. 쓰면 QT 완료로 체크돼요.'],
+    ['users', '함께 나누기', '"다른 사람과 공유"를 켜면 하트와 댓글을 주고받을 수 있어요.'],
+    ['check', '돌아보기', '내 기록에 연속 QT와 지난 묵상이 차곡차곡 쌓여요.'],
+  ];
+
+  /** Runs fn now, or once the dialog that is open closes: two pop-ups never stack. */
+  function whenNoDialog(fn) {
+    const open = document.querySelector('dialog[open]');
+    if (open) open.addEventListener('close', () => whenNoDialog(fn), { once: true });
+    else fn();
+  }
+
+  function maybeWelcome() {
+    if (!state.user?.show_welcome || state.mustChangePassword) return;
+    const uid = state.user.id;
+    whenNoDialog(() => { if (state.user?.id === uid) openWelcome(); });
+  }
+
+  /** The full guide: the pinned "처음 오신 분…" post on 이용 안내, or the board if there is none. */
+  async function openWelcomeGuide() {
+    if (!state.guide.list) { try { await loadGuideList(); } catch { /* the board shows the error */ } }
+    const post = (state.guide.list || []).find((p) => p.pinned && p.title.includes('처음 오신'));
+    location.hash = post ? `#guide/${post.id}` : '#guide';
+  }
+
+  function openWelcome() {
+    const dlg = $('#welcome-dialog');
+    const never = h('input', {
+      type: 'checkbox',
+      onchange: async () => {
+        never.disabled = true;
+        try {
+          const data = await api('account_welcome', { body: { show: !never.checked } });
+          if (state.user?.id === data.user.id) state.user = data.user;
+        } catch (ex) {
+          never.checked = !never.checked;
+          toast(ex.message);
+        } finally {
+          never.disabled = false;
+        }
+      },
+    });
+    dlg.replaceChildren(h('div', { class: 'dialog-body' },
+      h('div', { class: 'dialog-head' }, h('h2', { id: 'welcome-title' }, 'BibleQT에 오신 것을 환영해요'), closeButton(dlg)),
+      h('p', { class: 'muted' }, '하루 10~15분, 이렇게 시작해 보세요.'),
+      h('ol', { class: 'welcome-steps' }, WELCOME_STEPS.map(([ic, title, text]) => h('li', null, icon(ic),
+        h('div', null, h('strong', null, title), h('p', { class: 'muted small' }, text))))),
+      h('div', { class: 'welcome-actions' },
+        h('a', { class: 'btn btn-primary btn-block', href: '#guide', onclick: (e) => { e.preventDefault(); dlg.close(); openWelcomeGuide(); } }, '활용법 자세히 보기'),
+        h('button', { class: 'btn btn-block', type: 'button', onclick: () => dlg.close() }, '바로 시작하기')),
+      h('label', { class: 'welcome-never' }, never, h('span', null, '더 이상 보지 않기'))));
+    dlg.showModal();
+  }
+
   // ---------- my account ----------
   /** 계정 관리 > 공동체와 공유 설정: my groups (only an admin changes them) and where the notes I share go. */
   function shareSection() {
@@ -5627,7 +5687,7 @@
 
   // ---------- boot ----------
   async function init() {
-    ['#auth-dialog', '#qt-dialog', '#kb-dialog', '#guide-dialog', '#user-dialog', '#account-dialog', '#member-dialog', '#xmas-dialog', '#done-dialog'].forEach((s) => setupDialog($(s)));
+    ['#auth-dialog', '#qt-dialog', '#kb-dialog', '#guide-dialog', '#user-dialog', '#account-dialog', '#member-dialog', '#xmas-dialog', '#welcome-dialog', '#done-dialog'].forEach((s) => setupDialog($(s)));
     try {
       const me = await api('me');
       state.user = me.user;
@@ -5652,6 +5712,7 @@
     trackVisit();
     scheduleMidnight();
     if (state.mustChangePassword) openAccount();
+    maybeWelcome();
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshToday(); });
   }
 

@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 28;
+const SCHEMA_VERSION = 29;
 
 function migrate(PDO $pdo): void
 {
@@ -195,6 +195,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 28) {
             migrate_v28($pdo);
+        }
+        if ($version < 29) {
+            migrate_v29($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -745,6 +748,12 @@ function migrate_v28(PDO $pdo): void
         CREATE INDEX note_groups_group ON note_groups(group_id);
         ALTER TABLE users ADD COLUMN share_default TEXT;
         SQL);
+}
+
+/** 처음 오신 분 안내: 1 = keep showing it to this member. Only new sign-ups start with it on. */
+function migrate_v29(PDO $pdo): void
+{
+    $pdo->exec('ALTER TABLE users ADD COLUMN show_welcome INTEGER NOT NULL DEFAULT 0');
 }
 
 /**
