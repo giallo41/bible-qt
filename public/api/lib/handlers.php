@@ -1981,7 +1981,8 @@ function route_admin_user_activity(): void
 
 /**
  * One row per member: what they did between $from and $to (KST dates, inclusive; null = ever),
- * counted by when they did it. Sign-up, last visit and last activity are always shown as is.
+ * counted by when they did it. Sign-up, last visit, last activity and whether notifications are on
+ * now (on any device) are always shown as is.
  */
 function admin_user_rows(?string $from, ?string $to): array
 {
@@ -1992,6 +1993,7 @@ function admin_user_rows(?string $from, ?string $to): array
     [$inV, $inC, $inP, $inN, $inH, $inL] = array_map($in, ['v.day', 'c.created_at', 'p.done_at', 'n.created_at', 'h.created_at', 'l.created_at']);
     $sql = <<<SQL
         SELECT u.id, u.name, u.email, u.is_admin, u.created_at, u.last_login_at, u.last_seen_at,
+            EXISTS (SELECT 1 FROM push_subs s WHERE s.user_id = u.id) AS push_on,
             (SELECT COUNT(DISTINCT v.day) FROM visits v WHERE v.user_id = u.id AND {$inV}) AS visit_days,
             (SELECT COUNT(*) FROM checks c WHERE c.user_id = u.id AND {$inC}) AS checked,
             (SELECT COUNT(*) FROM plan_checks p WHERE p.user_id = u.id AND {$inP}) AS plan_done,
@@ -2025,6 +2027,7 @@ function admin_user_rows(?string $from, ?string $to): array
             $r[$c] = (int) $r[$c];
         }
         $r['is_admin'] = (bool) $r['is_admin'];
+        $r['push_on'] = (bool) $r['push_on'];
         return $r;
     }, $st->fetchAll());
 }
