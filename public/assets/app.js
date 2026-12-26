@@ -3060,7 +3060,7 @@
     const groups = myGroups();
     if (!groups.length) return null;
     return h('aside', { class: 'card my-groups', 'aria-labelledby': 'my-groups-title' },
-      h('h2', { id: 'my-groups-title' }, '나의 공동체 기도제목 보고'),
+      h('h2', { id: 'my-groups-title' }, '내 공동체 기도제목 보기'),
       h('ul', null, groups.map((g) => {
         const on = state.me.tab === 'prayers' && state.me.prayers.gid === g.id;
         return h('li', null, h('a', { href: `#me/prayers/${g.id}`, class: on ? 'active' : null, 'aria-current': on ? 'page' : null },
