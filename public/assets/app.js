@@ -626,7 +626,7 @@
         });
         kids.push(h('div', { class: 'push-row' },
           h('label', { class: 'switch' }, input, h('span', { class: 'switch-track', 'aria-hidden': 'true' }),
-            h('span', { class: 'switch-label' }, '하트·댓글·주간 리포트 알림')),
+            h('span', { class: 'switch-label' }, '하트·댓글·기도제목·주간 리포트 알림')),
           on ? h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => pushTest(e.currentTarget) }, '테스트 알림') : null));
         kids.push(h('p', { class: 'hint' },
           st === 'denied' ? '휴대폰(브라우저) 설정에서 BibleQT 알림이 차단되어 있어요. 설정에서 허용한 뒤 다시 켜 주세요.'
@@ -3060,7 +3060,7 @@
     const groups = myGroups();
     if (!groups.length) return null;
     return h('aside', { class: 'card my-groups', 'aria-labelledby': 'my-groups-title' },
-      h('h2', { id: 'my-groups-title' }, '내 공동체 기도제목 보기'),
+      h('h2', { id: 'my-groups-title' }, '내 공동체 기도 방'),
       h('ul', null, groups.map((g) => {
         const on = state.me.tab === 'prayers' && state.me.prayers.gid === g.id;
         return h('li', null, h('a', { href: `#me/prayers/${g.id}`, class: on ? 'active' : null, 'aria-current': on ? 'page' : null },

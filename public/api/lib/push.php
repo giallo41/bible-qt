@@ -179,7 +179,9 @@ function push_flush(): void
                 $jobs[] = [$s, $payload, $msg['tag'] ?? ''];
             }
         }
-        push_send_all($jobs);
+        foreach (array_chunk($jobs, NOTICE_PUSH_CHUNK) as $chunk) { // a large 공동체 can have many devices
+            push_send_all($chunk);
+        }
     } catch (Throwable $e) {
         error_log('push: ' . $e->getMessage());
     }

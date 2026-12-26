@@ -144,11 +144,13 @@ function route_prayer_save(): void
         }
         prayer_out($id, (int) $p['group_id'], $u);
     }
-    $gid = my_group((int) (input()['group_id'] ?? 0), $uid)['id'];
+    $group = my_group((int) (input()['group_id'] ?? 0), $uid);
     rate_limit('prayer', 'u' . $uid, 20, 600, '기도제목을 너무 많이 올렸어요. 잠시 후 다시 시도해 주세요.');
     $t = now();
-    db()->prepare('INSERT INTO prayers (group_id, user_id, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')->execute([$gid, $uid, $body, $t, $t]);
-    prayer_out((int) db()->lastInsertId(), $gid, $u);
+    db()->prepare('INSERT INTO prayers (group_id, user_id, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')->execute([$group['id'], $uid, $body, $t, $t]);
+    $id = (int) db()->lastInsertId();
+    push_prayer_posted($group, $u);
+    prayer_out($id, $group['id'], $u);
 }
 
 function my_prayer(int $id, int $uid): array
@@ -201,9 +203,6 @@ function route_prayer_like(): void
         $ins->bindValue(':t', now());
         $ins->bindValue(':admin', empty($u['is_admin']) ? 0 : 1, PDO::PARAM_INT);
         $ins->execute();
-        if ($ins->rowCount() > 0) {
-            push_prayer($p, $u, '하트를 보냈어요 ❤️', 'prayer-likes');
-        }
     } else {
         db()->prepare('DELETE FROM prayer_likes WHERE prayer_id = ? AND user_id = ?')->execute([$id, $u['id']]);
     }
@@ -221,7 +220,7 @@ function route_prayer_comment_save(): void
         fail('댓글 내용을 입력해 주세요.');
     }
     db()->prepare('INSERT INTO prayer_comments (prayer_id, user_id, body, created_at) VALUES (?, ?, ?, ?)')->execute([$p['id'], $u['id'], $body, now()]);
-    push_prayer($p, $u, '댓글을 남겼어요 💬', 'prayer-comments');
+    push_prayer_commented($p, $u);
     json_out(['id' => (int) $p['id'], 'comments' => prayer_comments([$p['id']], $u)[(int) $p['id']] ?? []]);
 }
 
@@ -241,17 +240,35 @@ function route_prayer_comment_delete(): void
     json_out(['id' => (int) $p['id'], 'comments' => prayer_comments([$p['id']], $u)[(int) $p['id']] ?? []]);
 }
 
-/** Tell the writer. What was prayed or said stays out of it: a phone shows this on its lock screen. */
-function push_prayer(array $p, array $from, string $did, string $tag): void
+// Notifications never quote what was prayed or said: a phone shows them on its lock screen.
+
+/** A new prayer: tell everyone else in the group (it reaches those who turned notifications on). */
+function push_prayer_posted(array $group, array $from): void
+{
+    $st = db()->prepare('SELECT user_id FROM group_members WHERE group_id = ? AND user_id <> ?');
+    $st->execute([$group['id'], $from['id']]);
+    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $uid) {
+        push_notify((int) $uid, [
+            'title' => "{$group['name']} 기도 방에 새 기도제목이 올라왔어요 🙏",
+            'body' => "{$from['name']}님의 기도제목을 보고 함께 기도해 주세요.",
+            'url' => '#me/prayers/' . $group['id'],
+            'tag' => 'prayer-group-' . $group['id'],
+            'renotify' => true,
+        ]);
+    }
+}
+
+/** A comment: tell the prayer's writer. Hearts are not announced. */
+function push_prayer_commented(array $p, array $from): void
 {
     if ((int) $p['user_id'] === (int) $from['id']) {
         return;
     }
     push_notify((int) $p['user_id'], [
-        'title' => "{$from['name']}님이 {$did}",
+        'title' => "{$from['name']}님이 댓글을 남겼어요 💬",
         'body' => '공동체에 올린 나의 기도제목을 확인해 보세요.',
         'url' => '#me/prayers/' . (int) $p['group_id'],
-        'tag' => $tag,
+        'tag' => 'prayer-comments',
         'renotify' => true,
     ]);
 }
