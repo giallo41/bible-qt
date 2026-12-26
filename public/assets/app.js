@@ -230,6 +230,13 @@
     }
     return { y: t.getFullYear(), m: t.getMonth() + 1, d: t.getDate(), hm: `${pad(t.getHours())}:${pad(t.getMinutes())}` };
   }
+  /** The day a server timestamp fell on here, as "YYYY-MM-DD". */
+  function localDate(stamp) {
+    const { y, m, d } = localParts(stamp);
+    return `${y}-${pad(m)}-${pad(d)}`;
+  }
+  /** "12월 28일 (월) QT" beside a note written on another day than its passage's; else nothing. */
+  const otherDayQt = (date, writtenAt) => (date !== localDate(writtenAt) ? h('span', { class: 'muted small' }, `${formatDay(date)} QT`) : null);
   function formatStamp(stamp) {
     if (!stamp) return '-';
     const { m, d, hm } = localParts(stamp);
@@ -3635,14 +3642,13 @@
       requestAnimationFrame(() => { if (body.scrollHeight > body.clientHeight + 2) more.hidden = false; });
     }
     // Title: the passage and the day it was written ("레위기 1, 2장 - 2026. 12. 17. (목)").
-    const written = n.created_at.slice(0, 10);
-    const day = h('span', { class: 'nowrap' }, formatFullDay(written)); // the date never splits over two lines
+    const day = h('span', { class: 'nowrap' }, formatFullDay(localDate(n.created_at))); // the date never splits over two lines
     return h('li', { class: `note-card kind-card-${n.kind}` },
       h('a', { class: 'note-card-title', href: noteHref(n) }, n.reference ? `${n.reference} - ` : null, day),
       h('div', { class: 'note-card-head' },
         h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
         // The QT it belongs to, when that isn't the day it was written.
-        n.date !== written ? h('span', { class: 'muted small' }, `${formatDay(n.date)} QT`) : null,
+        otherDayQt(n.date, n.created_at),
         reactionMarks(n)),
       body,
       more,
@@ -3692,8 +3698,9 @@
         h('span', { class: 'muted small' }, summary)),
       h('ul', { class: 'history' }, rows.map((n) => h('li', { class: 'history-item' },
         h('div', { class: 'history-head' },
-          h('a', { class: 'history-date', href: noteHref(n) }, formatFullDay(n.date)),
-          n.reference ? h('span', { class: 'muted' }, n.reference) : null),
+          h('a', { class: 'history-date', href: noteHref(n) }, formatFullDay(localDate(n.created_at))),
+          n.reference ? h('span', { class: 'muted' }, n.reference) : null,
+          otherDayQt(n.date, n.created_at)),
         h('div', { class: 'note-meta' },
           h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
           reactionMarks(n)),
@@ -3779,8 +3786,9 @@
     const open = (c) => { state.commentsOpen.add(c.note_id); };
     const list = rows.length ? h('ul', { class: 'history' }, rows.map((c) => h('li', { class: `history-item received${c.is_new ? ' is-new' : ''}` },
       h('div', { class: 'history-head' },
-        h('a', { class: 'history-date', href: noteHref(c), onclick: () => open(c) }, formatFullDay(c.date)),
-        c.reference ? h('span', { class: 'muted' }, c.reference) : null),
+        h('a', { class: 'history-date', href: noteHref(c), onclick: () => open(c) }, formatFullDay(localDate(c.note_created_at))),
+        c.reference ? h('span', { class: 'muted' }, c.reference) : null,
+        otherDayQt(c.date, c.note_created_at)),
       h('a', { class: 'received-note', href: noteHref(c), onclick: () => open(c) },
         h('span', { class: `kind kind-${c.kind}` }, KINDS[c.kind]?.label ?? c.kind),
         h('span', { class: 'received-note-text' }, c.note_body)),
@@ -4108,7 +4116,8 @@
             h('div', { class: 'note-meta' },
               h('span', { class: 'author' }, n.author),
               h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
-              h('a', { href: `#${n.date}` }, formatFullDay(n.date))),
+              h('a', { href: `#${n.date}` }, formatFullDay(localDate(n.created_at))),
+              otherDayQt(n.date, n.created_at)),
             h('p', { class: 'top-liked-text' }, n.body))))));
   }
 

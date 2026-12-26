@@ -135,6 +135,7 @@ function report_data(int $uid, string $from, string $to): array
         if ($n['kind'] === 'meditation') {
             $meditations[] = [
                 'date' => $n['date'],
+                'written' => local_day($n['created_at'], $zone),
                 'reference' => (string) ($n['reference'] ?? ''),
                 'title' => (string) ($n['title'] ?? ''),
                 'shared' => (bool) $n['is_public'],
@@ -344,7 +345,7 @@ function report_html(array $user, array $d, ?array $prev, bool $test = false, bo
             $list .= '<tr><td style="padding:10px 0;border-top:' . ($i ? '1px solid ' . $line : '0') . ';">'
                 . '<div style="font-size:15px;font-weight:600;color:' . $ink . ';">' . h_($ref)
                 . ($m['shared'] ? ' <span style="font-size:11px;font-weight:700;color:' . $green . ';background:#e3ede6;border-radius:999px;padding:1px 7px;vertical-align:1px;">공유</span>' : '') . '</div>'
-                . '<div style="font-size:13px;color:' . $muted . ';margin-top:2px;">' . h_(report_day_label($m['date']) . ' QT' . ($m['title'] !== '' ? ' · ' . $m['title'] : '')) . '</div>'
+                . '<div style="font-size:13px;color:' . $muted . ';margin-top:2px;">' . h_(report_day_label($m['written']) . ' 작성' . ($m['title'] !== '' ? ' · ' . $m['title'] : '')) . '</div>'
                 . '</td></tr>';
         }
         $medBody = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0">' . $list . '</table>';
@@ -453,7 +454,7 @@ function report_html(array $user, array $d, ?array $prev, bool $test = false, bo
         . '</table></td></tr>'
         . $section('요일별 활동', $daily)
         . ($planBody !== '' ? $section('권별 QT 읽기', $planBody, '이번 주 날짜별로 읽고 완료한 권별 QT 본문이에요.') : '')
-        . $section('묵상한 본문', $medBody, '이번 주에 묵상을 남긴 QT 본문이에요.')
+        . $section('묵상한 본문', $medBody, '이번 주에 묵상을 남긴 QT 본문과 묵상을 쓴 날이에요.')
         . $section('하이라이트한 성경', $hlBody, '책별 하이라이트 수와 표시한 구절 일부예요.')
         . $section('나눔과 반응', $share)
         // The copy kept in 내 기록 > 메시지 수신함 is shown in a sandboxed frame: no links there.
@@ -507,7 +508,7 @@ function report_text(array $user, array $d, bool $test = false): string
         $lines[] = '';
         $lines[] = '[묵상한 본문]';
         foreach ($d['meditations'] as $m) {
-            $lines[] = '- ' . ($m['reference'] !== '' ? $m['reference'] : $m['date']) . ' (' . report_day_label($m['date']) . ')';
+            $lines[] = '- ' . ($m['reference'] !== '' ? $m['reference'] : report_day_label($m['date']) . ' 본문') . ' (' . report_day_label($m['written']) . ' 작성)';
         }
     }
     if ($d['highlight_books']) {
