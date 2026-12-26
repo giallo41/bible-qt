@@ -1567,7 +1567,7 @@ function route_my_comments(): void
     $st->execute([$uid]);
     $seen = (int) $st->fetchColumn();
     $st = db()->prepare(
-        'SELECT c.id, c.body, c.created_at, u.name AS author, n.id AS note_id, n.date, n.kind, n.body AS note_body,
+        'SELECT c.id, c.body, c.created_at, u.name AS author, n.id AS note_id, n.date, n.kind, n.created_at AS note_created_at, n.body AS note_body,
             (SELECT reference FROM qt_days q WHERE q.date = n.date) AS reference '
         . RECEIVED_COMMENTS_SQL
         . ' ORDER BY c.created_at DESC, c.id DESC LIMIT :limit OFFSET :offset');
@@ -2036,7 +2036,7 @@ function admin_user_rows(?string $from, ?string $to): array
 function top_liked_notes(string $memberLikes, string $members, int $limit = 5): array
 {
     $st = db()->prepare(<<<SQL
-        SELECT n.id, n.date, n.kind, n.body, u.name AS author, COUNT(*) AS likes
+        SELECT n.id, n.date, n.kind, n.body, n.created_at, u.name AS author, COUNT(*) AS likes
         FROM {$memberLikes} l
         JOIN notes n ON n.id = l.note_id
         JOIN users u ON u.id = n.user_id
