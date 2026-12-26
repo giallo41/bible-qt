@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 29;
+const SCHEMA_VERSION = 30;
 
 function migrate(PDO $pdo): void
 {
@@ -198,6 +198,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 29) {
             migrate_v29($pdo);
+        }
+        if ($version < 30) {
+            migrate_v30($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -747,6 +750,41 @@ function migrate_v28(PDO $pdo): void
         ) WITHOUT ROWID;
         CREATE INDEX note_groups_group ON note_groups(group_id);
         ALTER TABLE users ADD COLUMN share_default TEXT;
+        SQL);
+}
+
+/** 공동체 기도제목. prayer_likes has no unique pair: an admin's every tap is a heart, as on notes. */
+function migrate_v30(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE prayers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            group_id INTEGER NOT NULL REFERENCES member_groups(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            body TEXT NOT NULL,
+            answered_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX prayers_group ON prayers(group_id, id);
+        CREATE INDEX prayers_user ON prayers(user_id);
+        CREATE TABLE prayer_likes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            prayer_id INTEGER NOT NULL REFERENCES prayers(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX prayer_likes_prayer_user ON prayer_likes(prayer_id, user_id);
+        CREATE INDEX prayer_likes_user ON prayer_likes(user_id);
+        CREATE TABLE prayer_comments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            prayer_id INTEGER NOT NULL REFERENCES prayers(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX prayer_comments_prayer ON prayer_comments(prayer_id, id);
+        CREATE INDEX prayer_comments_user ON prayer_comments(user_id);
         SQL);
 }
 

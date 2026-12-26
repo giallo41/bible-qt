@@ -1850,17 +1850,19 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .me-main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .my-groups { padding: 14px 16px; }
 .my-groups h2 { font-size: .88rem; font-weight: 700; color: var(--muted); }
-.my-groups ul { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 0; padding: 0; list-style: none; }
-.my-groups li { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
-.my-groups li span { min-width: 0; }
-.my-groups li .icon { flex: none; width: 18px; height: 18px; color: var(--accent); }
+.my-groups ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.my-groups li { min-width: 0; }
+.my-groups a { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; color: inherit; font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+.my-groups a:hover { background: var(--surface-2); }
+.my-groups a.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+.my-groups a span { flex: 1; min-width: 0; }
+.my-groups a .icon { flex: none; width: 18px; height: 18px; color: var(--accent); }
+.my-groups a .icon:last-child { width: 15px; height: 15px; color: var(--muted); }
 @media (min-width: 960px) {
   .me-layout.has-groups { grid-template-columns: minmax(0, 1fr) 220px; gap: 24px; }
   .me-main { grid-row: 1; }
   .my-groups { grid-column: 2; grid-row: 1; align-self: start; position: sticky; top: 80px; max-height: calc(100vh - 100px); overflow-y: auto; }
-  .my-groups ul { flex-direction: column; flex-wrap: nowrap; gap: 0; }
-  .my-groups li { padding: 10px 0; }
-  .my-groups li + li { border-top: 1px solid var(--line); }
+  .my-groups ul { flex-direction: column; flex-wrap: nowrap; }
 }
 
 /* ---------- 처음 오신 분 안내 ---------- */
@@ -1872,3 +1874,11 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .welcome-actions a { text-decoration: none; }
 .welcome-never { display: flex; width: fit-content; align-items: center; gap: 8px; margin: 14px auto 0; padding: 4px; font-size: .92rem; cursor: pointer; }
 .welcome-never input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
+
+/* ---------- 공동체 기도제목 ---------- */
+.prayer-filters { margin: 20px 0 12px; }
+.prayers .note-meta { flex-wrap: wrap; }
+.prayers .note-foot { flex-wrap: wrap; align-items: center; }
+.prayer-state { display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: .74rem; font-weight: 700; white-space: nowrap; }
+.prayer-state.answered { background: var(--primary-soft); color: var(--primary); }
+.prayer-state .icon { width: 13px; height: 13px; }

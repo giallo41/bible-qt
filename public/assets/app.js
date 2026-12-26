@@ -17,6 +17,11 @@
   const SHARED_PREVIEW = 5;
   const SHARE_PREF_KEY = 'bqt_share_default';
 
+  /** One group's 기도제목 as shown: loaded list, filter, and text not sent yet. */
+  function newPrayers(gid) {
+    return { gid, name: '', list: null, more: false, counts: null, filter: '', draft: '', edit: null };
+  }
+
   const state = {
     user: null,
     push: null, // this device's notifications: 'on' | 'off' | 'denied' | 'unsupported'
@@ -47,7 +52,7 @@
     newComments: 0, // comments by others on my notes since I last opened 내 기록 > 받은 댓글
     newLikes: 0, // hearts on my notes since I last opened 내 기록 > 묵상·감사 기록 (who gave them isn't shown)
     newReports: 0, // messages (weekly reports, 공지) in 내 기록 > 메시지 수신함 not opened yet
-    me: { tab: 'stats', reacted: [], comments: null, commentsMore: false, books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, error: '' },
+    me: { tab: 'stats', reacted: [], comments: null, commentsMore: false, books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, prayers: newPrayers(0), error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, groups: null, hosting: null, error: '', sort: { key: 'last_seen_at', dir: -1 },
       period: { key: '30', from: '', to: '' }, periodLoading: false, customOpen: false }, // 사용자별 활동 기간
     kb: { list: null, listTried: false, recentBooks: new Set(), planBooks: new Set(), book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
@@ -311,7 +316,7 @@
 
   // ---------- routing ----------
   // #YYYY-MM-DD  -> day view
-  // #me, #me/notes, #me/highlights -> personal records
+  // #me, #me/notes, #me/highlights -> personal records; #me/prayers/<group id> -> a group's 기도제목
   // #admin -> admin statistics
   // #plan -> 권별 QT: where the member left off (else the book list); #plan/list -> the book list;
   // #plan/<1-66>[/<date>] -> a book's chapters / one reading
@@ -343,6 +348,13 @@
       showPage('me');
       state.me.report = isValidDate(w) || /^n\d{1,9}$/.test(w) ? w : ''; // a week, or n<id> for a 공지
       openMe('inbox');
+      return;
+    }
+    if (/^me\/prayers\/\d{1,9}$/.test(hash)) {
+      const gid = Number(hash.split('/')[2]);
+      showPage('me');
+      if (state.me.prayers.gid !== gid) state.me.prayers = newPrayers(gid);
+      openMe('prayers');
       return;
     }
     if (hash === 'me' || hash.startsWith('me/')) {
@@ -642,7 +654,7 @@
   }
 
   function resetUserCaches() {
-    state.me = { ...state.me, comments: null, commentsMore: false, stats: null, notes: null, highlights: null, awards: null, books: null, bookSel: 0, error: '' };
+    state.me = { ...state.me, comments: null, commentsMore: false, stats: null, notes: null, highlights: null, awards: null, books: null, bookSel: 0, prayers: newPrayers(state.me.prayers.gid), error: '' };
     state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, groups: null, hosting: null, error: '' };
     state.kb = { ...state.kb, list: null, listTried: false, recentBooks: new Set(), planBooks: new Set(), items: {}, error: '' };
     state.plan = { ...state.plan, days: null, books: null, done: {}, item: {}, error: '' };
@@ -1624,26 +1636,38 @@
 
   // ---------- comments on shared notes ----------
   const COMMENT_MAX = 500;
+  // What the comments are on (see PRAYER_COMMENTS for 기도제목): its key among open threads and
+  // drafts, its name for screen readers, and how a comment is saved and removed.
+  const NOTE_COMMENTS = {
+    key: (n) => n.id,
+    what: (n) => (n.author ? `${n.author}님의 나눔에` : '내 나눔에'),
+    placeholder: '따뜻한 마음을 나눠 주세요.',
+    add: async (n, body) => { const d = await api('comment_save', { body: { note_id: n.id, body } }); storeComments(d.note_id, d.comments); },
+    remove: async (n, c) => { const d = await api('comment_delete', { body: { id: c.id } }); storeComments(d.note_id, d.comments); },
+    likes: true,
+  };
 
   /** "💬 댓글 3": opens or closes the comments under a shared note. */
-  function commentToggle(note) {
+  function commentToggle(note, on = NOTE_COMMENTS) {
+    const key = on.key(note);
     const count = note.comments?.length || 0;
-    const open = state.commentsOpen.has(note.id);
+    const open = state.commentsOpen.has(key);
     return h('button', {
       class: 'comment-btn',
       type: 'button',
       'aria-expanded': String(open),
       'aria-label': `댓글 ${count}개 ${open ? '접기' : '보기'}`,
       onclick: () => {
-        if (open) state.commentsOpen.delete(note.id); else state.commentsOpen.add(note.id);
+        if (open) state.commentsOpen.delete(key); else state.commentsOpen.add(key);
         rerenderView();
-        if (!open && state.user) requestAnimationFrame(() => $(`#comment-input-${note.id}`)?.focus({ preventScroll: true }));
+        if (!open && state.user) requestAnimationFrame(() => $(`#comment-input-${key}`)?.focus({ preventScroll: true }));
       },
     }, icon('comment'), h('span', null, count > 0 ? `댓글 ${count}` : '댓글'));
   }
 
-  function commentBlock(note) {
-    if (!state.commentsOpen.has(note.id)) return null;
+  function commentBlock(note, on = NOTE_COMMENTS) {
+    const key = on.key(note);
+    if (!state.commentsOpen.has(key)) return null;
     const comments = note.comments || [];
     const list = comments.length ? h('ul', { class: 'comment-list' }, comments.map((c) => h('li', { class: 'comment' },
       h('div', { class: 'comment-meta' },
@@ -1652,21 +1676,21 @@
         h('time', { datetime: c.created_at.replace(' ', 'T') }, formatStamp(c.created_at)),
         c.can_delete ? h('button', {
           class: 'btn btn-ghost btn-danger comment-del', type: 'button',
-          onclick: () => deleteComment(note, c),
+          onclick: () => deleteComment(note, c, on),
         }, '삭제') : null),
       h('p', { class: 'comment-body' }, c.body),
-      commentLike(c)))) : null;
+      on.likes ? commentLike(c) : null))) : null;
 
     if (!state.user) {
       return h('div', { class: 'comments' }, list,
         h('button', { class: 'btn btn-sm comment-login', type: 'button', onclick: () => openAuth('login') }, '로그인하고 댓글 쓰기'));
     }
-    const draft = state.commentDrafts[note.id] || '';
+    const draft = state.commentDrafts[key] || '';
     const ta = h('textarea', {
-      id: `comment-input-${note.id}`,
+      id: `comment-input-${key}`,
       class: 'comment-input',
-      'aria-label': `${note.author ? `${note.author}님의 나눔에` : '내 나눔에'} 댓글`,
-      placeholder: '따뜻한 마음을 나눠 주세요.',
+      'aria-label': `${on.what(note)} 댓글`,
+      placeholder: on.placeholder,
       maxlength: COMMENT_MAX,
       rows: 1,
       value: draft,
@@ -1677,12 +1701,12 @@
       onsubmit: (e) => {
         e.preventDefault();
         const body = ta.value.trim();
-        if (body) addComment(note, body);
+        if (body) addComment(note, body, on);
       },
     }, ta, send);
     const grow = () => { ta.style.height = 'auto'; ta.style.height = `${ta.scrollHeight}px`; };
     ta.addEventListener('input', () => {
-      state.commentDrafts[note.id] = ta.value;
+      state.commentDrafts[key] = ta.value;
       send.disabled = !ta.value.trim();
       grow();
     });
@@ -1737,15 +1761,14 @@
     }
   }
 
-  async function addComment(note, body) {
+  async function addComment(note, body, on = NOTE_COMMENTS) {
     if (state.commenting) return;
     state.commenting = true;
     try {
-      const data = await api('comment_save', { body: { note_id: note.id, body } });
-      delete state.commentDrafts[note.id];
-      storeComments(data.note_id, data.comments);
+      await on.add(note, body);
+      delete state.commentDrafts[on.key(note)];
       rerenderView();
-      requestAnimationFrame(() => $(`#comment-input-${note.id}`)?.focus({ preventScroll: true }));
+      requestAnimationFrame(() => $(`#comment-input-${on.key(note)}`)?.focus({ preventScroll: true }));
     } catch (e) {
       toast(e.message);
       if (e.status === 401) reloadCurrent();
@@ -1754,11 +1777,10 @@
     }
   }
 
-  async function deleteComment(note, c) {
+  async function deleteComment(note, c, on = NOTE_COMMENTS) {
     if (!confirm(c.mine ? '내 댓글을 삭제할까요?' : `${c.author}님의 댓글을 삭제할까요?`)) return;
     try {
-      const data = await api('comment_delete', { body: { id: c.id } });
-      storeComments(data.note_id, data.comments);
+      await on.remove(note, c);
       rerenderView();
       toast('댓글을 삭제했어요.');
     } catch (e) {
@@ -2914,6 +2936,7 @@
       if (tab === 'notes') await loadMyNotes(true); // always: shows what's new, then marks hearts seen
       if (tab === 'comments') await loadMyComments(true); // always: opening it marks them seen
       if (tab === 'inbox') await loadInbox();
+      if (tab === 'prayers') await loadPrayers();
       if (tab === 'highlights' && !state.me.highlights) await loadMyHighlights(true);
       if (tab === 'awards' && !state.me.awards) state.me.awards = await api('my_awards');
       if (tab === 'books' && !state.me.books) state.me.books = await api('my_books');
@@ -3014,6 +3037,8 @@
       body = state.me.comments ? meComments() : loadingCard();
     } else if (tab === 'inbox') {
       body = meInbox();
+    } else if (tab === 'prayers') {
+      body = state.me.prayers.list ? mePrayers() : loadingCard();
     } else {
       body = state.me.highlights ? meHighlights() : loadingCard();
     }
@@ -3030,13 +3055,157 @@
       h('div', { class: `me-layout${groups ? ' has-groups' : ''}` }, groups, h('div', { class: 'me-main' }, scrollTabs(tabs), body)));
   }
 
-  /** The groups I belong to, beside 내 기록 (above the tabs on a phone). Nothing to show without a group. */
+  /** My groups, beside 내 기록 (above the tabs on a phone): each opens its 기도제목. Nothing to show without a group. */
   function myGroupsCard() {
     const groups = myGroups();
     if (!groups.length) return null;
     return h('aside', { class: 'card my-groups', 'aria-labelledby': 'my-groups-title' },
-      h('h2', { id: 'my-groups-title' }, '나의 공동체'),
-      h('ul', null, groups.map((g) => h('li', null, icon('users'), h('span', null, g.name)))));
+      h('h2', { id: 'my-groups-title' }, '나의 공동체 기도제목 보고'),
+      h('ul', null, groups.map((g) => {
+        const on = state.me.tab === 'prayers' && state.me.prayers.gid === g.id;
+        return h('li', null, h('a', { href: `#me/prayers/${g.id}`, class: on ? 'active' : null, 'aria-current': on ? 'page' : null },
+          icon('users'), h('span', null, g.name), icon('right')));
+      })));
+  }
+
+  // ---------- 내 기록 > 공동체 기도제목 ----------
+  const PRAYER_FILTERS = [['', '전체', 'all'], ['open', '기도 중', 'open'], ['answered', '응답됨', 'answered']];
+  const PRAYER_LIKES = { route: 'prayer_like', key: (p) => `prayer:${p.id}`, what: (p) => `${p.author}님의 기도제목`, refresh: () => rerenderView() };
+  const PRAYER_COMMENTS = {
+    key: (p) => `prayer-${p.id}`,
+    what: (p) => (p.mine ? '내 기도제목에' : `${p.author}님의 기도제목에`),
+    placeholder: '함께 기도하는 마음을 나눠 주세요.',
+    add: async (p, body) => { p.comments = (await api('prayer_comment_save', { body: { id: p.id, body } })).comments; },
+    remove: async (p, c) => { p.comments = (await api('prayer_comment_delete', { body: { id: c.id } })).comments; },
+    likes: false,
+  };
+
+  async function loadPrayers(more = false) {
+    const p = state.me.prayers;
+    const filter = p.filter;
+    const params = { group_id: p.gid };
+    if (filter) params.filter = filter;
+    if (more) params.before = p.list[p.list.length - 1].id;
+    const data = await api('prayers', { params });
+    if (p.filter !== filter) return; // another filter was chosen meanwhile
+    p.list = more ? [...p.list, ...data.prayers] : data.prayers;
+    p.more = data.has_more;
+    p.counts = data.counts;
+    p.name = data.group.name;
+  }
+
+  /** Put a changed prayer back in the list, or drop it when it no longer fits the filter shown. */
+  function storePrayer(p, prayer, counts) {
+    const fits = !p.filter || (p.filter === 'answered') === !!prayer.answered_at;
+    p.list = p.list.flatMap((x) => (x.id !== prayer.id ? [x] : fits ? [prayer] : []));
+    p.counts = counts;
+  }
+
+  function mePrayers() {
+    const p = state.me.prayers;
+    const count = h('span', { class: 'counter' }, counterText(p.draft.length));
+    const send = h('button', { class: 'btn btn-primary', type: 'submit', disabled: !p.draft.trim() }, '올리기');
+    const ta = h('textarea', {
+      id: 'prayer-input', rows: 3, maxlength: NOTE_MAX, value: p.draft,
+      'aria-label': `${p.name} 기도제목`, placeholder: '함께 기도할 제목을 적어 주세요.',
+      oninput: () => { p.draft = ta.value; send.disabled = !ta.value.trim(); count.textContent = counterText(ta.value.length); },
+    });
+    const form = h('form', {
+      class: 'note-form',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const body = ta.value.trim();
+        if (!body) return;
+        withBusy(async () => {
+          const data = await api('prayer_save', { body: { group_id: p.gid, body } });
+          p.draft = '';
+          p.counts = data.counts;
+          if (p.filter === 'answered') { p.filter = ''; await loadPrayers(); } else p.list = [data.prayer, ...p.list];
+          rerenderView();
+          toast('기도제목을 올렸어요.');
+        });
+      },
+    }, ta, h('div', { class: 'form-row' }, h('span', { class: 'muted small' }, `${p.name} 회원에게만 보여요.`),
+      h('div', { class: 'submit-row' }, count, send)));
+    const filters = h('div', { class: 'seg', role: 'group', 'aria-label': '응답 여부로 골라 보기' }, PRAYER_FILTERS.map(([key, label, n]) => h('button', {
+      type: 'button', 'aria-pressed': String(p.filter === key),
+      onclick: async () => {
+        if (p.filter === key) return;
+        const before = p.filter;
+        p.filter = key;
+        try { await loadPrayers(); } catch (e) { p.filter = before; toast(e.message); }
+        rerenderView();
+      },
+    }, `${label} ${p.counts[n]}`)));
+    const empty = p.filter === 'answered' ? '아직 응답된 기도제목이 없어요.' : p.filter === 'open' ? '기도 중인 제목이 없어요.' : '아직 기도제목이 없어요. 첫 기도제목을 나눠 보세요.';
+    return h('section', { class: 'card prayers', 'aria-labelledby': 'prayers-title' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', id: 'prayers-title' }, `${p.name} 기도제목`)),
+      form,
+      h('div', { class: 'prayer-filters' }, filters),
+      p.list.length ? h('ul', { class: 'note-list' }, p.list.map(prayerItem)) : h('p', { class: 'muted' }, empty),
+      p.more ? h('button', {
+        class: 'more-btn', type: 'button',
+        onclick: () => withBusy(async () => { await loadPrayers(true); rerenderView(); }),
+      }, '더 보기', icon('down')) : null);
+  }
+
+  function prayerItem(prayer) {
+    const p = state.me.prayers;
+    const change = (route, body, message) => withBusy(async () => {
+      const data = await api(route, { body: { id: prayer.id, ...body } });
+      p.edit = null;
+      storePrayer(p, data.prayer, data.counts);
+      rerenderView();
+      toast(message);
+    });
+    const meta = h('div', { class: 'note-meta' },
+      h('span', { class: 'author' }, prayer.author),
+      prayer.answered_at ? h('span', { class: 'prayer-state answered' }, icon('check'), `응답됨 ${formatStamp(prayer.answered_at).split(' ')[0]}`)
+        : h('span', { class: 'prayer-state' }, '기도 중'),
+      h('time', { datetime: prayer.created_at.replace(' ', 'T') }, formatStamp(prayer.created_at)),
+      prayer.edited ? h('span', null, '(수정됨)') : null);
+
+    if (p.edit?.id === prayer.id) {
+      const save = h('button', { class: 'btn btn-primary btn-sm', type: 'submit', disabled: !p.edit.body.trim() }, '저장');
+      const ta = h('textarea', {
+        'aria-label': '기도제목 수정', maxlength: NOTE_MAX, rows: 4, value: p.edit.body,
+        oninput: () => { p.edit.body = ta.value; save.disabled = !ta.value.trim(); },
+      });
+      requestAnimationFrame(() => ta.focus());
+      return h('li', { class: 'note-item' }, meta, h('form', {
+        class: 'note-edit',
+        onsubmit: (e) => { e.preventDefault(); if (ta.value.trim()) change('prayer_save', { body: ta.value.trim() }, '수정했어요.'); },
+      }, ta, h('div', { class: 'form-row' }, h('div', { class: 'submit-row' },
+        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { p.edit = null; rerenderView(); } }, '취소'), save))));
+    }
+
+    if (prayer.can_delete) {
+      meta.append(h('span', { class: 'note-actions' },
+        prayer.mine ? h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => { p.edit = { id: prayer.id, body: prayer.body }; rerenderView(); } }, '수정') : null,
+        h('button', {
+          class: 'btn btn-ghost btn-danger', type: 'button',
+          onclick: () => {
+            if (!confirm(`${prayer.mine ? '이' : `${prayer.author}님의`} 기도제목을 삭제할까요? 하트와 댓글도 함께 지워져요.`)) return;
+            withBusy(async () => {
+              const data = await api('prayer_delete', { body: { id: prayer.id } });
+              p.list = p.list.filter((x) => x.id !== prayer.id);
+              p.counts = data.counts;
+              rerenderView();
+              toast('삭제했어요.');
+            });
+          },
+        }, '삭제')));
+    }
+    const hearts = !prayer.mine ? likeButton(prayer, PRAYER_LIKES)
+      : prayer.like_count ? h('span', { class: 'like-static', 'aria-label': `하트 ${prayer.like_count}개` }, icon('heart'), prayer.like_count) : null;
+    return h('li', { class: `note-item${prayer.answered_at ? ' is-answered' : ''}` }, meta,
+      h('p', { class: 'note-body' }, prayer.body),
+      h('div', { class: 'note-foot' }, hearts, commentToggle(prayer, PRAYER_COMMENTS),
+        prayer.mine ? h('button', {
+          class: 'comment-btn prayer-answer', type: 'button',
+          onclick: () => change('prayer_answered', { answered: !prayer.answered_at }, prayer.answered_at ? '기도 중으로 바꿨어요.' : '기도가 응답되었어요. 감사해요!'),
+        }, prayer.answered_at ? null : icon('check'), prayer.answered_at ? '기도 중으로 되돌리기' : '응답받았어요') : null),
+      commentBlock(prayer, PRAYER_COMMENTS));
   }
 
   const loadingCard = () => h('section', { class: 'card', 'aria-busy': 'true' },
@@ -4995,7 +5164,8 @@
       class: 'btn btn-ghost btn-danger', type: 'button',
       onclick: async () => {
         const notes = open.notes ? ` 이 공동체에만 공유한 나눔은 '나만 보기'로 바뀌고, 글은 지워지지 않아요. (공유된 글 ${open.notes}개)` : '';
-        if (!confirm(`"${open.name}" 공동체를 삭제할까요?${notes}`)) return;
+        const prayers = open.prayers ? ` 이 공동체의 기도제목 ${open.prayers}개는 댓글과 함께 완전히 지워지고, 되돌릴 수 없어요.` : '';
+        if (!confirm(`"${open.name}" 공동체를 삭제할까요?${prayers}${notes}`)) return;
         try {
           const d = await api('admin_group_delete', { body: { id: open.id } });
           st.groupOpen = 0;
