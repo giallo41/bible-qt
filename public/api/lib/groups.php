@@ -136,9 +136,10 @@ function route_account_share(): void
 function admin_groups_payload(): array
 {
     $groups = [];
-    foreach (db()->query('SELECT g.id, g.name, (SELECT COUNT(*) FROM note_groups n WHERE n.group_id = g.id) AS notes
+    foreach (db()->query('SELECT g.id, g.name, (SELECT COUNT(*) FROM note_groups n WHERE n.group_id = g.id) AS notes,
+        (SELECT COUNT(*) FROM prayers p WHERE p.group_id = g.id) AS prayers
         FROM member_groups g ORDER BY g.name')->fetchAll() as $g) {
-        $groups[(int) $g['id']] = ['id' => (int) $g['id'], 'name' => $g['name'], 'notes' => (int) $g['notes'], 'members' => []];
+        $groups[(int) $g['id']] = ['id' => (int) $g['id'], 'name' => $g['name'], 'notes' => (int) $g['notes'], 'prayers' => (int) $g['prayers'], 'members' => []];
     }
     foreach (db()->query('SELECT group_id, user_id FROM group_members')->fetchAll() as $m) {
         $groups[(int) $m['group_id']]['members'][] = (int) $m['user_id'];
@@ -191,7 +192,7 @@ function route_admin_group_save(): void
 }
 
 /**
- * Delete a group. Notes shared with it alone go back to 나만 보기; none is deleted. A member who
+ * Delete a group, and its 기도제목 board with it. Notes shared with it alone go back to 나만 보기; none is deleted. A member who
  * chose 공동체 공유 and has no group left can't share until they choose 전체 공유 themselves.
  */
 function route_admin_group_delete(): void
@@ -201,7 +202,7 @@ function route_admin_group_delete(): void
     $db = db();
     $db->exec('BEGIN IMMEDIATE');
     try {
-        $db->prepare('DELETE FROM member_groups WHERE id = ?')->execute([$id]); // members and note_groups cascade
+        $db->prepare('DELETE FROM member_groups WHERE id = ?')->execute([$id]); // members, note_groups and prayers cascade
         $db->exec('UPDATE notes SET is_public = 0 WHERE is_public = 2 AND NOT EXISTS (SELECT 1 FROM note_groups g WHERE g.note_id = notes.id)');
         $db->exec('COMMIT');
     } catch (Throwable $e) {
