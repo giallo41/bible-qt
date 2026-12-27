@@ -699,10 +699,10 @@ function route_logout(): void
     json_out(['user' => null]);
 }
 
-const SHARE_CHEERS = [1, 5, 10];
+const SHARE_CHEERS = [1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
 
 /**
- * A note went from $was to $level: the step to celebrate (1st, 5th or 10th shared note, 묵상 and
+ * A note went from $was to $level: the step to celebrate (see SHARE_CHEERS: the nth shared note, 묵상 and
  * 감사 together), or 0. Each step is given once, even if notes are deleted and shared again.
  */
 function share_cheer(int $uid, int $level, int $was): int
