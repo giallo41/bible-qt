@@ -1852,6 +1852,7 @@
           : data.newly_checked ? '기록했어요. QT 완료로 체크되었어요.' : payload.id ? '수정했어요.' : '기록했어요.');
       }
       if (data.share_cheer) openShareCheer(data.share_cheer);
+      if (data.qt_cheer) whenNoDialog(() => openQtCheer(data.qt_cheer));
       celebrateBooks(data.date, { counted: data.book_day, plan: data.newly_plan_done });
     });
   }
@@ -1915,6 +1916,7 @@
       renderDay();
       refreshMonth();
       if (!announceAwards(data.new_awards)) toast(data.checked ? 'QT 완료로 체크했어요.' : '체크를 해제했어요.');
+      if (data.qt_cheer) whenNoDialog(() => openQtCheer(data.qt_cheer));
       celebrateBooks(data.date, { counted: data.book_day });
     });
   }
@@ -2907,6 +2909,7 @@
       state.me.books = null; // 성경 읽기 folds these in
       rerenderView();
       toast(data.done ? '권별 QT 완료로 기록했어요.' : '완료를 취소했어요.');
+      if (data.qt_cheer) whenNoDialog(() => openQtCheer(data.qt_cheer));
       celebrateBooks(data.date, { counted: data.book_day, plan: data.done });
     });
   }
@@ -3360,7 +3363,7 @@
     const before = bookProgress(counted ? days.filter((d) => d.date !== date) : days);
     // reads > 0: a book whose chapters aren't all entered yet isn't finished.
     const finished = bookProgress(days).filter((b, i) => b.reads > before[i].reads || (planDone.has(b.n) && b.reads > 0));
-    if (finished.length) whenNoDialog(() => openBookDone(finished)); // after 나눔 축하, if that is open
+    if (finished.length) whenNoDialog(() => openBookDone(finished)); // after 나눔·QT 완료 축하, if one is open
   }
 
   function openBookDone(books) {
@@ -3409,9 +3412,43 @@
 
   function openShareCheer(step) {
     if (!state.user) return;
-    const art = step > 10 ? 10 : step;
     const c = step > 10 ? { ...SHARE_CHEERS[10], title: `${step}번째 나눔` } : SHARE_CHEERS[step];
-    if (!c) return;
+    if (c) openCheer({ ...c, art: `share-${Math.min(step, 10)}`, link: ['#me/notes', '내 나눔 보기'] });
+  }
+
+  // ---------- QT 완료 축하 ----------
+  // Completions so far, 오늘 QT and 권별 QT together (the server says which step, once each).
+  // The picture and words change at 5, 20, 100 and 500; in between only the number does.
+  const QT_CHEERS = [
+    {
+      from: 500, art: 'qt-crown', kicker: '최고예요!', bursts: 16,
+      lines: (name) => [`${name}님, 오백 번이나 말씀 앞에 머물렀어요.`, '그 성실한 걸음에 큰 박수를 보내요.'],
+      verse: '사람이 떡으로만 살 것이 아니요 하나님의 입으로부터 나오는 모든 말씀으로 살 것이라', ref: '마태복음 4:4',
+    },
+    {
+      from: 100, art: 'qt-summit', kicker: '놀라워요!', bursts: 11,
+      lines: (name) => [`${name}님, 말씀과 함께 높은 곳까지 올랐어요.`, '여기까지 온 걸음걸음이 정말 귀해요.'],
+      verse: '푯대를 향하여 그리스도 예수 안에서 하나님이 위에서 부르신 부름의 상을 위하여 달려가노라', ref: '빌립보서 3:14',
+    },
+    {
+      from: 20, art: 'qt-bible', kicker: '꾸준함이 빛나요!', bursts: 7,
+      lines: (name) => [`${name}님, 말씀이 일상이 되어 가고 있어요.`, '오늘도 말씀을 펼친 마음을 응원해요.'],
+      verse: '우리가 선을 행하되 낙심하지 말지니 포기하지 아니하면 때가 이르매 거두리라', ref: '갈라디아서 6:9',
+    },
+    {
+      from: 5, art: 'qt-lamp', kicker: '잘하고 있어요!', bursts: 4,
+      lines: (name) => [`${name}님, 말씀의 등불이 환하게 켜졌어요.`, '하루하루 말씀과 걷는 걸음을 응원해요.'],
+      verse: '오늘 내가 네게 명하는 이 말씀을 너는 마음에 새기고', ref: '신명기 6:6',
+    },
+  ];
+
+  function openQtCheer(step) {
+    const c = QT_CHEERS.find((x) => step >= x.from);
+    if (c && state.user) openCheer({ ...c, title: `QT ${step}번 완료`, link: ['#me', '내 기록 보기'] });
+  }
+
+  /** The card both celebrations share, with fireworks over it. */
+  function openCheer(c) {
     const dlg = $('#done-dialog');
     if (dlg.open) dlg.close();
     dlg.setAttribute('aria-label', `${c.title} 축하`);
@@ -3419,13 +3456,13 @@
     dlg.replaceChildren(
       h('div', { class: 'done-card share-cheer' },
         h('p', { class: 'done-kicker' }, c.kicker),
-        h('img', { class: 'share-cheer-art', src: `assets/share-${art}.svg`, alt: '', width: 176, height: 176 }),
+        h('img', { class: 'share-cheer-art', src: `assets/${c.art}.svg`, alt: '', width: 176, height: 176 }),
         h('h2', null, c.title),
         c.lines(state.user.name).map((line) => h('p', { class: 'share-cheer-line' }, line)),
         h('p', { class: 'share-cheer-verse' }, c.verse, h('small', null, c.ref)),
         h('div', { class: 'done-actions' },
           h('button', { class: 'btn btn-primary', type: 'button', onclick: () => dlg.close() }, '확인'),
-          h('a', { class: 'btn btn-ghost', href: '#me/notes', onclick: () => dlg.close() }, '내 나눔 보기'))),
+          h('a', { class: 'btn btn-ghost', href: c.link[0], onclick: () => dlg.close() }, c.link[1]))),
       canvas);
     dlg.showModal();
     fireworks(canvas, c.bursts);

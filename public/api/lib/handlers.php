@@ -721,6 +721,25 @@ function share_cheer(int $uid, int $level, int $was): int
     return $st->rowCount() > 0 ? $n : 0;
 }
 
+const QT_CHEERS = [5, 10, 20, 30, 40, 50, 100, 200, 300, 400, 500];
+
+/**
+ * A QT was just completed: the step to celebrate, counting 오늘 QT and 권별 QT together (a passage
+ * done as both counts twice), or 0. Each step is given once, even if completions are undone and redone.
+ */
+function qt_cheer(int $uid): int
+{
+    $st = db()->prepare('SELECT (SELECT COUNT(*) FROM checks WHERE user_id = :u) + (SELECT COUNT(*) FROM plan_checks WHERE user_id = :u)');
+    $st->execute([':u' => $uid]);
+    $n = (int) $st->fetchColumn();
+    if (!in_array($n, QT_CHEERS, true)) {
+        return 0;
+    }
+    $st = db()->prepare('UPDATE users SET qt_cheered = ? WHERE id = ? AND qt_cheered < ?');
+    $st->execute([$n, $uid, $n]);
+    return $st->rowCount() > 0 ? $n : 0;
+}
+
 function route_note_save(): void
 {
     $u = require_user();
@@ -775,18 +794,20 @@ function route_note_save(): void
         $st = $db->prepare('SELECT done_at FROM plan_checks WHERE user_id = ? AND date = ?');
         $st->execute([$u['id'], $date]);
         json_out(day_payload($date, $u) + ['newly_plan_done' => $newlyDone, 'plan_done_at' => $st->fetchColumn() ?: null, 'new_awards' => [], 'book_day' => !$counted,
-            'share_cheer' => $cheer]);
+            'share_cheer' => $cheer, 'qt_cheer' => $newlyDone ? qt_cheer((int) $u['id']) : 0]);
     }
     // Writing a meditation or thanks note marks the day as done (never a day still to come).
     $wasChecked = is_checked((int) $u['id'], $date);
     $earned = [];
+    $qtCheer = 0;
     if (!$wasChecked && $date <= today()) {
         $before = award_counts((int) $u['id']);
         add_check((int) $u['id'], $date);
         $earned = new_awards($before, award_counts((int) $u['id']));
+        $qtCheer = qt_cheer((int) $u['id']);
     }
     json_out(day_payload($date, $u) + ['newly_checked' => !$wasChecked && $date <= today(), 'new_awards' => $earned,
-        'book_day' => !$counted && counts_for_books((int) $u['id'], $date), 'share_cheer' => $cheer]);
+        'book_day' => !$counted && counts_for_books((int) $u['id'], $date), 'share_cheer' => $cheer, 'qt_cheer' => $qtCheer]);
 }
 
 function route_note_delete(): void
@@ -808,16 +829,19 @@ function route_check(): void
     $u = require_user();
     $date = past_or_today(date_param(input()['date'] ?? null));
     $counted = counts_for_books((int) $u['id'], $date);
+    $wasChecked = is_checked((int) $u['id'], $date);
     $earned = [];
+    $cheer = 0;
     if (!empty(input()['checked'])) {
         $before = award_counts((int) $u['id']);
         add_check((int) $u['id'], $date);
         $earned = new_awards($before, award_counts((int) $u['id']));
+        $cheer = $wasChecked ? 0 : qt_cheer((int) $u['id']);
     } else {
         db()->prepare('DELETE FROM checks WHERE user_id = ? AND date = ?')->execute([$u['id'], $date]);
     }
     json_out(['date' => $date, 'checked' => is_checked((int) $u['id'], $date), 'new_awards' => $earned,
-        'book_day' => !$counted && counts_for_books((int) $u['id'], $date)]);
+        'book_day' => !$counted && counts_for_books((int) $u['id'], $date), 'qt_cheer' => $cheer]);
 }
 
 function route_qt_save(): void
@@ -2310,9 +2334,11 @@ function route_plan_check(): void
     }
     $uid = (int) $u['id'];
     $counted = counts_for_books($uid, $date);
+    $cheer = 0;
     if (!empty(input()['done'])) {
-        db()->prepare('INSERT OR IGNORE INTO plan_checks (user_id, date, done_at) VALUES (?, ?, ?)')
-            ->execute([$uid, $date, now()]);
+        $st = db()->prepare('INSERT OR IGNORE INTO plan_checks (user_id, date, done_at) VALUES (?, ?, ?)');
+        $st->execute([$uid, $date, now()]);
+        $cheer = $st->rowCount() > 0 ? qt_cheer($uid) : 0;
     } else {
         db()->prepare('DELETE FROM plan_checks WHERE user_id = ? AND date = ?')->execute([$uid, $date]);
     }
@@ -2320,7 +2346,7 @@ function route_plan_check(): void
     $st->execute([$uid, $date]);
     $doneAt = $st->fetchColumn();
     json_out(['date' => $date, 'done' => $doneAt !== false, 'done_at' => $doneAt ?: null,
-        'book_day' => !$counted && $doneAt !== false]);
+        'book_day' => !$counted && $doneAt !== false, 'qt_cheer' => $cheer]);
 }
 
 function route_my_awards(): void
