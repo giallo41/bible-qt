@@ -84,6 +84,7 @@ function handle_request(): void
             'account_password' => 'route_account_password',
             'account_email' => 'route_account_email',
             'account_share' => 'route_account_share',
+            'account_lang' => 'route_account_lang',
             'account_welcome' => 'route_account_welcome',
             'prayer_save' => 'route_prayer_save',
             'prayer_answered' => 'route_prayer_answered',
@@ -304,7 +305,7 @@ function public_user(?array $u): ?array
     if ($u === null) {
         return null;
     }
-    $st = db()->prepare('SELECT share_default, show_welcome FROM users WHERE id = ?');
+    $st = db()->prepare('SELECT share_default, show_welcome, lang FROM users WHERE id = ?');
     $st->execute([(int) $u['id']]);
     $set = $st->fetch();
     return [
@@ -315,6 +316,7 @@ function public_user(?array $u): ?array
         'groups' => user_groups((int) $u['id']),
         'share_default' => ($set['share_default'] ?? null) === 'group' ? 'group' : 'all',
         'show_welcome' => (bool) ($set['show_welcome'] ?? 0),
+        'lang' => $set['lang'] ?? null,
     ];
 }
 
@@ -1139,6 +1141,18 @@ function route_admin_note_share(): void
 }
 
 // ---------- account ----------
+
+/** 계정 관리 > 언어: the language of menus and buttons (assets/i18n.js), kept for every device. */
+function route_account_lang(): void
+{
+    $u = require_user();
+    $lang = input()['lang'] ?? '';
+    if (!in_array($lang, ['ko', 'en', 'de'], true)) {
+        fail('언어가 올바르지 않습니다.');
+    }
+    db()->prepare('UPDATE users SET lang = ? WHERE id = ?')->execute([$lang, $u['id']]);
+    json_out(['user' => public_user($u)]);
+}
 
 function name_in(): string
 {

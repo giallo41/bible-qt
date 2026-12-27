@@ -5,10 +5,23 @@
   // The browser's time zone goes with every request: QT days open at 00:00 local time.
   const VIEWER_TZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; } })();
   const tzHeader = () => (VIEWER_TZ ? { 'X-Timezone': VIEWER_TZ } : {});
-  const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+  // ---------- language ----------
+  // Menus, buttons and dates in Korean, English or German (assets/i18n.js). The Korean text itself is
+  // the key: what has no translation, and everything written in the database, stays Korean.
+  const LANGS = { ko: '한국어', en: 'English', de: 'Deutsch' };
+  const LANG_KEY = 'bqt_lang';
+  const LANG = (() => { try { const v = localStorage.getItem(LANG_KEY); return v in LANGS ? v : 'ko'; } catch { return 'ko'; } })();
+  const DICT = (LANG !== 'ko' && window.BQT_I18N?.[LANG]) || null;
+  /** The Korean text in the chosen language. "묵상#n" names another sense of 묵상, translated apart. */
+  const tx = (ko) => DICT?.words[ko] ?? ko.split('#')[0];
+  /** Counters and endings (장, 개, 님 …) that only the Korean wording needs. */
+  const koOnly = (s) => (DICT ? '' : s);
+  document.documentElement.lang = LANG;
+
+  const WEEKDAYS = DICT?.weekdays || ['일', '월', '화', '수', '목', '금', '토'];
   const KINDS = {
-    meditation: { label: '묵상', placeholder: '오늘 말씀을 통해 받은 은혜와 깨달음을 적어 보세요.' },
-    thanks: { label: '감사', placeholder: '오늘 감사한 일을 적어 보세요.' },
+    meditation: { label: tx('묵상'), placeholder: '오늘 말씀을 통해 받은 은혜와 깨달음을 적어 보세요.' },
+    thanks: { label: tx('감사'), placeholder: '오늘 감사한 일을 적어 보세요.' },
   };
   const NOTE_MAX = 2000;
   const PASSAGE_PREVIEW_LINES = 4;
@@ -214,11 +227,17 @@
   const daysInMonth = (ym) => { const [y, m] = parts(ym); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
   function formatDay(s) {
     const [, m, d] = parts(s);
-    return `${m}월 ${d}일 (${WEEKDAYS[weekday(s)]})`;
+    return DICT ? DICT.day(WEEKDAYS[weekday(s)], d, m) : `${m}월 ${d}일 (${WEEKDAYS[weekday(s)]})`;
   }
+  /** "2026년 12월" */
+  const formatMonth = (y, m) => (DICT ? `${DICT.months[m - 1]} ${y}` : `${y}년 ${m}월`);
+  /** "3일": how many days. */
+  const dayCount = (n) => (DICT ? `${n.toLocaleString()} ${DICT.days[n === 1 ? 0 : 1]}` : `${n.toLocaleString()}일`);
+  /** A chart's number with its Korean counter. */
+  const withUnit = (n, unit) => (unit === '일' ? dayCount(n) : `${n.toLocaleString()}${unit === '개' ? koOnly(unit) : unit}`);
   function formatFullDay(s) {
     const [y, m, d] = parts(s);
-    return `${y}. ${m}. ${d}. (${WEEKDAYS[weekday(s)]})`;
+    return DICT ? DICT.fullDay(WEEKDAYS[weekday(s)], d, m, y) : `${y}. ${m}. ${d}. (${WEEKDAYS[weekday(s)]})`;
   }
   /** Server timestamps are "YYYY-MM-DD HH:MM:SS" in KST: turn one into this browser's local time. */
   function localParts(stamp) {
@@ -240,13 +259,13 @@
   function formatStamp(stamp) {
     if (!stamp) return '-';
     const { m, d, hm } = localParts(stamp);
-    return `${m}.${d} ${hm}`;
+    return DICT ? `${DICT.stampDay(d, m)} ${hm}` : `${m}.${d} ${hm}`;
   }
   /** "26.12.12" — a plain date as is, a server timestamp in local time. */
   function formatDateShort(stamp) {
     if (!stamp) return '-';
     const { y, m, d } = stamp.length > 10 ? localParts(stamp) : (([yy, mm, dd]) => ({ y: yy, m: mm, d: dd }))(parts(stamp));
-    return `${String(y).slice(2)}.${pad(m)}.${pad(d)}`;
+    return DICT ? DICT.date(d, m, y) : `${String(y).slice(2)}.${pad(m)}.${pad(d)}`;
   }
   /** The newest date already open somewhere on Earth (UTC+14), as the server reckons it. */
   const releaseFrontier = () => new Date(Date.now() + 14 * 3600e3).toISOString().slice(0, 10);
@@ -444,8 +463,38 @@
   }
 
   // ---------- account / navigation ----------
+  /** Keep the language on this device; false when it is already in use or can't be kept. */
+  function storeLang(lang) {
+    if (!(lang in LANGS) || lang === LANG) return false;
+    try { localStorage.setItem(LANG_KEY, lang); return localStorage.getItem(LANG_KEY) === lang; } catch { return false; }
+  }
+
+  /** A member's own choice wins over what this device last used. True: the page is reloading in it. */
+  function followUserLang(user) {
+    if (!user?.lang || !storeLang(user.lang)) return false;
+    location.reload();
+    return true;
+  }
+
+  async function changeLang(lang) {
+    if (lang === LANG) return;
+    const unsaved = Object.values(state.drafts).some((d) => d.trim()) || [...document.querySelectorAll('textarea')].some((ta) => ta.value.trim());
+    if (unsaved && !confirm(tx('저장하지 않은 글은 사라져요. 언어를 바꿀까요?'))) return;
+    try {
+      if (state.user) await api('account_lang', { body: { lang } });
+    } catch (e) { toast(e.message); return; }
+    if (storeLang(lang)) location.reload();
+  }
+
+  /** The three languages, each in its own name. */
+  const langButtons = () => Object.entries(LANGS).map(([k, name]) => h('button', {
+    class: 'lang-btn', type: 'button', lang: k, 'aria-pressed': String(k === LANG), onclick: () => changeLang(k),
+  }, name));
+
   function renderAccount() {
     const el = $('#account');
+    // Members choose the language in 계정 관리; everyone else right under the menu.
+    $('#lang-line').replaceChildren(...(state.user ? [] : langButtons()));
     const navLink = (href, label, view, fresh = false, count = 0) => h('a', {
       class: `nav-link${state.view === view ? ' active' : ''}`,
       href,
@@ -456,30 +505,30 @@
     if (!state.user) {
       el.replaceChildren(
         h('nav', { class: 'nav', 'aria-label': '메뉴' },
-          navLink(`#${state.today}`, '오늘 QT', 'day'),
-          navLink('#guide', '이용 안내', 'guide', guideNewCount() > 0),
-          navLink('#plan', '권별 QT', 'plan'),
-          navLink('#bible', '성경 지식', 'bible')),
-        h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => openAuth('login') }, '로그인'));
+          navLink(`#${state.today}`, tx('오늘 QT'), 'day'),
+          navLink('#guide', tx('이용 안내'), 'guide', guideNewCount() > 0),
+          navLink('#plan', tx('권별 QT'), 'plan'),
+          navLink('#bible', tx('성경 지식'), 'bible')),
+        h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => openAuth('login') }, tx('로그인')));
       return;
     }
     el.replaceChildren(
       h('nav', { class: 'nav', 'aria-label': '메뉴' },
-        navLink(`#${state.today}`, '오늘 QT', 'day'),
-        navLink('#guide', '이용 안내', 'guide', guideNewCount() > 0),
-        navLink('#plan', '권별 QT', 'plan'),
-        navLink('#bible', '성경 지식', 'bible', kbNewBooks().length > 0),
-        navLink(state.newLikes ? '#me/notes' : state.newComments ? '#me/comments' : state.newReports ? '#me/inbox' : '#me', '내 기록', 'me',
+        navLink(`#${state.today}`, tx('오늘 QT'), 'day'),
+        navLink('#guide', tx('이용 안내'), 'guide', guideNewCount() > 0),
+        navLink('#plan', tx('권별 QT'), 'plan'),
+        navLink('#bible', tx('성경 지식'), 'bible', kbNewBooks().length > 0),
+        navLink(state.newLikes ? '#me/notes' : state.newComments ? '#me/comments' : state.newReports ? '#me/inbox' : '#me', tx('내 기록'), 'me',
           state.newReports > 0, state.newLikes + state.newComments),
-        state.user.is_admin ? navLink('#admin', '관리', 'admin') : null),
+        state.user.is_admin ? navLink('#admin', tx('관리'), 'admin') : null),
       h('button', {
         class: `account-btn${state.mustChangePassword ? ' needs-attention' : ''}`,
         type: 'button',
         'aria-label': `내 계정: ${state.user.name}`,
-        title: '내 계정',
+        title: tx('내 계정'),
         onclick: () => openAccount(),
-      }, icon('user'), h('span', { class: 'account-name' }, h('strong', null, state.user.name), '님')),
-      h('button', { class: 'btn btn-ghost btn-sm logout-btn', type: 'button', onclick: logout }, '로그아웃'),
+      }, icon('user'), h('span', { class: 'account-name' }, h('strong', null, state.user.name), koOnly('님'))),
+      h('button', { class: 'btn btn-ghost btn-sm logout-btn', type: 'button', onclick: logout }, tx('로그아웃')),
     );
   }
 
@@ -616,7 +665,7 @@
     const box = h('section', { class: 'account-section push-section' });
     const draw = () => {
       const st = state.push;
-      const kids = [h('h3', { class: 'section-title' }, '알림')];
+      const kids = [h('h3', { class: 'section-title' }, tx('알림'))];
       if (st === 'unsupported' || st === null) {
         kids.push(h('p', { class: 'hint' }, IS_IOS && !STANDALONE
           ? ['아이폰은 Safari 공유 버튼 → ', h('strong', null, '홈 화면에 추가'), '로 앱을 설치한 뒤, 그 앱의 계정 관리에서 알림을 켤 수 있어요.']
@@ -634,7 +683,7 @@
         kids.push(h('div', { class: 'push-row' },
           h('label', { class: 'switch' }, input, h('span', { class: 'switch-track', 'aria-hidden': 'true' }),
             h('span', { class: 'switch-label' }, '하트·댓글·기도제목·주간 리포트 알림')),
-          on ? h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => pushTest(e.currentTarget) }, '테스트 알림') : null));
+          on ? h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => pushTest(e.currentTarget) }, tx('테스트 알림')) : null));
         kids.push(h('p', { class: 'hint' },
           st === 'denied' ? '휴대폰(브라우저) 설정에서 BibleQT 알림이 차단되어 있어요. 설정에서 허용한 뒤 다시 켜 주세요.'
             : on ? '이 기기에서 휴대폰 알림과 앱 아이콘 숫자로 알려 드려요. 기기마다 따로 설정돼요.'
@@ -668,6 +717,7 @@
   }
 
   function afterSignIn(user, message) {
+    if (followUserLang(user)) return;
     resetUserCaches();
     state.user = user;
     renderAccount();
@@ -707,10 +757,10 @@
         checked && 'checked',
         date === state.selected && 'selected',
       ].filter(Boolean).join(' ');
-      let label = `${m}월 ${d}일 ${WEEKDAYS[wd]}요일`;
-      if (date === state.today) label += ', 오늘';
-      if (checked) label += ', QT 완료';
-      else if (hasQt) label += ', 말씀 있음';
+      let label = DICT ? formatDay(date) : `${m}월 ${d}일 ${WEEKDAYS[wd]}요일`;
+      if (date === state.today) label += `, ${tx('오늘')}`;
+      if (checked) label += `, ${tx('QT 완료')}`;
+      else if (hasQt) label += `, ${tx('말씀 있음')}`;
       if (!viewable) label += ', 아직 공개 전';
       else if (guestLocked(date)) label += ', 로그인 후 볼 수 있음';
       grid.append(h('button', {
@@ -728,30 +778,30 @@
     let foot;
     if (state.user && month) {
       foot = h('div', { class: 'cal-stats' },
-        h('div', { class: 'stat' }, h('strong', null, month.completed), '일 완료'),
-        h('div', { class: 'stat' }, h('strong', null, month.streak), '일 연속'));
+        h('div', { class: 'stat' }, h('strong', null, month.completed), tx(month.completed === 1 ? '일 완료#1' : '일 완료')),
+        h('div', { class: 'stat' }, h('strong', null, month.streak), tx(month.streak === 1 ? '일 연속#1' : '일 연속')));
     } else if (!state.user) {
       foot = h('p', { class: 'cal-hint' }, `로그인 전에는 최근 ${state.guestDays}일의 말씀만 볼 수 있어요. 로그인하면 지난 QT 전체를 보고 QT 완료도 기록할 수 있어요.`);
     }
 
     $('#calendar').replaceChildren(
       h('div', { class: 'cal-head' },
-        h('button', { class: 'icon-btn', type: 'button', 'aria-label': '이전 달', onclick: () => loadMonth(addMonths(ym, -1)) }, icon('left')),
-        h('h2', { class: 'cal-title', 'aria-live': 'polite' }, `${y}년 ${m}월`),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': tx('이전 달'), onclick: () => loadMonth(addMonths(ym, -1)) }, icon('left')),
+        h('h2', { class: 'cal-title', 'aria-live': 'polite' }, formatMonth(y, m)),
         h('button', {
           class: 'icon-btn',
           type: 'button',
-          'aria-label': '다음 달',
+          'aria-label': tx('다음 달'),
           disabled: !canView(`${addMonths(ym, 1)}-01`),
           onclick: () => loadMonth(addMonths(ym, 1)),
         }, icon('right'))),
       grid,
       h('div', { class: 'cal-legend', 'aria-hidden': 'true' },
-        h('span', null, h('i', { class: 'cal-dot' }), '말씀 있음'),
-        state.user ? h('span', null, h('i', { class: 'legend-check' }), 'QT 완료') : null),
+        h('span', null, h('i', { class: 'cal-dot' }), tx('말씀 있음')),
+        state.user ? h('span', null, h('i', { class: 'legend-check' }), tx('QT 완료')) : null),
       h('div', { class: 'cal-foot' },
         foot,
-        h('button', { class: 'btn btn-sm', type: 'button', onclick: () => go(state.today) }, '오늘')),
+        h('button', { class: 'btn btn-sm', type: 'button', onclick: () => go(state.today) }, tx('오늘'))),
     );
   }
 
@@ -775,14 +825,14 @@
     const isFuture = date > state.today;
 
     const head = h('div', { class: 'day-head' },
-      h('button', { class: 'icon-btn', type: 'button', 'aria-label': '이전 날', onclick: () => go(addDays(date, -1)) }, icon('left')),
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': tx('이전 날'), onclick: () => go(addDays(date, -1)) }, icon('left')),
       h('div', { class: 'day-title' },
         h('h1', null, formatDay(date)),
-        date === state.today ? h('span', { class: 'badge' }, '오늘') : null),
+        date === state.today ? h('span', { class: 'badge' }, tx('오늘')) : null),
       h('button', {
         class: 'icon-btn',
         type: 'button',
-        'aria-label': '다음 날',
+        'aria-label': tx('다음 날'),
         disabled: !canView(addDays(date, 1)),
         onclick: () => go(addDays(date, 1)),
       }, icon('right')),
@@ -796,7 +846,7 @@
     if (day.error) {
       root.replaceChildren(head, h('section', { class: 'card empty-state' },
         h('p', null, day.error),
-        h('button', { class: 'btn', type: 'button', onclick: () => loadDay(date) }, '다시 시도')));
+        h('button', { class: 'btn', type: 'button', onclick: () => loadDay(date) }, tx('다시 시도'))));
       return;
     }
 
@@ -808,9 +858,9 @@
         h('p', null, `로그인하지 않으면 최근 ${state.guestDays}일(${fm}월 ${fd}일부터 오늘까지)의 말씀만 볼 수 있어요. `
           + '로그인하면 지난 말씀과 해설, 함께 나눈 묵상을 모두 볼 수 있어요.'),
         h('div', { class: 'form-row guest-lock-actions' },
-          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openAuth('login') }, '로그인'),
-          h('button', { class: 'btn', type: 'button', onclick: () => openAuth('register') }, '회원가입'),
-          h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => go(state.today) }, '오늘 말씀 보기'))));
+          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openAuth('login') }, tx('로그인')),
+          h('button', { class: 'btn', type: 'button', onclick: () => openAuth('register') }, tx('회원가입')),
+          h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => go(state.today) }, tx('오늘 말씀 보기')))));
       return;
     }
 
@@ -870,7 +920,7 @@
     const checked = !!day?.checked;
     if (!state.user) {
       return h('button', { class: 'check-btn', type: 'button', 'aria-pressed': 'false', onclick: () => openAuth('login') },
-        h('span', { class: 'box' }, icon('check')), 'QT 완료 체크');
+        h('span', { class: 'box' }, icon('check')), tx('QT 완료 체크'));
     }
     return h('button', {
       class: 'check-btn',
@@ -879,7 +929,7 @@
       disabled: isFuture || !day || !!day.error || state.busy,
       title: isFuture ? '아직 오지 않은 날짜예요' : null,
       onclick: () => toggleCheck(!checked),
-    }, h('span', { class: 'box' }, icon('check')), checked ? 'QT 완료' : 'QT 완료 체크');
+    }, h('span', { class: 'box' }, icon('check')), checked ? tx('QT 완료') : tx('QT 완료 체크'));
   }
 
   /** Non-empty passage lines; indexes match the server's highlight `line`. */
@@ -901,7 +951,7 @@
     const cards = [];
     if (qt.title || qt.reference || qt.passage || qt.youtube_url) {
       cards.push(h('section', { class: 'card', 'aria-label': '말씀 본문' },
-        h('div', { class: 'card-label' }, '말씀'),
+        h('div', { class: 'card-label' }, tx('말씀')),
         qt.title ? h('h2', { class: 'qt-title' }, qt.title) : null,
         qt.reference ? h('p', { class: 'qt-ref' }, qt.reference) : null,
         kbChip(planBook || bookFromReference(qt.reference)),
@@ -910,8 +960,8 @@
     }
     if (qt.commentary) cards.push(commentaryCard(day));
     if (qt.questions?.length) {
-      cards.push(h('section', { class: 'card questions', 'aria-label': '묵상 질문' },
-        h('div', { class: 'card-label' }, '묵상 질문'),
+      cards.push(h('section', { class: 'card questions', 'aria-label': tx('묵상 질문') },
+        h('div', { class: 'card-label' }, tx('묵상 질문')),
         h('ol', { class: 'question-list' }, qt.questions.map((q, i) => h('li', null, questionItem(day, q, i, plan))))));
     }
     return cards;
@@ -939,7 +989,7 @@
 
   function mdImage(src, alt) {
     const img = h('img', { src, alt: alt || '해설 이미지', decoding: 'async', referrerpolicy: 'no-referrer' });
-    const link = h('a', { href: src, target: '_blank', rel: 'noopener noreferrer', class: 'md-img-link', title: '원본 보기' }, img);
+    const link = h('a', { href: src, target: '_blank', rel: 'noopener noreferrer', class: 'md-img-link', title: tx('원본 보기') }, img);
     img.addEventListener('error', () => {
       link.replaceWith(h('a', { href: src, target: '_blank', rel: 'noopener noreferrer', class: 'md-img-broken' }, '이미지를 불러올 수 없어요 (링크 열기)'));
     }, { once: true });
@@ -1040,7 +1090,7 @@
         if (expanded) state.expanded.delete(key); else state.expanded.add(key);
         rerenderView();
       },
-    }, expanded ? '접기' : '더보기', icon(expanded ? 'up' : 'down'));
+    }, expanded ? tx('접기') : tx('더보기'), icon(expanded ? 'up' : 'down'));
     if (!expanded) {
       const measure = () => {
         if (!body.isConnected) return;
@@ -1057,8 +1107,8 @@
         }))).then(() => requestAnimationFrame(measure));
       });
     }
-    return h('section', { class: 'card commentary', 'aria-label': '본문 해설' },
-      h('div', { class: 'card-label' }, '본문 해설'), body, toggle);
+    return h('section', { class: 'card commentary', 'aria-label': tx('본문 해설') },
+      h('div', { class: 'card-label' }, tx('본문 해설')), body, toggle);
   }
 
   function parseYouTube(url) {
@@ -1144,8 +1194,8 @@
       h('span', { class: 'yt-thumb' },
         h('img', { src: `https://i.ytimg.com/vi/${yt.id}/mqdefault.jpg`, alt: '', loading: 'lazy' }),
         h('span', { class: 'yt-play' }, icon('play'))),
-      h('span', { class: 'yt-text' }, h('strong', null, '말씀 듣기'), h('span', null, 'YouTube 영상으로 들어요'))),
-      h('a', { class: 'yt-ext', href: url, target: '_blank', rel: 'noopener', onclick: () => trackYouTube(date, 'open') }, 'YouTube에서 열기'));
+      h('span', { class: 'yt-text' }, h('strong', null, tx('말씀 듣기')), h('span', null, 'YouTube 영상으로 들어요'))),
+      h('a', { class: 'yt-ext', href: url, target: '_blank', rel: 'noopener', onclick: () => trackYouTube(date, 'open') }, tx('YouTube에서 열기')));
   }
 
   /**
@@ -1197,7 +1247,7 @@
         role: 'button',
         tabindex: '0',
         'aria-pressed': String(on),
-        'aria-label': `${ln.verse ? `${ln.verse}절 ` : ''}${on ? '하이라이트 해제' : '하이라이트'}`,
+        'aria-label': `${ln.verse ? `${ln.verse}절 ` : ''}${on ? tx('하이라이트 해제') : tx('하이라이트')}`,
         onclick: () => toggleHighlight(day.date, i, plan),
         onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleHighlight(day.date, i, plan); } },
       }, content);
@@ -1214,7 +1264,7 @@
           if (expanded) state.expanded.delete(`p:${day.date}`); else state.expanded.add(`p:${day.date}`);
           rerenderView();
         },
-      }, expanded ? '접기' : `더보기 (${lines.length - PASSAGE_PREVIEW_LINES}절 더)`, icon(expanded ? 'up' : 'down')) : null,
+      }, expanded ? tx('접기') : `${tx('더보기')} (${lines.length - PASSAGE_PREVIEW_LINES}${koOnly('절 더')})`, icon(expanded ? 'up' : 'down')) : null,
       h('p', { class: 'passage-hint' }, icon('marker'),
         canMark ? '마음에 닿는 구절을 누르면 하이라이트로 모아 두고, 묵상·감사 글에 인용할 수 있어요.' : '로그인하면 구절을 하이라이트해 모아 볼 수 있어요.'));
   }
@@ -1222,12 +1272,12 @@
   /** ctx.plan: the 권별 QT page — notes may be written ahead and count as 권별 QT 완료. */
   function notesCard(day, isFuture, ctx = {}) {
     const card = h('section', { class: 'card', 'aria-label': '나의 묵상과 감사' },
-      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '나의 묵상 · 감사')));
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, tx('나의 묵상 · 감사'))));
 
     if (!state.user) {
       card.append(h('div', { class: 'locked' },
         h('p', null, '로그인하면 이 날의 묵상과 감사를 기록하고, QT 완료를 체크할 수 있어요.'),
-        h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openAuth('login') }, '로그인 / 회원가입')));
+        h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openAuth('login') }, tx('로그인 / 회원가입'))));
       return card;
     }
 
@@ -1263,7 +1313,7 @@
     return h('button', { class: 'question', type: 'button', onclick: () => answerQuestion(day, q, i, plan) },
       num, h('span', { class: 'question-body' },
         h('span', { class: 'question-text' }, q),
-        h('span', { class: 'question-go' }, icon('marker'), '이 질문으로 묵상 쓰기')));
+        h('span', { class: 'question-go' }, icon('marker'), tx('이 질문으로 묵상 쓰기'))));
   }
 
   /** Put the question in the note box (once; typed text stays) with the cursor where its answer goes. */
@@ -1315,7 +1365,7 @@
   function shareSwitch(checked, onChange) {
     const input = h('input', { type: 'checkbox', class: 'switch-input', checked, onchange: (e) => onChange(e.target.checked) });
     return h('label', { class: 'switch' }, input, h('span', { class: 'switch-track', 'aria-hidden': 'true' }),
-      h('span', { class: 'switch-label' }, '다른 사람과 공유'));
+      h('span', { class: 'switch-label' }, tx('다른 사람과 공유')));
   }
 
   /** What sharing does: shown with my name right away, also on 권별 QT passages not yet open as 오늘 QT. */
@@ -1347,7 +1397,7 @@
       value: state.draft,
     });
     const counter = h('span', { class: 'counter' }, counterText(state.draft.length));
-    const submit = h('button', { class: 'btn btn-primary', type: 'submit', disabled: !hasAnswer(state.draft, day) || state.busy }, '기록하기');
+    const submit = h('button', { class: 'btn btn-primary', type: 'submit', disabled: !hasAnswer(state.draft, day) || state.busy }, tx('기록하기'));
     const form = h('form', {
       class: 'note-form',
       onsubmit: async (e) => {
@@ -1460,8 +1510,8 @@
 
   function visibilityBadge(note) {
     if (note.share === 'group') return groupBadge(note);
-    if (!note.is_public) return h('span', { class: 'vis' }, icon('lock'), '나만 보기');
-    return h('span', { class: 'vis vis-public' }, icon('users'), '전체 공유');
+    if (!note.is_public) return h('span', { class: 'vis' }, icon('lock'), tx('나만 보기'));
+    return h('span', { class: 'vis vis-public' }, icon('users'), tx('전체 공유'));
   }
 
   /** Which 공동체 a note went to (on others' notes: the ones I am in too). */
@@ -1484,7 +1534,7 @@
       const hintFor = (v) => shareHintText(v, note.share === 'group' ? groupNames(note.groups) : groupNames());
       const shareHint = h('span', { class: 'share-hint' }, hintFor(share));
       const ta = h('textarea', { 'aria-label': '기록 수정', maxlength: NOTE_MAX, rows: 4, value: note.body });
-      const save = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '저장');
+      const save = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, tx('저장'));
       ta.addEventListener('input', () => { save.disabled = !ta.value.trim(); });
       ta.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); ta.form?.requestSubmit(); }
@@ -1501,7 +1551,7 @@
       }, quoteBar(dayFor(date), ta), ta, h('div', { class: 'form-row' },
         h('div', { class: 'share-row' }, shareSwitch(share !== 'none', (on) => { share = shareLevel(on); shareHint.textContent = hintFor(share); }), shareHint),
         h('div', { class: 'submit-row' },
-          h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { state.editingId = null; rerenderView(); } }, '취소'),
+          h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { state.editingId = null; rerenderView(); } }, tx('취소')),
           save)));
       requestAnimationFrame(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); });
       return h('li', { class: 'note-item' }, meta, form);
@@ -1509,8 +1559,8 @@
 
     meta.append(h('span', { class: 'note-actions' },
       state.user?.is_admin ? shareSelect(note, true) : null,
-      h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => { state.editingId = note.id; rerenderView(); } }, '수정'),
-      h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => deleteNote(note) }, '삭제')));
+      h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => { state.editingId = note.id; rerenderView(); } }, tx('수정')),
+      h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => deleteNote(note) }, tx('삭제'))));
     return h('li', { class: 'note-item' }, meta, h('p', { class: 'note-body' }, note.body),
       note.is_public ? h('div', { class: 'note-foot' }, commentToggle(note)) : null,
       note.is_public ? commentBlock(note) : null);
@@ -1520,8 +1570,8 @@
     const shared = day.shared || [];
     const card = h('section', { class: 'card', 'aria-label': '함께 나누는 묵상과 감사' },
       h('div', { class: 'card-head' },
-        h('h2', { class: 'card-title' }, '함께 나누는 묵상 · 감사'),
-        shared.length ? h('span', { class: 'count-pill' }, `${shared.length}개`) : null));
+        h('h2', { class: 'card-title' }, tx('함께 나누는 묵상 · 감사')),
+        shared.length ? h('span', { class: 'count-pill' }, `${shared.length}${koOnly('개')}`) : null));
     if (!shared.length) {
       card.append(h('p', { class: 'muted' },
         state.user ? '아직 공유된 나눔이 없어요. 기록할 때 "다른 사람과 공유"를 켜면 이곳에 보여요.' : '아직 공유된 나눔이 없어요.'));
@@ -1543,7 +1593,7 @@
         class: 'more-btn',
         type: 'button',
         onclick: () => { state.sharedAll = !state.sharedAll; rerenderView(); },
-      }, state.sharedAll ? '접기' : `나눔 ${shared.length - SHARED_PREVIEW}개 더 보기`, icon(state.sharedAll ? 'up' : 'down')));
+      }, state.sharedAll ? tx('접기') : (DICT ? `${tx('더 보기')} (${shared.length - SHARED_PREVIEW})` : `나눔 ${shared.length - SHARED_PREVIEW}개 더 보기`), icon(state.sharedAll ? 'up' : 'down')));
     }
     return card;
   }
@@ -1575,7 +1625,7 @@
         if (!state.user) { openAuth('login'); return; }
         if (admin) addAdminLike(note, e.currentTarget, on); else toggleLike(note, on);
       },
-    }, icon('heart'), h('span', { class: 'like-num' }, count > 0 ? count : '좋아요'));
+    }, icon('heart'), h('span', { class: 'like-num' }, count > 0 ? count : tx('좋아요')));
   }
 
   /** Admin: every tap is one more heart (no undo). Taps may overlap; the count settles once the last one answers. */
@@ -1664,13 +1714,13 @@
       class: 'comment-btn',
       type: 'button',
       'aria-expanded': String(open),
-      'aria-label': `댓글 ${count}개 ${open ? '접기' : '보기'}`,
+      'aria-label': `댓글 ${count}개 ${open ? tx('접기') : '보기'}`,
       onclick: () => {
         if (open) state.commentsOpen.delete(key); else state.commentsOpen.add(key);
         rerenderView();
         if (!open && state.user) requestAnimationFrame(() => $(`#comment-input-${key}`)?.focus({ preventScroll: true }));
       },
-    }, icon('comment'), h('span', null, count > 0 ? `댓글 ${count}` : '댓글'));
+    }, icon('comment'), h('span', null, count > 0 ? `${tx('댓글')} ${count}` : tx('댓글')));
   }
 
   function commentBlock(note, on = NOTE_COMMENTS) {
@@ -1680,18 +1730,18 @@
     const list = comments.length ? h('ul', { class: 'comment-list' }, comments.map((c) => h('li', { class: 'comment' },
       h('div', { class: 'comment-meta' },
         h('strong', { class: 'comment-author' }, c.author),
-        c.by_author ? h('span', { class: 'comment-writer' }, '작성자') : null,
+        c.by_author ? h('span', { class: 'comment-writer' }, tx('작성자')) : null,
         h('time', { datetime: c.created_at.replace(' ', 'T') }, formatStamp(c.created_at)),
         c.can_delete ? h('button', {
           class: 'btn btn-ghost btn-danger comment-del', type: 'button',
           onclick: () => deleteComment(note, c, on),
-        }, '삭제') : null),
+        }, tx('삭제')) : null),
       h('p', { class: 'comment-body' }, c.body),
       on.likes ? commentLike(c) : null))) : null;
 
     if (!state.user) {
       return h('div', { class: 'comments' }, list,
-        h('button', { class: 'btn btn-sm comment-login', type: 'button', onclick: () => openAuth('login') }, '로그인하고 댓글 쓰기'));
+        h('button', { class: 'btn btn-sm comment-login', type: 'button', onclick: () => openAuth('login') }, tx('로그인하고 댓글 쓰기')));
     }
     const draft = state.commentDrafts[key] || '';
     const ta = h('textarea', {
@@ -1703,7 +1753,7 @@
       rows: 1,
       value: draft,
     });
-    const send = h('button', { class: 'btn btn-primary btn-sm', type: 'submit', disabled: !draft.trim() }, '등록');
+    const send = h('button', { class: 'btn btn-primary btn-sm', type: 'submit', disabled: !draft.trim() }, tx('등록'));
     const form = h('form', {
       class: 'comment-form',
       onsubmit: (e) => {
@@ -1956,14 +2006,14 @@
     const peak = data.reduce((best, d, i) => (d.value > data[best].value ? i : best), 0);
     data.forEach((d, i) => {
       const showTip = () => {
-        tip.replaceChildren(h('strong', null, d.full), ` ${d.value.toLocaleString()}${unit}`);
+        tip.replaceChildren(h('strong', null, d.full), ` ${withUnit(d.value, unit)}`);
         tip.style.left = `${((i + 0.5) / data.length) * 100}%`;
         tip.classList.add('show');
       };
       const col = h('div', {
         class: 'chart-col',
         tabindex: '0',
-        'aria-label': `${d.full} ${d.value}${unit}`,
+        'aria-label': `${d.full} ${withUnit(d.value, unit)}`,
         onmouseenter: showTip,
         onfocus: showTip,
         onmouseleave: () => tip.classList.remove('show'),
@@ -1979,10 +2029,10 @@
       // Anchor ticks on the latest point so the last label never collides.
       data.map((d, i) => h('span', null, ((anchorStart ? i : last - i) % labelEvery === 0) ? d.label : '')));
     const table = h('details', { class: 'chart-table' },
-      h('summary', null, '표로 보기'),
+      h('summary', null, tx('표로 보기')),
       h('div', { class: 'table-scroll' }, h('table', null,
         h('thead', null, h('tr', null, h('th', null, '기간'), h('th', null, title))),
-        h('tbody', null, data.map((d) => h('tr', null, h('td', null, d.full), h('td', null, `${d.value.toLocaleString()}${unit}`)))))));
+        h('tbody', null, data.map((d) => h('tr', null, h('td', null, d.full), h('td', null, withUnit(d.value, unit))))))));
     return h('figure', { class: 'chart' },
       h('figcaption', { class: 'chart-title' }, title),
       plot, axis, table);
@@ -1998,7 +2048,7 @@
   function monthlyCharts(monthly) {
     const data = (key) => monthly.map((m) => {
       const [y, mo] = parts(m.ym);
-      return { label: `${mo}월`, full: `${y}년 ${mo}월`, value: m[key] };
+      return { label: DICT ? DICT.monthsShort[mo - 1] : `${mo}월`, full: formatMonth(y, mo), value: m[key] };
     });
     return h('div', { class: 'chart-grid-2' },
       h('div', { class: 'card' }, barChart({ title: '월별 QT 완료일 (실제 완료한 날)', unit: '일', data: data('checked') })),
@@ -2025,13 +2075,18 @@
     ['유다서', '유'], ['요한계시록', '계'],
   ];
   const TESTAMENTS = [
-    { label: '구약', groups: [['모세오경', 1, 5], ['역사서', 6, 17], ['시가서', 18, 22], ['대선지서', 23, 27], ['소선지서', 28, 39]] },
-    { label: '신약', groups: [['복음서', 40, 43], ['역사서', 44, 44], ['바울서신', 45, 57], ['일반서신', 58, 65], ['예언서', 66, 66]] },
+    { label: tx('구약'), groups: [[tx('모세오경'), 1, 5], [tx('역사서'), 6, 17], [tx('시가서'), 18, 22], [tx('대선지서'), 23, 27], [tx('소선지서'), 28, 39]] },
+    { label: tx('신약'), groups: [[tx('복음서'), 40, 43], [tx('역사서'), 44, 44], [tx('바울서신'), 45, 57], [tx('일반서신'), 58, 65], [tx('예언서'), 66, 66]] },
   ];
   const KB_DRAFT_PREFIX = 'bibleqt:kb-draft:';
   const KB_FIELDS = ['title', 'content'];
 
-  const bookName = (n) => BOOKS[n - 1][0];
+  const bookName = (n) => BOOKS[n - 1][0]; // Korean, as in the passages' references
+  /** A book's name and short name in the chosen language, for headings, lists and badges. */
+  const bookLabel = (n) => (DICT ? DICT.books[n - 1][0] : BOOKS[n - 1][0]);
+  const bookAbbr = (n) => (DICT ? DICT.books[n - 1][1] : BOOKS[n - 1][1]);
+  /** What finds a book in the search box: its Korean and its shown names, without spaces. */
+  const bookSearch = (n) => [...BOOKS[n - 1], bookLabel(n), bookAbbr(n)].map((w) => w.replace(/\s+/g, '').toLowerCase()).join(' ');
   function bookPlace(n) {
     for (const t of TESTAMENTS) {
       for (const [label, from, to] of t.groups) if (n >= from && n <= to) return `${t.label} · ${label}`;
@@ -2099,7 +2154,7 @@
     state.kb.book = book;
     state.kb.post = post;
     if (!state.user) {
-      requireLoginPage('성경 지식', '로그인하면 성경 66권의 배경과 핵심 내용을 정리한 성경 지식을 볼 수 있어요.');
+      requireLoginPage(tx('성경 지식'), '로그인하면 성경 66권의 배경과 핵심 내용을 정리한 성경 지식을 볼 수 있어요.');
       return;
     }
     if (!book) state.kb.query = '';
@@ -2134,10 +2189,10 @@
     const { book, post, error } = state.kb;
     const ready = book ? kbKey(book, post) in state.kb.items : !!state.kb.list;
     if (error && !ready) {
-      pageShell(book ? bookName(book) : '성경 지식', null,
-        book ? h('div', { class: 'kb-nav' }, h('a', { class: 'kb-back', href: post ? `#bible/${book}` : '#bible' }, icon('left'), post ? '최신 글' : '66권 목록')) : null,
+      pageShell(book ? bookLabel(book) : tx('성경 지식'), null,
+        book ? h('div', { class: 'kb-nav' }, h('a', { class: 'kb-back', href: post ? `#bible/${book}` : '#bible' }, icon('left'), post ? tx('최신 글') : tx('66권 목록'))) : null,
         h('section', { class: 'card empty-state' }, h('p', null, error),
-          h('button', { class: 'btn', type: 'button', onclick: () => openBible(book, post) }, '다시 시도')));
+          h('button', { class: 'btn', type: 'button', onclick: () => openBible(book, post) }, tx('다시 시도'))));
       return;
     }
     if (book) renderBibleBook(book, post); else renderBibleIndex();
@@ -2146,21 +2201,20 @@
   function renderBibleIndex() {
     const list = state.kb.list;
     const admin = !!state.user.is_admin;
-    if (!list) { pageShell('성경 지식', '성경 66권의 배경과 핵심 내용', loadingCard()); return; }
+    if (!list) { pageShell(tx('성경 지식'), '성경 66권의 배경과 핵심 내용', loadingCard()); return; }
 
     const tiles = [];
     const tile = (n) => {
       const k = list.get(n);
-      const [name, abbr] = BOOKS[n - 1];
-      const sub = k ? k.latest_title : (admin ? '작성하기' : '준비 중');
+      const sub = k ? k.latest_title : (admin ? '작성하기' : tx('준비 중'));
       const kids = [
-        h('span', { class: 'kb-book-name' }, name, k?.count > 1 ? h('span', { class: 'kb-book-count', 'aria-label': `글 ${k.count}개` }, String(k.count)) : null,
+        h('span', { class: 'kb-book-name' }, bookLabel(n), k?.count > 1 ? h('span', { class: 'kb-book-count', 'aria-label': `글 ${k.count}개` }, String(k.count)) : null,
           kbUnread(n) ? newMark('tile-new') : null),
         h('span', { class: 'kb-book-sub' }, sub)];
       const el = k || admin
         ? h('a', { class: `kb-book${k ? ' ready' : ' empty'}`, href: `#bible/${n}`, title: k ? `최신 글: ${k.latest_title}` : null }, kids)
         : h('div', { class: 'kb-book empty', 'aria-disabled': 'true' }, kids);
-      el.dataset.search = `${name} ${abbr}`;
+      el.dataset.search = bookSearch(n);
       tiles.push(el);
       return el;
     };
@@ -2170,7 +2224,7 @@
       const done = [...list.keys()].filter((n) => n >= first && n <= last).length;
       return h('section', { class: 'card kb-testament' },
         h('div', { class: 'kb-testament-head' },
-          h('h2', null, `${t.label} ${last - first + 1}권`),
+          h('h2', null, `${t.label}${DICT ? ' ·' : ''} ${last - first + 1}${koOnly('권')}`),
           h('span', { class: 'muted small' }, `${done}권 준비됨`)),
         t.groups.map(([label, from, to]) => h('div', { class: 'kb-group' },
           h('h3', null, label),
@@ -2179,7 +2233,7 @@
 
     const noMatch = h('p', { class: 'muted empty-pad', hidden: true }, '찾는 책이 없어요.');
     const filter = (q) => {
-      const term = q.replace(/\s+/g, '');
+      const term = q.replace(/\s+/g, '').toLowerCase();
       let shown = 0;
       for (const el of tiles) {
         const hit = !term || el.dataset.search.split(' ').some((w) => w.includes(term));
@@ -2191,7 +2245,7 @@
       noMatch.hidden = shown > 0;
     };
     const search = h('input', {
-      type: 'search', class: 'kb-search', value: state.kb.query, 'aria-label': '성경 책 찾기',
+      type: 'search', class: 'kb-search', value: state.kb.query, 'aria-label': tx('성경 책 찾기'),
       placeholder: '책 이름으로 찾기 (예: 시편, 롬)', enterkeyhint: 'search',
       oninput: (e) => { state.kb.query = e.target.value; filter(e.target.value); },
     });
@@ -2199,7 +2253,7 @@
     const postCount = [...list.values()].reduce((sum, b) => sum + b.count, 0);
     const subtitle = admin ? `성경 66권 중 ${count}권 · 글 ${postCount}개 · 책을 눌러 새 글을 쓰거나 고칠 수 있어요`
       : (count ? `성경 66권의 배경과 핵심 내용 · ${count}권 · 글 ${postCount}개` : '성경 66권의 배경과 핵심 내용');
-    pageShell('성경 지식', subtitle, search, ...sections, noMatch);
+    pageShell(tx('성경 지식'), subtitle, search, ...sections, noMatch);
     if (state.kb.query) filter(state.kb.query);
   }
 
@@ -2213,25 +2267,25 @@
     let prev = n - 1; while (prev >= 1 && !openable(prev)) prev--;
     let next = n + 1; while (next <= 66 && !openable(next)) next++;
     const nav = h('div', { class: 'kb-nav' },
-      h('a', { class: 'kb-back', href: '#bible' }, icon('left'), '66권 목록'),
+      h('a', { class: 'kb-back', href: '#bible' }, icon('left'), tx('66권 목록')),
       h('span', { class: 'spacer' }),
-      prev >= 1 ? h('a', { class: 'kb-step', href: `#bible/${prev}`, 'aria-label': `이전 책: ${bookName(prev)}` }, icon('left'), bookName(prev)) : null,
-      next <= 66 ? h('a', { class: 'kb-step', href: `#bible/${next}`, 'aria-label': `다음 책: ${bookName(next)}` }, bookName(next), icon('right')) : null);
+      prev >= 1 ? h('a', { class: 'kb-step', href: `#bible/${prev}`, 'aria-label': `이전 책: ${bookName(prev)}` }, icon('left'), bookLabel(prev)) : null,
+      next <= 66 ? h('a', { class: 'kb-step', href: `#bible/${next}`, 'aria-label': `다음 책: ${bookName(next)}` }, bookLabel(next), icon('right')) : null);
 
     const bar = admin && data ? h('div', { class: 'admin-bar' },
       h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => openKbEditor(n, null) }, '새 글 쓰기')) : null;
-    const subtitle = data?.posts.length ? `${bookPlace(n)} · 글 ${data.posts.length}개` : bookPlace(n);
+    const subtitle = data?.posts.length ? `${bookPlace(n)}${DICT ? '' : ` · 글 ${data.posts.length}개`}` : bookPlace(n);
 
-    if (!data) { pageShell(name, bookPlace(n), nav, loadingCard()); return; }
+    if (!data) { pageShell(bookLabel(n), bookPlace(n), nav, loadingCard()); return; }
     const { posts, post } = data;
     if (!post) {
-      pageShell(name, subtitle, nav, bar, h('section', { class: 'card empty-state' },
+      pageShell(bookLabel(n), subtitle, nav, bar, h('section', { class: 'card empty-state' },
         h('p', null, `${name}의 성경 지식은 아직 준비 중이에요.`),
         admin ? h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openKbEditor(n, null) }, '첫 글 쓰기') : null));
       return;
     }
     const latest = posts[0]?.id === post.id;
-    pageShell(name, subtitle, nav, bar, kbArticle(n, post, latest, admin), kbPostList(n, posts, post.id, latest));
+    pageShell(bookLabel(n), subtitle, nav, bar, kbArticle(n, post, latest, admin), kbPostList(n, posts, post.id, latest));
   }
 
   function kbArticle(n, post, latest, admin) {
@@ -2251,7 +2305,7 @@
     const edited = post.updated_at.slice(0, 10) !== post.created_at.slice(0, 10);
     return h('article', { class: 'card kb-article', 'aria-labelledby': `kb-post-${post.id}` },
       h('div', { class: 'kb-post-head' },
-        h('div', { class: 'card-label' }, latest ? '최신 글' : '이전 글'),
+        h('div', { class: 'card-label' }, latest ? tx('최신 글') : tx('이전 글')),
         admin ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openKbEditor(n, post) }, '편집') : null),
       h('h2', { class: 'kb-post-title', id: `kb-post-${post.id}` }, post.title),
       h('p', { class: 'muted small kb-post-date' },
@@ -2265,7 +2319,7 @@
   function kbPostList(n, posts, currentId, latest) {
     const rows = latest ? posts.slice(1) : posts;
     if (!rows.length) return null;
-    return h('section', { class: 'card kb-list', 'aria-label': latest ? '이전 글' : '전체 글' },
+    return h('section', { class: 'card kb-list', 'aria-label': latest ? tx('이전 글') : tx('전체 글') },
       h('div', { class: 'card-label' }, latest ? `이전 글 ${rows.length}개` : `전체 글 ${rows.length}개`),
       h('ul', null, rows.map((p, i) => {
         const current = p.id === currentId;
@@ -2285,7 +2339,7 @@
   /** "YYYY-MM-DD HH:MM:SS" → "2026년 12월 10일" */
   function formatLongDate(stamp) {
     const [y, m, d] = parts(stamp.slice(0, 10));
-    return `${y}년 ${m}월 ${d}일`;
+    return DICT ? DICT.date(d, m, y) : `${y}년 ${m}월 ${d}일`;
   }
 
   function openKbEditor(n, post) {
@@ -2458,14 +2512,14 @@
     if (id) {
       const post = state.guide.posts[id];
       if (!post) {
-        pageShell('이용 안내', null, back, error
+        pageShell(tx('이용 안내'), null, back, error
           ? h('section', { class: 'card empty-state' }, h('p', null, error),
-            h('button', { class: 'btn', type: 'button', onclick: () => openGuide(id) }, '다시 시도'))
+            h('button', { class: 'btn', type: 'button', onclick: () => openGuide(id) }, tx('다시 시도')))
           : loadingCard(), contactCard());
         return;
       }
       const edited = post.updated_at.slice(0, 10) !== post.created_at.slice(0, 10);
-      pageShell('이용 안내', null, back,
+      pageShell(tx('이용 안내'), null, back,
         h('article', { class: 'card kb-article guide-article', 'aria-labelledby': `guide-post-${post.id}` },
           h('div', { class: 'kb-post-head' },
             h('div', { class: 'card-label' }, post.pinned ? '고정 글' : '안내'),
@@ -2483,9 +2537,9 @@
     if (list) body = guideListCard(list, 0);
     else if (error) {
       body = h('section', { class: 'card empty-state' }, h('p', null, error),
-        h('button', { class: 'btn', type: 'button', onclick: () => openGuide(0) }, '다시 시도'));
+        h('button', { class: 'btn', type: 'button', onclick: () => openGuide(0) }, tx('다시 시도')));
     } else body = loadingCard();
-    pageShell('이용 안내', 'BibleQT 사용법과 소식', bar, body, contactCard());
+    pageShell(tx('이용 안내'), 'BibleQT 사용법과 소식', bar, body, contactCard());
   }
 
   /** The board: pinned first, then newest. Under a post, the others with the open one marked. */
@@ -2597,7 +2651,7 @@
     const err = h('p', { class: 'form-error', role: 'alert' });
     const done = h('p', { class: 'contact-done', role: 'status', hidden: true });
     const msg = h('textarea', { name: 'message', id: 'f-contact-message', rows: 5, maxlength: 3000, required: true, placeholder: '궁금한 점이나 불편한 점, 제안을 자유롭게 적어 주세요.' });
-    const send = h('button', { class: 'btn btn-primary', type: 'submit' }, '문의 보내기');
+    const send = h('button', { class: 'btn btn-primary', type: 'submit' }, tx('문의 보내기'));
     const form = h('form', { class: 'form contact-form' },
       h('div', { class: 'contact-row' },
         field('이름 (선택)', h('input', { type: 'text', name: 'name', id: 'f-contact-name', maxlength: 30, value: state.user?.name || '', autocomplete: 'name' })),
@@ -2628,7 +2682,7 @@
       }
     });
     return h('section', { class: 'card contact-card', id: 'contact', 'aria-labelledby': 'contact-title' },
-      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', id: 'contact-title' }, icon('mail'), '문의하기')),
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', id: 'contact-title' }, icon('mail'), tx('문의하기'))),
       h('p', { class: 'muted small' }, `보내 주신 문의는 ${CONTACT_EMAIL}(으)로 전달돼요.`),
       form, done);
   }
@@ -2643,7 +2697,7 @@
     const chapters = ranges.filter((r) => r.from > 0);
     if (!chapters.length) return '';
     const parts = chapters.map((r) => (r.from === r.to ? `${r.from}` : `${r.from}-${r.to}`));
-    return `${parts.join(', ')}장`;
+    return `${parts.join(', ')}${koOnly('장')}`;
   }
 
   /** Group published QT days by book: each book gets its entries sorted by first chapter. */
@@ -2710,7 +2764,7 @@
     state.plan.book = book;
     state.plan.date = date;
     if (!state.user) {
-      requireLoginPage('권별 QT', '로그인하면 성경 각 권을 내 속도에 맞춰 QT하고, 완료를 기록할 수 있어요.');
+      requireLoginPage(tx('권별 QT'), '로그인하면 성경 각 권을 내 속도에 맞춰 QT하고, 완료를 기록할 수 있어요.');
       return;
     }
     if (!book) state.plan.query = '';
@@ -2744,20 +2798,20 @@
     const { book, date, error } = state.plan;
     const ready = state.plan.books && (!date || state.plan.item[date]);
     if (error && !ready) {
-      pageShell(book ? bookName(book) : '권별 QT', null,
-        h('div', { class: 'kb-nav' }, h('a', { class: 'kb-back', href: book ? `#plan/${book}` : '#plan/list' }, icon('left'), book ? '목록으로' : '66권 목록')),
+      pageShell(book ? bookLabel(book) : tx('권별 QT'), null,
+        h('div', { class: 'kb-nav' }, h('a', { class: 'kb-back', href: book ? `#plan/${book}` : '#plan/list' }, icon('left'), book ? tx('목록으로') : tx('66권 목록'))),
         h('section', { class: 'card empty-state' }, h('p', null, error),
-          h('button', { class: 'btn', type: 'button', onclick: () => openPlan(book, date) }, '다시 시도')));
+          h('button', { class: 'btn', type: 'button', onclick: () => openPlan(book, date) }, tx('다시 시도'))));
       return;
     }
-    if (!state.plan.books) { pageShell(book ? bookName(book) : '권별 QT', book ? null : '성경 각 권을 내 속도에 맞춰', loadingCard()); return; }
+    if (!state.plan.books) { pageShell(book ? bookLabel(book) : tx('권별 QT'), book ? null : '성경 각 권을 내 속도에 맞춰', loadingCard()); return; }
     if (date) renderPlanRead(book, date);
     else if (book) renderPlanBook(book);
     else renderPlanIndex();
   }
 
   function renderPlanIndex() {
-    if (!state.plan.books) { pageShell('권별 QT', '성경 각 권을 내 속도에 맞춰', loadingCard()); return; }
+    if (!state.plan.books) { pageShell(tx('권별 QT'), '성경 각 권을 내 속도에 맞춰', loadingCard()); return; }
     const books = state.plan.books;
     const done = state.plan.done;
     const admin = !!state.user.is_admin;
@@ -2767,17 +2821,16 @@
     const tiles = [];
     const tile = (n) => {
       const b = books[n - 1];
-      const [name, abbr] = BOOKS[n - 1];
       const total = b.entries.length;
       const doneHere = b.entries.filter((e) => done[e.date]).length;
-      const sub = total ? (doneHere ? `${doneHere}/${total} 완료` : `${total}개 QT`) : '준비 중';
+      const sub = total ? (doneHere ? `${doneHere}/${total}${koOnly(' 완료')}` : `${total}${koOnly('개')} QT`) : tx('준비 중');
       const kids = [
-        h('span', { class: 'kb-book-name' }, name, doneHere ? h('span', { class: 'plan-book-done', 'aria-label': `${doneHere}개 완료` }, String(doneHere)) : null),
+        h('span', { class: 'kb-book-name' }, bookLabel(n), doneHere ? h('span', { class: 'plan-book-done', 'aria-label': `${doneHere}개 완료` }, String(doneHere)) : null),
         h('span', { class: 'kb-book-sub' }, sub)];
       const el = total || admin
         ? h('a', { class: `kb-book ${total ? 'ready' : 'empty'}${doneHere && doneHere === total ? ' plan-complete' : ''}`, href: `#plan/${n}` }, kids)
         : h('div', { class: 'kb-book empty', 'aria-disabled': 'true' }, kids);
-      el.dataset.search = `${name} ${abbr}`;
+      el.dataset.search = bookSearch(n);
       tiles.push(el);
       return el;
     };
@@ -2787,7 +2840,7 @@
       const withQt = books.slice(first - 1, last).filter((b) => b.entries.length).length;
       return h('section', { class: 'card kb-testament' },
         h('div', { class: 'kb-testament-head' },
-          h('h2', null, `${t.label} ${last - first + 1}권`),
+          h('h2', null, `${t.label}${DICT ? ' ·' : ''} ${last - first + 1}${koOnly('권')}`),
           h('span', { class: 'muted small' }, `${withQt}권 진행 가능`)),
         t.groups.map(([label, from, to]) => h('div', { class: 'kb-group' },
           h('h3', null, label),
@@ -2796,7 +2849,7 @@
 
     const noMatch = h('p', { class: 'muted empty-pad', hidden: true }, '찾는 책이 없어요.');
     const filter = (q) => {
-      const term = q.replace(/\s+/g, '');
+      const term = q.replace(/\s+/g, '').toLowerCase();
       let shown = 0;
       for (const el of tiles) {
         const hit = !term || el.dataset.search.split(' ').some((w) => w.includes(term));
@@ -2808,14 +2861,14 @@
       noMatch.hidden = shown > 0;
     };
     const search = h('input', {
-      type: 'search', class: 'kb-search', value: state.plan.query, 'aria-label': '성경 책 찾기',
+      type: 'search', class: 'kb-search', value: state.plan.query, 'aria-label': tx('성경 책 찾기'),
       placeholder: '책 이름으로 찾기 (예: 창세기, 시)', enterkeyhint: 'search',
       oninput: (e) => { state.plan.query = e.target.value; filter(e.target.value); },
     });
     const subtitle = entryTotal
       ? `올라온 QT ${entryTotal}개 · 완료 ${doneTotal}개 · 책을 눌러 내 속도로 QT하세요`
       : '아직 올라온 QT가 없어요. 오늘 QT에 등록되면 여기 책별로 모여요.';
-    pageShell('권별 QT', subtitle, search, ...sections, noMatch);
+    pageShell(tx('권별 QT'), subtitle, search, ...sections, noMatch);
     if (state.plan.query) filter(state.plan.query);
   }
 
@@ -2828,13 +2881,13 @@
     let prev = n - 1; while (prev >= 1 && !has(prev)) prev--;
     let next = n + 1; while (next <= 66 && !has(next)) next++;
     const nav = h('div', { class: 'kb-nav' },
-      h('a', { class: 'kb-back', href: '#plan/list' }, icon('left'), '66권 목록'),
+      h('a', { class: 'kb-back', href: '#plan/list' }, icon('left'), tx('66권 목록')),
       h('span', { class: 'spacer' }),
-      prev >= 1 ? h('a', { class: 'kb-step', href: `#plan/${prev}`, 'aria-label': `이전 책: ${bookName(prev)}` }, icon('left'), bookName(prev)) : null,
-      next <= 66 ? h('a', { class: 'kb-step', href: `#plan/${next}`, 'aria-label': `다음 책: ${bookName(next)}` }, bookName(next), icon('right')) : null);
+      prev >= 1 ? h('a', { class: 'kb-step', href: `#plan/${prev}`, 'aria-label': `이전 책: ${bookName(prev)}` }, icon('left'), bookLabel(prev)) : null,
+      next <= 66 ? h('a', { class: 'kb-step', href: `#plan/${next}`, 'aria-label': `다음 책: ${bookName(next)}` }, bookLabel(next), icon('right')) : null);
 
     const doneHere = b.entries.filter((e) => done[e.date]).length;
-    const subtitle = b.entries.length ? `${bookPlace(n)} · ${doneHere}/${b.entries.length} 완료` : bookPlace(n);
+    const subtitle = b.entries.length ? `${bookPlace(n)} · ${doneHere}/${b.entries.length}${koOnly(' 완료')}` : bookPlace(n);
 
     const admin = !!state.user.is_admin;
     const adminBar = admin ? h('div', { class: 'admin-bar' },
@@ -2855,10 +2908,10 @@
             h('span', { class: 'plan-row-title' }, e.title || '(제목 없음)'),
             admin ? h('span', { class: `plan-row-open${e.date > state.today ? ' upcoming' : ''}` },
               `${formatDateShort(e.date)} ${e.date > state.today ? '공개 예정' : '공개'}`) : null,
-            isDone ? h('span', { class: 'plan-row-done' }, `완료 ${formatDateShort(done[e.date])}`) : null));
+            isDone ? h('span', { class: 'plan-row-done' }, `${koOnly('완료 ')}${formatDateShort(done[e.date])}`) : null));
         })));
     }
-    pageShell(name, subtitle, nav, adminBar, body);
+    pageShell(bookLabel(n), subtitle, nav, adminBar, body);
   }
 
   function renderPlanRead(n, date) {
@@ -2870,12 +2923,12 @@
     const prev = idx > 0 ? b.entries[idx - 1] : null;
     const next = idx >= 0 && idx < b.entries.length - 1 ? b.entries[idx + 1] : null;
     const nav = h('div', { class: 'kb-nav' },
-      h('a', { class: 'kb-back', href: `#plan/${n}` }, icon('left'), `${name} 목록`),
+      h('a', { class: 'kb-back', href: `#plan/${n}` }, icon('left'), `${bookLabel(n)}${koOnly(' 목록')}`),
       h('span', { class: 'spacer' }),
-      prev ? h('a', { class: 'kb-step', href: `#plan/${n}/${prev.date}`, 'aria-label': `이전: ${prev.label}` }, icon('left'), prev.label || '이전') : null,
-      next ? h('a', { class: 'kb-step', href: `#plan/${n}/${next.date}`, 'aria-label': `다음: ${next.label}` }, next.label || '다음', icon('right')) : null);
+      prev ? h('a', { class: 'kb-step', href: `#plan/${n}/${prev.date}`, 'aria-label': `이전: ${prev.label}` }, icon('left'), prev.label || tx('이전')) : null,
+      next ? h('a', { class: 'kb-step', href: `#plan/${n}/${next.date}`, 'aria-label': `다음: ${next.label}` }, next.label || tx('다음'), icon('right')) : null);
 
-    if (!day) { pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, loadingCard()); return; }
+    if (!day) { pageShell(entry?.label ? `${bookLabel(n)} ${entry.label}` : bookLabel(n), bookPlace(n), nav, loadingCard()); return; }
     const isDone = !!state.plan.done[date];
     const completeBar = h('section', { class: `card plan-complete-bar${isDone ? ' is-done' : ''}` },
       h('div', { class: 'plan-complete-text' },
@@ -2884,7 +2937,7 @@
       h('button', {
         class: `btn ${isDone ? '' : 'btn-primary'}`, type: 'button',
         onclick: () => togglePlanCheck(n, date, !isDone),
-      }, isDone ? '완료 취소' : '권별 QT 완료'));
+      }, isDone ? tx('완료 취소') : tx('권별 QT 완료')));
 
     const upcoming = date > state.today;
     // Opening rolls around the world from UTC+14: once it has begun anywhere, the date is fixed.
@@ -2897,7 +2950,7 @@
       movable ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtMove(n, date) }, '공개일 변경') : null,
       h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, '말씀·해설 편집')) : null;
 
-    pageShell(entry?.label ? `${name} ${entry.label}` : name, bookPlace(n), nav, adminBar, ...qtCards(day, { plan: true, planBook: n }),
+    pageShell(entry?.label ? `${bookLabel(n)} ${entry.label}` : bookLabel(n), bookPlace(n), nav, adminBar, ...qtCards(day, { plan: true, planBook: n }),
       completeBar, notesCard(day, false, { plan: true }), sharedCard(day));
   }
 
@@ -2963,12 +3016,12 @@
   function requireLoginPage(title, message = '로그인하면 나의 QT 기록과 하이라이트를 모아 볼 수 있어요.') {
     pageShell(title, null, h('section', { class: 'card locked' },
       h('p', null, message),
-      h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openAuth('login') }, '로그인 / 회원가입')));
+      h('button', { class: 'btn btn-primary', type: 'button', onclick: () => openAuth('login') }, tx('로그인 / 회원가입'))));
   }
 
   async function openMe(tab) {
     state.me.tab = tab;
-    if (!state.user) { requireLoginPage('내 기록'); return; }
+    if (!state.user) { requireLoginPage(tx('내 기록')); return; }
     renderMe();
     try {
       if (tab === 'stats' && !state.me.stats) state.me.stats = await api('my_stats');
@@ -3054,7 +3107,7 @@
     if (state.view !== 'me' || !state.user) return;
     const tab = state.me.tab;
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '내 기록 메뉴' },
-      [['stats', '통계', '#me'], ['awards', 'Awards', '#me/awards'], ['books', '성경 읽기', '#me/books'], ['notes', '묵상·감사 기록', '#me/notes'], ['comments', '받은 댓글', '#me/comments'], ['highlights', '하이라이트', '#me/highlights'], ['inbox', '메시지 수신함', '#me/inbox']]
+      [['stats', tx('통계'), '#me'], ['awards', tx('Awards'), '#me/awards'], ['books', tx('성경 읽기'), '#me/books'], ['notes', tx('묵상·감사 기록'), '#me/notes'], ['comments', tx('받은 댓글'), '#me/comments'], ['highlights', tx('하이라이트#n'), '#me/highlights'], ['inbox', tx('메시지 수신함'), '#me/inbox']]
         .map(([k, label, href]) => h('a', { href, class: tab === k ? 'active' : null, 'aria-current': tab === k ? 'page' : null }, label,
           k === 'comments' && state.newComments ? h('span', { class: 'new-mark tab-count', 'aria-label': `새 댓글 ${state.newComments}개` }, String(state.newComments)) : null,
           k === 'notes' && state.newLikes ? h('span', { class: 'new-mark tab-count', 'aria-label': `새 하트 ${state.newLikes}개` }, String(state.newLikes)) : null,
@@ -3063,7 +3116,7 @@
     let body;
     if (state.me.error) {
       body = h('section', { class: 'card empty-state' }, h('p', null, state.me.error),
-        h('button', { class: 'btn', type: 'button', onclick: () => openMe(tab) }, '다시 시도'));
+        h('button', { class: 'btn', type: 'button', onclick: () => openMe(tab) }, tx('다시 시도')));
     } else if (tab === 'stats') {
       body = state.me.stats ? meStats(state.me.stats) : loadingCard();
     } else if (tab === 'awards') {
@@ -3082,15 +3135,15 @@
       body = state.me.highlights ? meHighlights() : loadingCard();
     }
     const account = h('div', { class: 'me-account' },
-      h('div', { class: 'who' }, icon('user'), h('span', null, h('strong', null, state.user.name), '님', h('span', { class: 'email' }, ` · ${state.user.email}`))),
+      h('div', { class: 'who' }, icon('user'), h('span', null, h('strong', null, state.user.name), koOnly('님'), h('span', { class: 'email' }, ` · ${state.user.email}`))),
       h('button', {
         class: `btn btn-sm${state.mustChangePassword ? ' needs-attention' : ''}`, type: 'button',
         // Name, email or password may change in the dialog: redraw this header when it closes.
         onclick: () => { openAccount(); $('#account-dialog').addEventListener('close', () => renderMe(), { once: true }); },
-      }, state.mustChangePassword ? '비밀번호 바꾸기' : '계정 관리'),
-      h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: logout }, '로그아웃'));
+      }, state.mustChangePassword ? tx('비밀번호 바꾸기') : tx('계정 관리')),
+      h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: logout }, tx('로그아웃')));
     const groups = myGroupsCard();
-    pageShell('내 기록', `${state.user.name}님의 QT 여정`, account,
+    pageShell(tx('내 기록'), `${state.user.name}님의 QT 여정`, account,
       h('div', { class: `me-layout${groups ? ' has-groups' : ''}` }, groups, h('div', { class: 'me-main' }, scrollTabs(tabs), body)));
   }
 
@@ -3099,7 +3152,7 @@
     const groups = myGroups();
     if (!groups.length) return null;
     return h('aside', { class: 'card my-groups', 'aria-labelledby': 'my-groups-title' },
-      h('h2', { id: 'my-groups-title' }, '내 공동체 기도 방'),
+      h('h2', { id: 'my-groups-title' }, tx('내 공동체 기도 방')),
       h('ul', null, groups.map((g) => {
         const on = state.me.tab === 'prayers' && state.me.prayers.gid === g.id;
         return h('li', null, h('a', { href: `#me/prayers/${g.id}`, class: on ? 'active' : null, 'aria-current': on ? 'page' : null },
@@ -3108,7 +3161,7 @@
   }
 
   // ---------- 내 기록 > 공동체 기도제목 ----------
-  const PRAYER_FILTERS = [['', '전체', 'all'], ['open', '기도 중', 'open'], ['answered', '응답됨', 'answered']];
+  const PRAYER_FILTERS = [['', tx('전체'), 'all'], ['open', tx('기도 중'), 'open'], ['answered', tx('응답됨'), 'answered']];
   const PRAYER_LIKES = { route: 'prayer_like', key: (p) => `prayer:${p.id}`, what: (p) => `${p.author}님의 기도제목`, refresh: () => rerenderView() };
   const PRAYER_COMMENTS = {
     key: (p) => `prayer-${p.id}`,
@@ -3143,7 +3196,7 @@
   function mePrayers() {
     const p = state.me.prayers;
     const count = h('span', { class: 'counter' }, counterText(p.draft.length));
-    const send = h('button', { class: 'btn btn-primary', type: 'submit', disabled: !p.draft.trim() }, '올리기');
+    const send = h('button', { class: 'btn btn-primary', type: 'submit', disabled: !p.draft.trim() }, DICT ? tx('등록') : '올리기');
     const ta = h('textarea', {
       id: 'prayer-input', rows: 3, maxlength: NOTE_MAX, value: p.draft,
       'aria-label': `${p.name} 기도제목`, placeholder: '함께 기도할 제목을 적어 주세요.',
@@ -3185,7 +3238,7 @@
       p.more ? h('button', {
         class: 'more-btn', type: 'button',
         onclick: () => withBusy(async () => { await loadPrayers(true); rerenderView(); }),
-      }, '더 보기', icon('down')) : null);
+      }, tx('더 보기'), icon('down')) : null);
   }
 
   function prayerItem(prayer) {
@@ -3199,13 +3252,13 @@
     });
     const meta = h('div', { class: 'note-meta' },
       h('span', { class: 'author' }, prayer.author),
-      prayer.answered_at ? h('span', { class: 'prayer-state answered' }, icon('check'), `응답됨 ${formatStamp(prayer.answered_at).split(' ')[0]}`)
-        : h('span', { class: 'prayer-state' }, '기도 중'),
+      prayer.answered_at ? h('span', { class: 'prayer-state answered' }, icon('check'), `${tx('응답됨')} ${formatStamp(prayer.answered_at).replace(/,? \d\d:\d\d$/, '')}`)
+        : h('span', { class: 'prayer-state' }, tx('기도 중')),
       h('time', { datetime: prayer.created_at.replace(' ', 'T') }, formatStamp(prayer.created_at)),
       prayer.edited ? h('span', null, '(수정됨)') : null);
 
     if (p.edit?.id === prayer.id) {
-      const save = h('button', { class: 'btn btn-primary btn-sm', type: 'submit', disabled: !p.edit.body.trim() }, '저장');
+      const save = h('button', { class: 'btn btn-primary btn-sm', type: 'submit', disabled: !p.edit.body.trim() }, tx('저장'));
       const ta = h('textarea', {
         'aria-label': '기도제목 수정', maxlength: NOTE_MAX, rows: 4, value: p.edit.body,
         oninput: () => { p.edit.body = ta.value; save.disabled = !ta.value.trim(); },
@@ -3215,12 +3268,12 @@
         class: 'note-edit',
         onsubmit: (e) => { e.preventDefault(); if (ta.value.trim()) change('prayer_save', { body: ta.value.trim() }, '수정했어요.'); },
       }, ta, h('div', { class: 'form-row' }, h('div', { class: 'submit-row' },
-        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { p.edit = null; rerenderView(); } }, '취소'), save))));
+        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { p.edit = null; rerenderView(); } }, tx('취소')), save))));
     }
 
     if (prayer.can_delete) {
       meta.append(h('span', { class: 'note-actions' },
-        prayer.mine ? h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => { p.edit = { id: prayer.id, body: prayer.body }; rerenderView(); } }, '수정') : null,
+        prayer.mine ? h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => { p.edit = { id: prayer.id, body: prayer.body }; rerenderView(); } }, tx('수정')) : null,
         h('button', {
           class: 'btn btn-ghost btn-danger', type: 'button',
           onclick: () => {
@@ -3233,7 +3286,7 @@
               toast('삭제했어요.');
             });
           },
-        }, '삭제')));
+        }, tx('삭제'))));
     }
     const hearts = !prayer.mine ? likeButton(prayer, PRAYER_LIKES)
       : prayer.like_count ? h('span', { class: 'like-static', 'aria-label': `하트 ${prayer.like_count}개` }, icon('heart'), prayer.like_count) : null;
@@ -3243,7 +3296,7 @@
         prayer.mine ? h('button', {
           class: 'comment-btn prayer-answer', type: 'button',
           onclick: () => change('prayer_answered', { answered: !prayer.answered_at }, prayer.answered_at ? '기도 중으로 바꿨어요.' : '기도가 응답되었어요. 감사해요!'),
-        }, prayer.answered_at ? null : icon('check'), prayer.answered_at ? '기도 중으로 되돌리기' : '응답받았어요') : null),
+        }, prayer.answered_at ? null : icon('check'), prayer.answered_at ? tx('기도 중으로 되돌리기') : tx('응답받았어요')) : null),
       commentBlock(prayer, PRAYER_COMMENTS));
   }
 
@@ -3254,13 +3307,13 @@
     const t = s.totals;
     return h('div', { class: 'stack' },
       statTiles([
-        ['QT 완료', `${t.checked_days.toLocaleString()}일`, `말씀 ${t.checked_qts.toLocaleString()}편`],
-        ['현재 연속', `${s.streak}일`, s.streak ? '오늘도 이어가요' : null],
-        ['최장 연속', `${s.longest_streak}일`],
-        ['묵상', t.meditation],
-        ['감사', t.thanks],
-        ['공유한 나눔', t.shared],
-        ['하이라이트', t.highlights],
+        [tx('QT 완료'), dayCount(t.checked_days), `말씀 ${t.checked_qts.toLocaleString()}편`],
+        [tx('현재 연속'), dayCount(s.streak), s.streak ? '오늘도 이어가요' : null],
+        [tx('최장 연속'), dayCount(s.longest_streak)],
+        [tx('묵상#n'), t.meditation],
+        [tx('감사'), t.thanks],
+        [tx('공유한 나눔'), t.shared],
+        [tx('하이라이트#n'), t.highlights],
       ]),
       monthlyCharts(s.monthly));
   }
@@ -3382,7 +3435,7 @@
             h('p', { class: 'muted' }, b.total > 1 ? `전체 ${b.total}장을 모두 QT했어요.` : '한 장을 모두 QT했어요.'));
         }),
         h('div', { class: 'done-actions' },
-          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => dlg.close() }, '확인'),
+          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => dlg.close() }, tx('확인')),
           h('a', { class: 'btn btn-ghost', href: '#me/books', onclick: () => dlg.close() }, '성경 읽기 기록 보기'))),
       canvas);
     dlg.showModal();
@@ -3461,7 +3514,7 @@
         c.lines(state.user.name).map((line) => h('p', { class: 'share-cheer-line' }, line)),
         h('p', { class: 'share-cheer-verse' }, c.verse, h('small', null, c.ref)),
         h('div', { class: 'done-actions' },
-          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => dlg.close() }, '확인'),
+          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => dlg.close() }, tx('확인')),
           h('a', { class: 'btn btn-ghost', href: c.link[0], onclick: () => dlg.close() }, c.link[1]))),
       canvas);
     dlg.showModal();
@@ -3590,6 +3643,8 @@
     return span;
   }
 
+  const timesRead = (n) => (DICT ? `${n}×` : `${n}회`);
+
   function meBooks(data) {
     const books = bookProgress(data.days);
     const sel = state.me.bookSel;
@@ -3599,12 +3654,13 @@
     const counted = books.reduce((n, b) => n + b.days.length, 0);
 
     const badge = (b) => {
-      const [name, abbr] = BOOKS[b.n - 1];
+      const name = bookLabel(b.n);
+      const abbr = bookAbbr(b.n);
       const status = b.reads
-        ? `완독 ${b.reads}회${b.round ? ` · ${b.round}/${b.total}장` : ''}`
-        : (b.reached ? `${b.reached}/${b.total}장` : '아직 없음');
+        ? `${tx('완독')} ${timesRead(b.reads)}${b.round ? ` · ${b.round}/${b.total}${koOnly('장')}` : ''}`
+        : (b.reached ? `${b.reached}/${b.total}${koOnly('장')}` : koOnly('아직 없음') || '–');
       const art = b.reads
-        ? h('span', { class: 'book-medal-wrap' }, medal(READ_TIERS[Math.min(b.reads, 3)], abbr, b.reads > 1 ? `×${b.reads}` : '완독', { size: 'sm' }),
+        ? h('span', { class: 'book-medal-wrap' }, medal(READ_TIERS[Math.min(b.reads, 3)], abbr, b.reads > 1 ? `×${b.reads}` : tx('완독#m'), { size: 'sm' }),
           b.round ? progressRing(b.round, b.total, '') : null)
         : progressRing(b.reached, b.total, abbr);
       return h('li', null, h('button', {
@@ -3622,8 +3678,8 @@
       const part = books.slice(first - 1, last);
       return h('section', { class: 'card' },
         h('div', { class: 'card-head' },
-          h('h2', { class: 'card-title' }, `${t.label} ${part.length}권`),
-          h('span', { class: 'count-pill' }, `완독 ${part.filter((b) => b.reads).length}권`)),
+          h('h2', { class: 'card-title' }, `${t.label}${DICT ? ' ·' : ''} ${part.length}${koOnly('권')}`),
+          h('span', { class: 'count-pill' }, `${tx('완독')} ${part.filter((b) => b.reads).length}${koOnly('권')}`)),
         t.groups.map(([label, from, to]) => h('div', { class: 'kb-group' },
           h('h3', null, label),
           h('ul', { class: 'book-badges' }, books.slice(from - 1, to).map(badge)))));
@@ -3635,7 +3691,7 @@
         ['완독한 책', `${doneBooks}권`, '모든 장을 QT로 완료'],
         ['도달한 장', `${reached.toLocaleString()}장`, `성경 ${TOTAL_CHAPTERS.toLocaleString()}장 중 ${Math.floor((reached / TOTAL_CHAPTERS) * 1000) / 10}%`],
         ['QT한 책', `${touched}권`, '66권 중'],
-        ['권별 QT', `${counted.toLocaleString()}일`, '본문 범위가 있는 완료일'],
+        [tx('권별 QT'), dayCount(counted), '본문 범위가 있는 완료일'],
       ]),
       sel ? bookDetail(books[sel - 1]) : null,
       h('p', { class: 'muted small books-help' },
@@ -3645,18 +3701,18 @@
   }
 
   function bookDetail(b) {
-    const [name] = BOOKS[b.n - 1];
+    const name = bookLabel(b.n);
     const level = (c) => (c === 0 ? 0 : Math.min(3, c)); // 0 none · 1 once · 2 twice · 3 three+ times
     const recent = b.days.slice(-5).reverse();
     return h('section', { class: 'card book-detail', id: 'book-detail', 'aria-label': `${name} 장별 기록` },
       h('div', { class: 'card-head' },
         h('h2', { class: 'card-title' }, name),
-        h('button', { class: 'icon-btn', type: 'button', 'aria-label': '닫기', onclick: () => { state.me.bookSel = 0; renderMe(); } }, icon('close'))),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': tx('닫기'), onclick: () => { state.me.bookSel = 0; renderMe(); } }, icon('close'))),
       statTiles([
-        ['완독', `${b.reads}회`],
+        [tx('완독'), timesRead(b.reads)],
         ['도달한 장', `${b.reached}/${b.total}장`],
         [b.reads ? `${b.reads + 1}회차 진행` : '1회차 진행', `${b.round}/${b.total}장`],
-        ['QT', `${b.days.length}일`],
+        ['QT', dayCount(b.days.length)],
       ]),
       h('div', { class: 'chapter-grid', role: 'list', 'aria-label': '장별 QT 횟수' },
         b.counts.slice(1).map((c, i) => h('span', {
@@ -3719,9 +3775,9 @@
     const earnedTotal = a.streak_badges.reduce((n, b) => n + b.count, 0) + a.months.length + a.years.length;
     return h('div', { class: 'stack' },
       statTiles([
-        ['받은 배지', `${earnedTotal.toLocaleString()}개`],
-        ['현재 연속', `${a.streak.current}일`],
-        ['최장 연속', `${a.streak.longest}일`],
+        [tx('받은 배지'), `${earnedTotal.toLocaleString()}${koOnly('개')}`],
+        [tx('현재 연속'), dayCount(a.streak.current)],
+        [tx('최장 연속'), dayCount(a.streak.longest)],
         ['개근한 달', `${a.months.length}개월`],
       ]),
       h('section', { class: 'card' },
@@ -3741,7 +3797,7 @@
 
   function meNotes() {
     const filter = h('div', { class: 'seg', role: 'group', 'aria-label': '종류 필터' },
-      [['', '전체'], ['meditation', '묵상'], ['thanks', '감사']].map(([k, label]) => h('button', {
+      [['', tx('전체')], ['meditation', tx('묵상')], ['thanks', tx('감사')]].map(([k, label]) => h('button', {
         type: 'button',
         'aria-pressed': String(state.me.notesKind === k),
         onclick: async () => {
@@ -3763,8 +3819,8 @@
     const exportBar = notes.length ? h('div', { class: 'export-bar' },
       h('span', { class: 'muted small' }, `${kindLabel} 기록 전체를 파일로 받기`),
       h('div', { class: 'export-actions' },
-        h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => downloadNotes('xlsx', e.currentTarget) }, icon('download'), '엑셀 (.xlsx)'),
-        h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => downloadNotes('docx', e.currentTarget) }, icon('download'), '워드 (.docx)'))) : null;
+        h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => downloadNotes('xlsx', e.currentTarget) }, icon('download'), tx('엑셀 (.xlsx)')),
+        h('button', { class: 'btn btn-sm', type: 'button', onclick: (e) => downloadNotes('docx', e.currentTarget) }, icon('download'), tx('워드 (.docx)')))) : null;
 
     let footer = null;
     if (notes.length && phone) {
@@ -3798,7 +3854,7 @@
     const total = state.me.notesTotal;
     return h('div', { class: 'stack' }, reactedCard(), h('section', { class: 'card', id: 'notes-card' },
       h('div', { class: 'card-head' },
-        h('h2', { class: 'card-title' }, '묵상·감사 기록', total ? h('span', { class: 'muted small notes-total' }, `${total.toLocaleString()}개`) : null),
+        h('h2', { class: 'card-title' }, tx('묵상·감사 기록'), total ? h('span', { class: 'muted small notes-total' }, `${total.toLocaleString()}${koOnly('개')}`) : null),
         filter),
       exportBar,
       cards,
@@ -3808,11 +3864,11 @@
   /** One 묵상·감사 as a card. In the web grid a long one is cut short, with 더 보기. */
   function noteCard(n, clamp) {
     const body = h('p', { class: `note-body note-card-body${clamp ? ' clamped' : ''}` }, n.body);
-    const more = clamp ? h('button', { class: 'note-card-more', type: 'button', hidden: true }, '더 보기') : null;
+    const more = clamp ? h('button', { class: 'note-card-more', type: 'button', hidden: true }, tx('더 보기')) : null;
     if (more) {
       more.addEventListener('click', () => {
         const open = body.classList.toggle('clamped');
-        more.textContent = open ? '더 보기' : '접기';
+        more.textContent = open ? tx('더 보기') : tx('접기');
       });
       requestAnimationFrame(() => { if (body.scrollHeight > body.clientHeight + 2) more.hidden = false; });
     }
@@ -3951,7 +4007,7 @@
         h('time', { class: 'muted small inbox-time', datetime: m.at.replace(' ', 'T') }, formatStamp(m.at))))))
       : h('p', { class: 'muted empty-pad' }, '아직 받은 메시지가 없어요. 공지와 주간 묵상 리포트가 이곳에 차곡차곡 쌓여요.');
     return h('section', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '메시지 수신함')),
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, tx('메시지 수신함'))),
       h('p', { class: 'muted small received-intro' }, '공지와 매주 일요일 아침에 받은 주간 묵상 리포트예요. 누르면 전체 내용을 볼 수 있어요.'),
       list);
   }
@@ -3974,7 +4030,7 @@
       h('p', { class: 'comment-body' }, c.body))))
       : h('p', { class: 'muted empty-pad' }, '아직 받은 댓글이 없어요. 묵상·감사를 "공유"로 남기면 다른 회원들이 댓글로 마음을 나눌 수 있어요.');
     return h('section', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '받은 댓글')),
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, tx('받은 댓글'))),
       h('p', { class: 'muted small received-intro' }, '내가 공유한 나눔에 달린 댓글이에요. 누르면 그 나눔으로 가서 답글을 달 수 있어요.'),
       list,
       state.me.commentsMore ? moreButton(async () => { await loadMyComments(false); renderMe(); }) : null);
@@ -4028,7 +4084,7 @@
     const exportBar = hls.length ? h('div', { class: 'export-bar' },
       h('span', { class: 'muted small' }, '하이라이트한 구절 전체를 파일로 받기'),
       h('div', { class: 'export-actions' },
-        [['xlsx', '엑셀 (.xlsx)'], ['docx', '워드 (.docx)']].map(([format, label]) => h('button', {
+        [['xlsx', tx('엑셀 (.xlsx)')], ['docx', tx('워드 (.docx)')]].map(([format, label]) => h('button', {
           class: 'btn btn-sm',
           type: 'button',
           onclick: (e) => downloadFile('export_highlights', { format }, e.currentTarget, `BibleQT_하이라이트.${format}`),
@@ -4057,7 +4113,7 @@
     const total = state.me.hlTotal;
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' },
-        h('h2', { class: 'card-title' }, '내 하이라이트', total ? h('span', { class: 'muted small notes-total' }, `${total.toLocaleString()}개`) : null)),
+        h('h2', { class: 'card-title' }, DICT ? tx('하이라이트#n') : '내 하이라이트', total ? h('span', { class: 'muted small notes-total' }, `${total.toLocaleString()}${koOnly('개')}`) : null)),
       exportBar,
       cards,
       footer);
@@ -4070,7 +4126,7 @@
       h('div', { class: 'hl-card-head' },
         h('a', { class: 'hl-card-ref', href }, icon('marker'), verseLabel(hl.reference, hl.verse) || formatDay(hl.date)),
         h('button', {
-          class: 'hl-card-del', type: 'button', title: '삭제', 'aria-label': `${verseLabel(hl.reference, hl.verse)} 하이라이트 삭제`,
+          class: 'hl-card-del', type: 'button', title: tx('삭제'), 'aria-label': `${verseLabel(hl.reference, hl.verse)} 하이라이트 삭제`,
           onclick: () => deleteHighlight(hl),
         }, icon('close'))),
       h('blockquote', { class: 'hl-card-text' }, h('span', { class: 'hl-mark' }, hl.text)),
@@ -4087,7 +4143,7 @@
         btn.disabled = true;
         try { await load(); } catch (e) { toast(e.message); btn.disabled = false; }
       },
-    }, '더 보기');
+    }, tx('더 보기'));
     return btn;
   }
 
@@ -4771,7 +4827,7 @@
           h('div', { class: 'card' }, barChart({
             title: '월별 접속일',
             unit: '일',
-            data: s.visit_months.map((m) => { const [y, mo] = parts(m.ym); return { label: `${mo}월`, full: `${y}년 ${mo}월`, value: m.days }; }),
+            data: s.visit_months.map((m) => { const [y, mo] = parts(m.ym); return { label: DICT ? DICT.monthsShort[mo - 1] : `${mo}월`, full: formatMonth(y, mo), value: m.days }; }),
           })),
           monthlyCharts(s.monthly)));
     } catch (e) {
@@ -4791,7 +4847,7 @@
   }
 
   function closeButton(dlg) {
-    return h('button', { class: 'icon-btn', type: 'button', 'aria-label': '닫기', onclick: () => dlg.close() }, icon('close'));
+    return h('button', { class: 'icon-btn', type: 'button', 'aria-label': tx('닫기'), onclick: () => dlg.close() }, icon('close'));
   }
 
   function openAuth(mode, prefillEmail = '') {
@@ -4800,7 +4856,7 @@
       if (mode === 'forgot') { renderForgot(); return; }
       const isLogin = mode === 'login';
       const err = h('p', { class: 'form-error', role: 'alert' });
-      const submit = h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, isLogin ? '로그인' : '가입하기');
+      const submit = h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, isLogin ? tx('로그인') : tx('가입하기'));
       const form = h('form', {
         class: 'form',
         onsubmit: async (e) => {
@@ -4823,10 +4879,10 @@
           }
         },
       },
-      isLogin ? null : field('이름', h('input', { type: 'text', name: 'name', autocomplete: 'nickname', maxlength: 30, required: true }),
+      isLogin ? null : field(tx('이름'), h('input', { type: 'text', name: 'name', autocomplete: 'nickname', maxlength: 30, required: true }),
         '나눔을 공유하면 이 이름이 함께 보여요.'),
-      field('이메일', h('input', { type: 'email', name: 'email', autocomplete: 'email', inputmode: 'email', required: true, value: prefillEmail || null })),
-      field('비밀번호', h('input', {
+      field(tx('이메일'), h('input', { type: 'email', name: 'email', autocomplete: 'email', inputmode: 'email', required: true, value: prefillEmail || null })),
+      field(tx('비밀번호'), h('input', {
         type: 'password',
         name: 'password',
         autocomplete: isLogin ? 'current-password' : 'new-password',
@@ -4839,7 +4895,7 @@
         class: 'link-btn',
         type: 'button',
         onclick: () => { prefillEmail = form.elements.email.value.trim(); mode = 'forgot'; render(); },
-      }, '비밀번호를 잊으셨나요?')) : null);
+      }, tx('비밀번호를 잊으셨나요?'))) : null);
 
       const tab = (m, label) => h('button', {
         type: 'button',
@@ -4848,10 +4904,10 @@
         onclick: () => { mode = m; render(); },
       }, label);
 
-      dlg.setAttribute('aria-label', isLogin ? '로그인' : '회원가입');
+      dlg.setAttribute('aria-label', isLogin ? tx('로그인') : tx('회원가입'));
       dlg.replaceChildren(h('div', { class: 'dialog-body' },
         h('div', { class: 'dialog-head' },
-          h('div', { class: 'tabs', role: 'tablist' }, tab('login', '로그인'), tab('register', '회원가입')),
+          h('div', { class: 'tabs', role: 'tablist' }, tab('login', tx('로그인')), tab('register', tx('회원가입'))),
           closeButton(dlg)),
         form));
       requestAnimationFrame(() => (prefillEmail && isLogin ? form.elements.password : form.querySelector('input'))?.focus());
@@ -4861,10 +4917,10 @@
     const renderForgot = () => {
       const err = h('p', { class: 'form-error', role: 'alert' });
       const emailInput = h('input', { type: 'email', name: 'email', autocomplete: 'email', inputmode: 'email', required: true, value: prefillEmail || null });
-      const submit = h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, '임시 비밀번호 받기');
+      const submit = h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, tx('임시 비밀번호 받기'));
       const back = h('p', { class: 'small form-foot' }, h('button', {
         class: 'link-btn', type: 'button', onclick: () => { mode = 'login'; render(); },
-      }, '로그인으로 돌아가기'));
+      }, tx('로그인으로 돌아가기')));
       const body = h('div', { class: 'dialog-body' });
       const form = h('form', {
         class: 'form',
@@ -4891,7 +4947,7 @@
         },
       },
       h('p', { class: 'muted small' }, '가입할 때 입력한 이메일을 적어 주세요. 그 주소로 임시 비밀번호를 보내 드려요. 메일이 오지 않으면 스팸함을 확인해 주세요.'),
-      field('이메일', emailInput),
+      field(tx('이메일'), emailInput),
       err, submit, back);
       body.append(
         h('div', { class: 'dialog-head' }, h('h2', null, '비밀번호 찾기'), closeButton(dlg)),
@@ -4975,7 +5031,7 @@
       hint.textContent = `${level === 'group' && !groups.length ? '속한 공동체가 없어 지금은 공유할 수 없어요.'
         : `글을 쓸 때 "다른 사람과 공유"를 켜면 ${level === 'group' ? `${groupNames()} 회원에게만` : '모든 사람에게'} 보여요.`} 이미 쓴 글의 공유 범위는 바뀌지 않아요.`;
     };
-    const radios = Object.entries({ group: '공동체 공유', all: '전체 공유' }).map(([k, label]) => {
+    const radios = Object.entries({ group: tx('공동체 공유'), all: tx('전체 공유') }).map(([k, label]) => {
       const off = k === 'group' && !groups.length;
       const input = h('input', {
         type: 'radio', name: 'share_default', value: k, checked: k === level, disabled: off,
@@ -4999,13 +5055,13 @@
     });
     showHint();
     return h('section', { class: 'account-section share-section' },
-      h('h3', { class: 'section-title' }, '공동체와 공유 설정'),
-      h('div', { class: 'share-groups' }, h('span', { class: 'muted small' }, '소속 공동체'),
+      h('h3', { class: 'section-title' }, tx('공동체와 공유 설정')),
+      h('div', { class: 'share-groups' }, h('span', { class: 'muted small' }, tx('소속 공동체')),
         groups.length ? groups.map((g) => h('span', { class: 'group-chip' }, icon('users'), g.name))
           : h('span', { class: 'small' }, '아직 없어요')),
       h('p', { class: 'muted small' }, '공동체는 관리자가 지정해요.'),
-      h('p', { class: 'share-title' }, '공유 범위'),
-      h('div', { class: 'share-options', role: 'radiogroup', 'aria-label': '공유 범위' }, radios),
+      h('p', { class: 'share-title' }, tx('공유 범위')),
+      h('div', { class: 'share-options', role: 'radiogroup', 'aria-label': tx('공유 범위') }, radios),
       hint, err);
   }
 
@@ -5015,7 +5071,7 @@
 
     const nameErr = h('p', { class: 'form-error', role: 'alert' });
     const nameInput = h('input', { type: 'text', name: 'name', maxlength: 30, required: true, autocomplete: 'nickname', value: state.user.name });
-    const nameSave = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '이름 저장');
+    const nameSave = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, tx('이름 저장'));
     const nameForm = h('form', {
       class: 'form account-section',
       onsubmit: async (e) => {
@@ -5036,15 +5092,15 @@
         }
       },
     },
-    h('h3', { class: 'section-title' }, '이름'),
-    field('표시 이름', nameInput, '나눔을 공유하면 이 이름이 함께 보여요.'),
+    h('h3', { class: 'section-title' }, tx('이름')),
+    field(tx('표시 이름'), nameInput, '나눔을 공유하면 이 이름이 함께 보여요.'),
     nameErr,
     h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }), nameSave));
 
     const emailErr = h('p', { class: 'form-error', role: 'alert' });
     const emailInput = h('input', { type: 'email', name: 'email', id: 'acc-email', required: true, autocomplete: 'email', inputmode: 'email', maxlength: 254 });
     const emailPw = h('input', { type: 'password', name: 'current_password', id: 'acc-email-pw', required: true, autocomplete: 'current-password' });
-    const emailSave = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '이메일 변경');
+    const emailSave = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, tx('이메일 변경'));
     const emailLabel = h('p', { class: 'muted small' }, `지금 로그인 이메일: ${state.user.email}`);
     const emailForm = h('form', {
       class: 'form account-section',
@@ -5069,13 +5125,13 @@
     h('h3', { class: 'section-title' }, '로그인 이메일'),
     emailLabel,
     field('새 이메일', emailInput),
-    field('현재 비밀번호', emailPw, '본인 확인을 위해 입력해 주세요.'),
+    field(tx('현재 비밀번호'), emailPw, '본인 확인을 위해 입력해 주세요.'),
     emailErr,
     h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }), emailSave));
     const headEmail = h('p', { class: 'muted small' }, state.user.email);
 
     const pwErr = h('p', { class: 'form-error', role: 'alert' });
-    const pwSave = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '비밀번호 변경');
+    const pwSave = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, tx('비밀번호 변경'));
     const pwInput = (name, autocomplete) => h('input', { type: 'password', name, id: `acc-${name}`, required: true, autocomplete, minlength: name === 'current_password' ? null : 8 });
     const pwForm = h('form', {
       class: 'form account-section',
@@ -5099,26 +5155,29 @@
         }
       },
     },
-    h('h3', { class: 'section-title' }, '비밀번호 변경'),
-    field(state.mustChangePassword ? '임시 비밀번호' : '현재 비밀번호', pwInput('current_password', 'current-password')),
-    field('새 비밀번호', pwInput('new_password', 'new-password'), '8자 이상'),
-    field('새 비밀번호 확인', pwInput('confirm_password', 'new-password')),
+    h('h3', { class: 'section-title' }, tx('비밀번호 변경')),
+    field(state.mustChangePassword ? '임시 비밀번호' : tx('현재 비밀번호'), pwInput('current_password', 'current-password')),
+    field(tx('새 비밀번호'), pwInput('new_password', 'new-password'), '8자 이상'),
+    field(tx('새 비밀번호 확인'), pwInput('confirm_password', 'new-password')),
     pwErr,
     h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }), pwSave));
 
     dlg.replaceChildren(h('div', { class: 'dialog-body' },
       h('div', { class: 'dialog-head' },
-        h('div', null, h('h2', null, '내 계정'), headEmail),
+        h('div', null, h('h2', null, tx('내 계정')), headEmail),
         closeButton(dlg)),
       state.mustChangePassword ? h('div', { class: 'notice', role: 'status' },
         h('strong', null, '임시 비밀번호로 로그인했어요.'), ' 계정을 안전하게 지키려면 지금 새 비밀번호로 바꿔 주세요. 아래 "임시 비밀번호" 칸에는 방금 로그인할 때 쓴 비밀번호를 넣으면 돼요.') : null,
+      h('div', { class: 'account-section' },
+        h('h3', { class: 'section-title' }, tx('언어')),
+        h('div', { class: 'lang-row', role: 'group', 'aria-label': tx('언어') }, langButtons())),
       state.mustChangePassword ? null : nameForm,
       state.mustChangePassword ? null : shareSection(),
       state.mustChangePassword ? null : pushSection(),
       state.mustChangePassword ? null : emailForm,
       pwForm,
       h('div', { class: 'account-foot' },
-        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { dlg.close(); logout(); } }, '로그아웃'))));
+        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { dlg.close(); logout(); } }, tx('로그아웃')))));
     if (!dlg.open) dlg.showModal();
     requestAnimationFrame(() => (state.mustChangePassword ? $('#acc-current_password') : nameInput).focus());
   }
@@ -6052,6 +6111,7 @@
     ['#auth-dialog', '#qt-dialog', '#kb-dialog', '#guide-dialog', '#user-dialog', '#account-dialog', '#member-dialog', '#xmas-dialog', '#welcome-dialog', '#done-dialog'].forEach((s) => setupDialog($(s)));
     try {
       const me = await api('me');
+      if (followUserLang(me.user)) return;
       state.user = me.user;
       state.today = me.today;
       state.guestDays = me.guest_days || state.guestDays;

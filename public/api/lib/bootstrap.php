@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 32;
+const SCHEMA_VERSION = 33;
 
 function migrate(PDO $pdo): void
 {
@@ -207,6 +207,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 32) {
             migrate_v32($pdo);
+        }
+        if ($version < 33) {
+            migrate_v33($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -757,6 +760,12 @@ function migrate_v28(PDO $pdo): void
         CREATE INDEX note_groups_group ON note_groups(group_id);
         ALTER TABLE users ADD COLUMN share_default TEXT;
         SQL);
+}
+
+/** The language a member chose for menus and buttons: 'ko', 'en' or 'de'; NULL = not chosen. */
+function migrate_v33(PDO $pdo): void
+{
+    $pdo->exec('ALTER TABLE users ADD COLUMN lang TEXT');
 }
 
 /**

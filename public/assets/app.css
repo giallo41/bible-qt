@@ -126,6 +126,24 @@ h1, h2, h3, p { margin: 0; }
 }
 .account-name strong { color: var(--text); font-weight: 600; }
 
+/* ---------- language ---------- */
+.lang-line { display: flex; justify-content: flex-end; gap: 4px; max-width: 1120px; margin: 0 auto; padding: 4px 10px 0; }
+.lang-line:empty { display: none; }
+.lang-line:not(:empty) + .layout { padding-top: 8px; }
+.lang-line .lang-btn { padding: 6px 8px; border: 0; background: none; color: var(--muted); font: inherit; font-size: .85rem; cursor: pointer; }
+.lang-line .lang-btn[aria-pressed="true"] { color: var(--primary); font-weight: 700; }
+.lang-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.lang-row .lang-btn { min-height: 44px; padding: 0 4px; border: 1px solid var(--line); border-radius: 12px; background: none; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+.lang-row .lang-btn[aria-pressed="true"] { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+/* Longer words than Korean: let a note's line of labels wrap between them, not inside. */
+html:not([lang="ko"]) .note-meta { flex-wrap: wrap; }
+html:not([lang="ko"]) .note-meta > * { flex: none; white-space: nowrap; }
+html:not([lang="ko"]) .medal-sm .medal-main { font-size: .74rem; }
+html:not([lang="ko"]) .medal-sm .medal-sub { font-size: .54rem; }
+html:not([lang="ko"]) .book-badge .ring-label { font-size: .68rem; letter-spacing: -.03em; white-space: nowrap; }
+html:not([lang="ko"]) .book-badge .book-badge-name { font-size: .74rem; letter-spacing: -.02em; hyphens: auto; }
+html[lang="en"] .book-badge .book-badge-name { font-size: .67rem; }
+
 /* ---------- layout ---------- */
 .layout {
   max-width: 1120px;
