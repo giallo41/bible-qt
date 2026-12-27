@@ -3,18 +3,18 @@ declare(strict_types=1);
 defined('BIBLEQT') or exit;
 
 /*
- * 주간 묵상 리포트: every Sunday at 05:00 in each member's own time zone (as last seen from
+ * 주간 묵상 리포트: every Sunday at 09:00 in each member's own time zone (as last seen from
  * the app; Asia/Seoul until known), members an admin picked get an email about the week that
- * just ended (the previous Sunday–Saturday; sent 12/20 05:00 → 12/13–12/19), kept in
+ * just ended (the previous Sunday–Saturday; sent 12/20 09:00 → 12/13–12/19), kept in
  * 메시지 수신함 with a push notification. The host has no cron, so
  * something must call POST ?r=report_cron (a GitHub Actions job does, every 30 minutes over
- * the weekend, since zones reach 05:00 at different hours); visits on those days also nudge
+ * the weekend, since zones reach 09:00 at different hours); visits on those days also nudge
  * it. Sending is idempotent: report_sends claims each (member, week) before mailing, so
  * repeated or overlapping triggers never double-send.
  */
 
 const REPORT_BATCH = 20;             // mails per trigger call (keeps one request short)
-const REPORT_SEND_HOUR = 5;          // Sunday 05:00, each member's local time
+const REPORT_SEND_HOUR = 9;          // Sunday 09:00, each member's local time
 const REPORT_SEND_WINDOW = 48 * 3600; // a week still unsent this long after that is skipped (no stale reports)
 const REPORT_TEST_HOURLY = 10;       // admin test mails per hour
 const REPORT_BAR_COLORS = [
@@ -459,12 +459,12 @@ function report_html(array $user, array $d, ?array $prev, bool $test = false, bo
         . $section('나눔과 반응', $share)
         // The copy kept in 내 기록 > 메시지 수신함 is shown in a sandboxed frame: no links there.
         . ($inbox ? '<tr><td style="padding:18px 24px 24px;font-size:12px;color:' . $muted . ';line-height:1.7;">'
-            . '매주 일요일 오전 5시(현지 시간)에 메일로 보내 드린 리포트를 여기에도 보관해요.</td></tr>'
+            . '매주 일요일 오전 ' . REPORT_SEND_HOUR . '시(현지 시간)에 메일로 보내 드린 리포트를 여기에도 보관해요.</td></tr>'
         : '<tr><td align="center" style="padding:26px 24px 8px;">'
         . '<a href="' . h_($site . '#me/inbox') . '" style="display:inline-block;background:' . $green . ';color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:12px 26px;border-radius:999px;">내 기록에서 자세히 보기</a>'
         . '</td></tr>'
         . '<tr><td style="padding:18px 24px 24px;font-size:12px;color:' . $muted . ';line-height:1.7;border-top:1px solid ' . $line . ';">'
-        . '관리자가 선택한 회원에게 매주 일요일 오전 5시(현지 시간)에 보내 드리는 리포트예요. 묵상·감사 글의 내용은 담지 않아요.<br>'
+        . '관리자가 선택한 회원에게 매주 일요일 오전 ' . REPORT_SEND_HOUR . '시(현지 시간)에 보내 드리는 리포트예요. 묵상·감사 글의 내용은 담지 않아요.<br>'
         . '지난 리포트는 BibleQT의 내 기록 &gt; 메시지 수신함에서 다시 볼 수 있어요.<br>'
         . '더 이상 받고 싶지 않으시면 이 메일에 답장으로 알려 주세요.<br>'
         . '<a href="' . h_($site) . '" style="color:' . $muted . ';">' . h_(preg_replace('~^https://~', '', rtrim($site, '/'))) . '</a>'
@@ -577,7 +577,7 @@ function report_zone(string $name): DateTimeZone
 
 /**
  * The latest week (its Sunday) whose report fell due by $now in a zone, and when: the
- * Sunday after that week, at 05:00 local.
+ * Sunday after that week, at 09:00 local.
  */
 function report_due_week(string $zone, DateTimeImmutable $now): array
 {
@@ -609,19 +609,19 @@ function report_pending(DateTimeImmutable $now): array
     return $out;
 }
 
-/** Seconds until the next chosen member's Sunday 05:00, so the scheduled job can wait for it; null = no one chosen. */
+/** Seconds until the next chosen member's Sunday 09:00, so the scheduled job can wait for it; null = no one chosen. */
 function report_next_in(DateTimeImmutable $now): ?int
 {
     $next = null;
     foreach (db()->query('SELECT DISTINCT timezone FROM users WHERE weekly_report = 1')->fetchAll(PDO::FETCH_COLUMN) as $zone) {
-        $at = report_due_week((string) $zone, $now)[1]->modify('+7 days')->getTimestamp(); // 05:00 local, also across a clock change
+        $at = report_due_week((string) $zone, $now)[1]->modify('+7 days')->getTimestamp(); // 09:00 local, also across a clock change
         $next = min($next ?? $at, $at);
     }
     return $next === null ? null : $next - $now->getTimestamp();
 }
 
 /**
- * Sends what is due: each chosen member's past week once their Sunday 05:00 has come (within
+ * Sends what is due: each chosen member's past week once their Sunday 09:00 has come (within
  * REPORT_SEND_WINDOW). Each (member, week) is claimed first, so overlapping triggers can't
  * both send. Returns what happened. $now can be given for tests.
  */
@@ -667,7 +667,7 @@ function report_run(int $limit = REPORT_BATCH, ?DateTimeImmutable $now = null): 
 
 /**
  * Visits from Sunday to Wednesday (KST) nudge the run too, in case a scheduled call was late
- * or missed: Sunday 05:00 comes between Sunday 00:00 and Monday 02:00 KST around the world,
+ * or missed: Sunday 09:00 comes between Sunday 04:00 and Monday 06:00 KST around the world,
  * and the window runs two days past it.
  */
 function report_nudge(): void
@@ -697,24 +697,33 @@ function route_admin_report(): void
     [$from, $to] = report_range('last');
     $db = db();
     $members = $db->query(<<<'SQL'
-        SELECT u.id, u.name, u.email, u.is_admin, u.weekly_report, u.last_seen_at,
+        SELECT u.id, u.name, u.email, u.is_admin, u.weekly_report, u.last_seen_at, u.timezone,
             (SELECT s.week FROM report_sends s WHERE s.user_id = u.id AND s.status <> 'test' ORDER BY s.week DESC LIMIT 1) AS last_week,
             (SELECT s.status FROM report_sends s WHERE s.user_id = u.id AND s.status <> 'test' ORDER BY s.week DESC LIMIT 1) AS last_status,
             (SELECT s.at FROM report_sends s WHERE s.user_id = u.id AND s.status <> 'test' ORDER BY s.week DESC LIMIT 1) AS last_at
         FROM users u ORDER BY u.weekly_report DESC, u.is_admin DESC, u.name COLLATE NOCASE
         SQL)->fetchAll();
-    // The coming Sunday 05:00 (KST); once it is past, the one after.
+    // The coming Sunday 09:00 (KST); once it is past, the one after.
     [, $lastDue] = report_due_week('', new DateTimeImmutable('now'));
     $next = $lastDue->modify('+7 days')->format('Y-m-d');
     json_out([
         'last_week' => ['from' => $from, 'to' => $to],
         'message' => report_message() + ['max_title' => REPORT_TITLE_MAX, 'max_greeting' => REPORT_GREETING_MAX],
         'next_send' => $next,
-        'members' => array_map(fn ($r) => [
-            'id' => (int) $r['id'],
-            'is_admin' => (bool) $r['is_admin'],
-            'weekly_report' => (bool) $r['weekly_report'],
-        ] + $r, $members),
+        'send_hour' => REPORT_SEND_HOUR,
+        // last_at is KST, as stored. last_local: the same moment where the member is, outside Korean time only.
+        'members' => array_map(function ($r) {
+            $zone = report_zone((string) $r['timezone']);
+            $at = $r['last_at'] === null ? null : new DateTimeImmutable($r['last_at']);
+            $away = $at !== null && $zone->getOffset($at) !== $at->getOffset();
+            return [
+                'id' => (int) $r['id'],
+                'is_admin' => (bool) $r['is_admin'],
+                'weekly_report' => (bool) $r['weekly_report'],
+                'timezone' => $zone->getName(),
+                'last_local' => $away ? $at->setTimezone($zone)->format('Y-m-d H:i:s') : null,
+            ] + $r;
+        }, $members),
     ]);
 }
 
