@@ -699,6 +699,28 @@ function route_logout(): void
     json_out(['user' => null]);
 }
 
+const SHARE_CHEERS = [1, 5, 10];
+
+/**
+ * A note went from $was to $level: the step to celebrate (1st, 5th or 10th shared note, 묵상 and
+ * 감사 together), or 0. Each step is given once, even if notes are deleted and shared again.
+ */
+function share_cheer(int $uid, int $level, int $was): int
+{
+    if ($level === SHARE_NONE || $was !== SHARE_NONE) {
+        return 0;
+    }
+    $st = db()->prepare('SELECT COUNT(*) FROM notes WHERE user_id = ? AND is_public <> 0');
+    $st->execute([$uid]);
+    $n = (int) $st->fetchColumn();
+    if (!in_array($n, SHARE_CHEERS, true)) {
+        return 0;
+    }
+    $st = db()->prepare('UPDATE users SET share_cheered = ? WHERE id = ? AND share_cheered < ?');
+    $st->execute([$n, $uid, $n]);
+    return $st->rowCount() > 0 ? $n : 0;
+}
+
 function route_note_save(): void
 {
     $u = require_user();
@@ -743,6 +765,7 @@ function route_note_save(): void
             ->execute([$u['id'], $date, $kind, $body, $level, $t, $t]);
         set_note_groups((int) $db->lastInsertId(), (int) $u['id'], $level, SHARE_NONE);
     }
+    $cheer = share_cheer((int) $u['id'], $level, $was ?? SHARE_NONE);
     // book_day: this note made the day newly count toward 성경 읽기, so it may have finished a book.
     $counted = counts_for_books((int) $u['id'], $date);
     if ($fromPlan) {
@@ -751,7 +774,8 @@ function route_note_save(): void
         $newlyDone = $st->rowCount() > 0;
         $st = $db->prepare('SELECT done_at FROM plan_checks WHERE user_id = ? AND date = ?');
         $st->execute([$u['id'], $date]);
-        json_out(day_payload($date, $u) + ['newly_plan_done' => $newlyDone, 'plan_done_at' => $st->fetchColumn() ?: null, 'new_awards' => [], 'book_day' => !$counted]);
+        json_out(day_payload($date, $u) + ['newly_plan_done' => $newlyDone, 'plan_done_at' => $st->fetchColumn() ?: null, 'new_awards' => [], 'book_day' => !$counted,
+            'share_cheer' => $cheer]);
     }
     // Writing a meditation or thanks note marks the day as done (never a day still to come).
     $wasChecked = is_checked((int) $u['id'], $date);
@@ -762,7 +786,7 @@ function route_note_save(): void
         $earned = new_awards($before, award_counts((int) $u['id']));
     }
     json_out(day_payload($date, $u) + ['newly_checked' => !$wasChecked && $date <= today(), 'new_awards' => $earned,
-        'book_day' => !$counted && counts_for_books((int) $u['id'], $date)]);
+        'book_day' => !$counted && counts_for_books((int) $u['id'], $date), 'share_cheer' => $cheer]);
 }
 
 function route_note_delete(): void
@@ -1087,7 +1111,7 @@ function route_admin_note_share(): void
     // updated_at stays: the writer's words haven't changed.
     db()->prepare('UPDATE notes SET is_public = ? WHERE id = ?')->execute([$level, $id]);
     set_note_groups($id, $owner, $level, $was);
-    json_out(day_payload($note['date'], $admin));
+    json_out(day_payload($note['date'], $admin) + ['share_cheer' => $own ? share_cheer($owner, $level, $was) : 0]);
 }
 
 // ---------- account ----------

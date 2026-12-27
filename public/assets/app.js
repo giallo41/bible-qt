@@ -1851,6 +1851,7 @@
         toast(data.newly_plan_done ? '기록했어요. 권별 QT 완료로 체크되었어요.'
           : data.newly_checked ? '기록했어요. QT 완료로 체크되었어요.' : payload.id ? '수정했어요.' : '기록했어요.');
       }
+      if (data.share_cheer) openShareCheer(data.share_cheer);
       celebrateBooks(data.date, { counted: data.book_day, plan: data.newly_plan_done });
     });
   }
@@ -1896,10 +1897,12 @@
       if (!confirm(`${note.author}님의 글을 "${SHARE_LABELS[to]}"로 바꿀까요?\n${effect}`)) return;
     }
     return withBusy(async () => {
-      storeDay(await api('admin_note_share', { body: { id: note.id, share: to } }));
+      const data = await api('admin_note_share', { body: { id: note.id, share: to } });
+      storeDay(data);
       if (own) invalidateMe();
       rerenderView();
       toast(`"${SHARE_LABELS[to]}"로 바꿨어요.`);
+      if (data.share_cheer) openShareCheer(data.share_cheer);
     });
   }
 
@@ -3357,12 +3360,13 @@
     const before = bookProgress(counted ? days.filter((d) => d.date !== date) : days);
     // reads > 0: a book whose chapters aren't all entered yet isn't finished.
     const finished = bookProgress(days).filter((b, i) => b.reads > before[i].reads || (planDone.has(b.n) && b.reads > 0));
-    if (finished.length) openBookDone(finished);
+    if (finished.length) whenNoDialog(() => openBookDone(finished)); // after 나눔 축하, if that is open
   }
 
   function openBookDone(books) {
     const dlg = $('#done-dialog');
     if (dlg.open) dlg.close();
+    dlg.setAttribute('aria-label', '성경 완독 축하');
     const canvas = h('canvas', { class: 'done-confetti', 'aria-hidden': 'true' });
     dlg.replaceChildren(
       h('div', { class: 'done-card' },
@@ -3380,6 +3384,111 @@
       canvas);
     dlg.showModal();
     fireConfetti(canvas);
+  }
+
+  // ---------- 나눔 축하 ----------
+  // The 1st, 5th and 10th note a member shares (the server says which, once each): 새싹 → 꽃 → 열매.
+  const SHARE_CHEERS = {
+    1: {
+      kicker: '축하해요!', title: '첫 번째 나눔', bursts: 4,
+      lines: (name) => [`${name}님, 마음을 나눠 주셔서 고마워요.`, '이 작은 나눔이 누군가에게 힘이 될 거예요.'],
+      verse: '두세 사람이 내 이름으로 모인 곳에는 나도 그들 중에 있느니라', ref: '마태복음 18:20',
+    },
+    5: {
+      kicker: '벌써 이만큼 왔어요!', title: '다섯 번째 나눔', bursts: 7,
+      lines: (name) => [`${name}님의 꾸준한 나눔이 꽃처럼 피어나고 있어요.`, '함께 읽는 이들에게도 따뜻한 격려가 돼요.'],
+      verse: '그러므로 피차 권면하고 서로 덕을 세우기를 너희가 하는 것 같이 하라', ref: '데살로니가전서 5:11',
+    },
+    10: {
+      kicker: '정말 대단해요!', title: '열 번째 나눔', bursts: 11,
+      lines: (name) => [`${name}님, 말씀 안에 머문 시간이 열매를 맺었어요.`, '앞으로도 함께 나누며 걸어가요.'],
+      verse: '그가 내 안에, 내가 그 안에 거하면 사람이 열매를 많이 맺나니', ref: '요한복음 15:5',
+    },
+  };
+
+  function openShareCheer(step) {
+    const c = SHARE_CHEERS[step];
+    if (!c || !state.user) return;
+    const dlg = $('#done-dialog');
+    if (dlg.open) dlg.close();
+    dlg.setAttribute('aria-label', `${c.title} 축하`);
+    const canvas = h('canvas', { class: 'done-confetti', 'aria-hidden': 'true' });
+    dlg.replaceChildren(
+      h('div', { class: 'done-card share-cheer' },
+        h('p', { class: 'done-kicker' }, c.kicker),
+        h('img', { class: 'share-cheer-art', src: `assets/share-${step}.svg`, alt: '', width: 176, height: 176 }),
+        h('h2', null, c.title),
+        c.lines(state.user.name).map((line) => h('p', { class: 'share-cheer-line' }, line)),
+        h('p', { class: 'share-cheer-verse' }, c.verse, h('small', null, c.ref)),
+        h('div', { class: 'done-actions' },
+          h('button', { class: 'btn btn-primary', type: 'button', onclick: () => dlg.close() }, '확인'),
+          h('a', { class: 'btn btn-ghost', href: '#me/notes', onclick: () => dlg.close() }, '내 나눔 보기'))),
+      canvas);
+    dlg.showModal();
+    fireworks(canvas, c.bursts);
+  }
+
+  /** Shells rise from below and burst near the top, one after another; none with reduced motion. */
+  function fireworks(canvas, count) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { canvas.remove(); return; }
+    const GAP = 0.32; // seconds between shells
+    const RISE = 0.55;
+    const LIFE = 1.5;
+    const W = innerWidth;
+    const H = innerHeight;
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    const g = canvas.getContext('2d');
+    const colors = ['#f4c542', '#ff6b7f', '#5fd08f', '#6fb7e8', '#b9a2f0', '#ffffff'];
+    const radius = Math.min(W, H) * 0.34;
+    const shells = Array.from({ length: count }, (_, i) => ({
+      x: W * (i % 2 ? 0.62 + Math.random() * 0.3 : 0.08 + Math.random() * 0.3), // left and right of the card in turn
+      y: H * (0.1 + Math.random() * 0.24),
+      at: i * GAP,
+      colors: [colors[(i + 2) % 6], colors[i % 5]],
+      sparks: Array.from({ length: 46 }, (__, k) => {
+        const angle = (k / 46) * 2 * Math.PI + Math.random() * 0.1;
+        const reach = radius * (k % 2 ? 1 : 0.6) * (0.9 + Math.random() * 0.2); // two rings
+        return { dx: Math.cos(angle) * reach, dy: Math.sin(angle) * reach };
+      }),
+    }));
+    const end = (count - 1) * GAP + RISE + LIFE;
+    const spread = (s) => 1 - Math.exp(-3.2 * s);
+    const line = (x0, y0, x1, y1) => { g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); };
+    const t0 = performance.now();
+    const frame = (now) => {
+      const t = (now - t0) / 1000;
+      if (!canvas.isConnected || t > end) { canvas.remove(); return; }
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, W, H);
+      g.lineCap = 'round';
+      for (const b of shells) {
+        const s = t - b.at;
+        if (s < 0 || s > RISE + LIFE) continue;
+        if (s < RISE) {
+          const left = (1 - s / RISE) ** 2;
+          const y = b.y + (H - b.y) * left;
+          g.globalAlpha = 0.9;
+          g.strokeStyle = b.colors[1];
+          g.lineWidth = 3;
+          line(b.x, y + 34 * left + 6, b.x, y);
+          continue;
+        }
+        const q = s - RISE;
+        const head = spread(q);
+        const tail = spread(Math.max(0, q - 0.09));
+        const fall = 42 * q * q;
+        g.globalAlpha = Math.max(0, 1 - (q / LIFE) ** 2);
+        g.lineWidth = 2.6;
+        b.sparks.forEach((p, k) => {
+          g.strokeStyle = b.colors[k % 2];
+          line(b.x + p.dx * tail, b.y + p.dy * tail + fall * 0.85, b.x + p.dx * head, b.y + p.dy * head + fall);
+        });
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
   }
 
   /** A short burst from both lower corners; none for people who prefer reduced motion. */
