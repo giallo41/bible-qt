@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 31;
+const SCHEMA_VERSION = 32;
 
 function migrate(PDO $pdo): void
 {
@@ -204,6 +204,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 31) {
             migrate_v31($pdo);
+        }
+        if ($version < 32) {
+            migrate_v32($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -753,6 +756,19 @@ function migrate_v28(PDO $pdo): void
         ) WITHOUT ROWID;
         CREATE INDEX note_groups_group ON note_groups(group_id);
         ALTER TABLE users ADD COLUMN share_default TEXT;
+        SQL);
+}
+
+/**
+ * QT 완료 축하: the number of completions (오늘 QT + 권별 QT) up to which a member has been
+ * celebrated. Members start at what they have done so far: past steps aren't celebrated late.
+ */
+function migrate_v32(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        ALTER TABLE users ADD COLUMN qt_cheered INTEGER NOT NULL DEFAULT 0;
+        UPDATE users SET qt_cheered = (SELECT COUNT(*) FROM checks c WHERE c.user_id = users.id)
+            + (SELECT COUNT(*) FROM plan_checks p WHERE p.user_id = users.id);
         SQL);
 }
 
