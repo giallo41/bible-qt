@@ -3387,7 +3387,8 @@
   }
 
   // ---------- 나눔 축하 ----------
-  // The 1st, 5th and 10th note a member shares (the server says which, once each): 새싹 → 꽃 → 열매.
+  // The 1st, 5th and 10th note a member shares, then every 10th up to 100 (the server says which,
+  // once each): 새싹 → 꽃 → 열매. From 20 on, the 10th's picture and words with the new number.
   const SHARE_CHEERS = {
     1: {
       kicker: '축하해요!', title: '첫 번째 나눔', bursts: 4,
@@ -3407,8 +3408,10 @@
   };
 
   function openShareCheer(step) {
-    const c = SHARE_CHEERS[step];
-    if (!c || !state.user) return;
+    if (!state.user) return;
+    const art = step > 10 ? 10 : step;
+    const c = step > 10 ? { ...SHARE_CHEERS[10], title: `${step}번째 나눔` } : SHARE_CHEERS[step];
+    if (!c) return;
     const dlg = $('#done-dialog');
     if (dlg.open) dlg.close();
     dlg.setAttribute('aria-label', `${c.title} 축하`);
@@ -3416,7 +3419,7 @@
     dlg.replaceChildren(
       h('div', { class: 'done-card share-cheer' },
         h('p', { class: 'done-kicker' }, c.kicker),
-        h('img', { class: 'share-cheer-art', src: `assets/share-${step}.svg`, alt: '', width: 176, height: 176 }),
+        h('img', { class: 'share-cheer-art', src: `assets/share-${art}.svg`, alt: '', width: 176, height: 176 }),
         h('h2', null, c.title),
         c.lines(state.user.name).map((line) => h('p', { class: 'share-cheer-line' }, line)),
         h('p', { class: 'share-cheer-verse' }, c.verse, h('small', null, c.ref)),
