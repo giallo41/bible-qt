@@ -1806,7 +1806,12 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .medal-xl .medal-sub { font-size: 1.35rem; }
 @keyframes done-in { from { opacity: 0; transform: translateY(12px); } }
 @keyframes done-pop { from { opacity: 0; transform: scale(.4); } }
-@media (prefers-reduced-motion: reduce) { .done-card, .medal-xl { animation: none; } }
+.share-cheer-art { display: block; width: 176px; height: 176px; margin: 0 auto; border-radius: 50%; box-shadow: 0 8px 24px rgba(60, 45, 25, .22); animation: done-pop .6s cubic-bezier(.2, 1.5, .4, 1) .1s backwards; }
+.share-cheer h2 { margin: 18px 0 8px; font-size: 1.45rem; }
+.share-cheer-line { margin: 0; line-height: 1.65; word-break: keep-all; overflow-wrap: anywhere; }
+.share-cheer-verse { margin: 16px 0 0; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); font-family: var(--serif); font-size: .95rem; line-height: 1.6; word-break: keep-all; }
+.share-cheer-verse small { display: block; margin-top: 4px; color: var(--muted); font-family: var(--sans); }
+@media (prefers-reduced-motion: reduce) { .done-card, .medal-xl, .share-cheer-art { animation: none; } }
 
 /* ================= 공지 ================= */
 .notice-body { overflow-wrap: anywhere; }

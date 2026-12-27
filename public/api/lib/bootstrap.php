@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 30;
+const SCHEMA_VERSION = 31;
 
 function migrate(PDO $pdo): void
 {
@@ -201,6 +201,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 30) {
             migrate_v30($pdo);
+        }
+        if ($version < 31) {
+            migrate_v31($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -750,6 +753,20 @@ function migrate_v28(PDO $pdo): void
         ) WITHOUT ROWID;
         CREATE INDEX note_groups_group ON note_groups(group_id);
         ALTER TABLE users ADD COLUMN share_default TEXT;
+        SQL);
+}
+
+/**
+ * 나눔 축하: the highest step (1st, 5th, 10th shared note) already celebrated, so none shows twice.
+ * Members start at what they have shared so far: past steps aren't celebrated late.
+ */
+function migrate_v31(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        ALTER TABLE users ADD COLUMN share_cheered INTEGER NOT NULL DEFAULT 0;
+        UPDATE users SET share_cheered = (
+            SELECT CASE WHEN COUNT(*) >= 10 THEN 10 WHEN COUNT(*) >= 5 THEN 5 WHEN COUNT(*) >= 1 THEN 1 ELSE 0 END
+            FROM notes n WHERE n.user_id = users.id AND n.is_public <> 0);
         SQL);
 }
 
