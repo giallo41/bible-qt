@@ -72,7 +72,7 @@ function handle_request(): void
             'admin_report_test' => 'route_admin_report_test',
             'highlight_toggle' => 'route_highlight_toggle',
             'highlight_delete' => 'route_highlight_delete',
-            'note_unshare' => 'route_note_unshare',
+            'admin_note_share' => 'route_admin_note_share',
             'note_like' => 'route_note_like',
             'comment_save' => 'route_comment_save',
             'comment_delete' => 'route_comment_delete',
@@ -378,7 +378,7 @@ function day_payload(string $date, ?array $u): array
     // or with a group this viewer is in. A note shared from 권별 QT on a passage not yet released as 오늘 QT shows at once.
     $visible = NOTE_VISIBLE_SQL;
     $st = db()->prepare(<<<SQL
-        SELECT n.id, n.kind, n.body, n.is_public, n.created_at, n.updated_at, u.name AS author,
+        SELECT n.id, n.user_id, n.kind, n.body, n.is_public, n.created_at, n.updated_at, u.name AS author,
             (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count,
             EXISTS (SELECT 1 FROM note_likes l WHERE l.note_id = n.id AND l.user_id = :viewer) AS liked
         FROM notes n JOIN users u ON u.id = n.user_id
@@ -389,14 +389,16 @@ function day_payload(string $date, ?array $u): array
     $st->execute([':viewer' => $uid, ':date' => $date]);
     $rows = $st->fetchAll();
     $groupNames = note_group_names(array_column(array_filter($rows, fn ($n) => (int) $n['is_public'] === SHARE_GROUP), 'id'), $uid);
-    $shared = array_map(fn ($n) => [
+    // For an admin, who can change where a note is shared: the groups its writer is in now.
+    $writerGroups = $u !== null && $u['is_admin'] ? group_names_by_user(array_column($rows, 'user_id')) : null;
+    $shared = array_map(fn ($n) => ($writerGroups === null ? [] : ['author_groups' => $writerGroups[(int) $n['user_id']] ?? []]) + [
         'id' => (int) $n['id'],
         'is_public' => true,
         'share' => share_name((int) $n['is_public']),
         'groups' => $groupNames[(int) $n['id']] ?? [],
         'like_count' => (int) $n['like_count'],
         'liked' => (bool) $n['liked'],
-    ] + $n, $rows);
+    ] + array_diff_key($n, ['user_id' => 0]), $rows);
     // Comments go with every shared note on screen: others' and my own.
     $open = array_merge(
         array_column($shared, 'id'),
@@ -1063,16 +1065,29 @@ function route_my_highlights(): void
 
 // ---------- moderation ----------
 
-function route_note_unshare(): void
+function route_admin_note_share(): void
 {
     $admin = require_admin();
-    $id = (int) (input()['id'] ?? 0);
-    if (shared_note_owner($id, (int) $admin['id']) === null) {
-        fail('공유 중인 기록을 찾을 수 없습니다.', 404);
+    $in = input();
+    $id = (int) ($in['id'] ?? 0);
+    $level = SHARE_LEVELS[is_string($in['share'] ?? null) ? $in['share'] : ''] ?? fail('공유 범위가 올바르지 않습니다.');
+    $st = db()->prepare('SELECT id, user_id, date, is_public FROM notes WHERE id = ?');
+    $st->execute([$id]);
+    $note = $st->fetch();
+    $own = $note && (int) $note['user_id'] === (int) $admin['id'];
+    // Someone's private note, or one of a group the admin isn't in, looks the same as none at all.
+    if (!$note || (!$own && shared_note_owner($id, (int) $admin['id']) === null)) {
+        fail('공유 중인 기록을 찾을 수 없습니다. 작성자가 공유를 바꾸었을 수 있어요.', 404);
     }
-    db()->prepare('UPDATE notes SET is_public = 0 WHERE id = ?')->execute([$id]);
-    db()->prepare('DELETE FROM note_groups WHERE note_id = ?')->execute([$id]);
-    json_out(['ok' => true]);
+    $owner = (int) $note['user_id'];
+    $was = (int) $note['is_public'];
+    if ($level === SHARE_GROUP && $was !== SHARE_GROUP && !user_groups($owner)) {
+        fail('작성자가 속한 공동체가 없어 공동체 공유로 바꿀 수 없어요.');
+    }
+    // updated_at stays: the writer's words haven't changed.
+    db()->prepare('UPDATE notes SET is_public = ? WHERE id = ?')->execute([$level, $id]);
+    set_note_groups($id, $owner, $level, $was);
+    json_out(day_payload($note['date'], $admin));
 }
 
 // ---------- account ----------

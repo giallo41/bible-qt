@@ -53,6 +53,21 @@ function user_groups(int $uid): array
     return array_map(fn ($g) => ['id' => (int) $g['id'], 'name' => $g['name']], $st->fetchAll());
 }
 
+/** Names of the groups each of these members is in, by user id. */
+function group_names_by_user(array $uids): array
+{
+    if (!$uids) {
+        return [];
+    }
+    $in = implode(',', array_map('intval', array_unique($uids)));
+    $out = [];
+    foreach (db()->query("SELECT m.user_id, g.name FROM group_members m JOIN member_groups g ON g.id = m.group_id
+        WHERE m.user_id IN ({$in}) ORDER BY g.name")->fetchAll() as $r) {
+        $out[(int) $r['user_id']][] = $r['name'];
+    }
+    return $out;
+}
+
 /**
  * Names of the groups each note is shared with, by note id. With $viewer, only the groups
  * that member is in too: which other groups the writer belongs to is not theirs to see.
