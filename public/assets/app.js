@@ -5000,12 +5000,17 @@
         box.disabled = false;
       }
     };
+    // As written, not turned into this browser's time: "12월 27일 (일) 13:00".
+    const plainStamp = (s) => `${formatDay(s.slice(0, 10))} ${s.slice(11, 16)}`;
     const status = (m) => {
       if (!m.last_week) return h('span', { class: 'muted' }, '—');
       const label = `${formatDateShort(m.last_week)} 주`;
-      if (m.last_status === 'sent') return h('span', null, label, h('span', { class: 'muted' }, ' · 보냄'));
-      if (m.last_status === 'failed') return h('span', { class: 'status-temp' }, `${label} · 실패`);
-      return h('span', { class: 'muted' }, `${label} · 보내는 중`);
+      if (m.last_status !== 'sent' && m.last_status !== 'failed') return h('span', { class: 'muted' }, `${label} · 보내는 중`);
+      return h('div', { class: 'user-cell' },
+        m.last_status === 'sent' ? h('span', null, label, h('span', { class: 'muted' }, ' · 보냄'))
+          : h('span', { class: 'status-temp' }, `${label} · 실패`),
+        h('span', { class: 'small' }, `${plainStamp(m.last_at)} KST`),
+        m.last_local ? h('span', { class: 'muted small' }, `현지 ${plainStamp(m.last_local)} (${m.timezone})`) : null);
     };
     const search = h('input', {
       type: 'search', class: 'report-search', placeholder: '이름·이메일로 찾기', value: st.reportQuery,
@@ -5114,7 +5119,7 @@
     return [
       statTiles([
         ['받는 회원', `${chosen.length.toLocaleString()}명`, `전체 ${members.length.toLocaleString()}명 중`],
-        ['다음 발송', (([, m, d]) => `${m}월 ${d}일 (일)`)(parts(data.next_send)), '오전 5시 (회원마다 현지 시간)'],
+        ['다음 발송', (([, m, d]) => `${m}월 ${d}일 (일)`)(parts(data.next_send)), `오전 ${data.send_hour}시 (회원마다 현지 시간)`],
         ['담기는 기간', '지난 한 주', '일요일 ~ 토요일'],
       ]),
       h('section', { class: 'card' },
@@ -5134,7 +5139,7 @@
             h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => bulk(false) }, '모두 해제'))),
         h('p', { class: 'muted small' }, '체크하면 바로 저장돼요. 검색한 상태에서 "모두 선택/해제"를 누르면 검색된 회원에게만 적용돼요. 리포트에는 QT 완료, 묵상한 본문, 감사·댓글·하트 수, 하이라이트한 구절이 담기고, 묵상·감사 글의 내용은 담기지 않아요.'),
         h('div', { class: 'table-scroll' }, h('table', { class: 'data-table report-table' },
-          h('thead', null, h('tr', null, ['받기', '회원', '최근 발송', ''].map((t) => h('th', { scope: 'col' }, t)))),
+          h('thead', null, h('tr', null, ['받기', '회원', '최근 발송 (한국 시간)', ''].map((t) => h('th', { scope: 'col' }, t)))),
           tbody))),
       h('section', { class: 'card', id: 'report-preview-card' },
         h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '미리보기 · 테스트 발송')),
