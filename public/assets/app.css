@@ -1882,3 +1882,9 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .prayer-state { display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: .74rem; font-weight: 700; white-space: nowrap; }
 .prayer-state.answered { background: var(--primary-soft); color: var(--primary); }
 .prayer-state .icon { width: 13px; height: 13px; }
+
+/* ---------- 관리자: 글마다 공유 범위 ---------- */
+.share-select { width: auto; min-height: 30px; padding: 2px 28px 2px 10px; border-radius: 999px; font-weight: 600; line-height: 1.4; background-position: right 15px center, right 10px center; }
+@media (hover: hover) and (pointer: fine) { .share-select { font-size: .8rem; } } /* 16px on touch: iOS zooms in otherwise */
+.note-meta:has(.share-select) { flex-wrap: wrap; }
+.note-actions:has(.share-select) { align-items: center; }

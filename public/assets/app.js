@@ -1472,7 +1472,8 @@
   function noteItem(note, date, ctx = {}) {
     const meta = h('div', { class: 'note-meta' },
       h('span', { class: `kind kind-${note.kind}` }, KINDS[note.kind]?.label ?? note.kind),
-      visibilityBadge(note),
+      // An admin's share menu says it already, all but the groups' names.
+      state.user?.is_admin && note.share !== 'group' && state.editingId !== note.id ? null : visibilityBadge(note),
       h('time', { datetime: note.created_at.replace(' ', 'T') }, formatStamp(note.created_at)),
       note.updated_at !== note.created_at ? h('span', null, '(수정됨)') : null,
       likeCount(note));
@@ -1507,6 +1508,7 @@
     }
 
     meta.append(h('span', { class: 'note-actions' },
+      state.user?.is_admin ? shareSelect(note, true) : null,
       h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => { state.editingId = note.id; rerenderView(); } }, '수정'),
       h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => deleteNote(note) }, '삭제')));
     return h('li', { class: 'note-item' }, meta, h('p', { class: 'note-body' }, note.body),
@@ -1532,8 +1534,7 @@
         h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
         n.share === 'group' ? groupBadge(n) : null,
         h('time', { datetime: n.created_at.replace(' ', 'T') }, formatStamp(n.created_at)),
-        state.user?.is_admin ? h('span', { class: 'note-actions' },
-          h('button', { class: 'btn btn-ghost btn-danger', type: 'button', onclick: () => unshareNote(n) }, '공유 해제')) : null),
+        state.user?.is_admin ? h('span', { class: 'note-actions' }, shareSelect(n, false)) : null),
       h('p', { class: 'note-body' }, n.body),
       h('div', { class: 'note-foot' }, likeButton(n), commentToggle(n)),
       commentBlock(n)))));
@@ -1865,15 +1866,40 @@
     });
   }
 
-  function unshareNote(note) {
-    if (!confirm(`${note.author}님의 나눔을 공유 해제할까요? 작성자에게는 '나만 보기'로 남습니다.`)) return;
+  const SHARE_LABELS = { all: '전체 공유', group: '공동체 공유', none: '개인 (나만 보기)' };
+
+  /** Admin: where one note is shared, on others' shared notes and on my own. */
+  function shareSelect(note, own) {
+    const groups = own ? myGroups().map((g) => g.name) : note.author_groups || [];
+    const now = note.share || 'none';
+    return h('select', {
+      class: 'share-select',
+      'aria-label': own ? '이 글의 공유 범위' : `${note.author}님 글의 공유 범위`,
+      onchange: (e) => {
+        const to = e.target.value;
+        e.target.value = now; // until it is saved
+        setNoteShare(note, to, own, groups);
+      },
+    }, Object.entries(SHARE_LABELS).map(([k, label]) => h('option', {
+      value: k, selected: k === now, disabled: k === 'group' && now !== 'group' && !groups.length,
+    }, k === 'group' && !groups.length && now !== 'group' ? `${label} (소속 없음)` : label)));
+  }
+
+  function setNoteShare(note, to, own, groups) {
+    if (!own) {
+      const mine = myGroups().some((g) => groups.includes(g.name));
+      const effect = {
+        all: '공동체에만 보이던 글과 댓글이 로그인하지 않은 사람을 포함해 누구에게나 보여요.',
+        group: `${groupNames(groups)} 회원에게만 보여요.${mine ? '' : ' 이 공동체에 속하지 않은 관리자에게는 보이지 않아 다시 바꿀 수 없어요.'}`,
+        none: '작성자만 볼 수 있고, 다시 공유하는 것은 작성자만 할 수 있어요.',
+      }[to];
+      if (!confirm(`${note.author}님의 글을 "${SHARE_LABELS[to]}"로 바꿀까요?\n${effect}`)) return;
+    }
     return withBusy(async () => {
-      await api('note_unshare', { body: { id: note.id } });
-      for (const d of [state.day, ...Object.values(state.plan.item)]) {
-        if (d?.shared) d.shared = d.shared.filter((n) => n.id !== note.id);
-      }
+      storeDay(await api('admin_note_share', { body: { id: note.id, share: to } }));
+      if (own) invalidateMe();
       rerenderView();
-      toast('공유를 해제했어요.');
+      toast(`"${SHARE_LABELS[to]}"로 바꿨어요.`);
     });
   }
 
