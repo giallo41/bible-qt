@@ -587,6 +587,7 @@ function route_me(): void
         'new_comments' => $u === null ? 0 : count_new_comments((int) $u['id']),
         'new_likes' => $u === null ? 0 : count_new_likes((int) $u['id']),
         'new_reports' => $u === null ? 0 : count_new_reports((int) $u['id']),
+        'new_prayers' => $u === null ? [] : new_prayer_groups((int) $u['id']),
         'music_url' => music_url(),
         'christmas' => christmas_qt(),
     ]);

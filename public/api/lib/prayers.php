@@ -105,6 +105,27 @@ function prayer_out(int $id, int $gid, array $u): never
     json_out(['prayer' => prayer_rows($u, 'p.id = :id', [':id' => $id], 1)[0] ?? null, 'counts' => prayer_counts($gid, (int) $u['id'])]);
 }
 
+/**
+ * The groups whose board has a prayer by someone else that this member hasn't seen: NEW in 내 기록.
+ * Before their first visit to a board, only prayers written since they joined count.
+ */
+function new_prayer_groups(int $uid): array
+{
+    $st = db()->prepare('SELECT DISTINCT p.group_id FROM prayers p
+        JOIN group_members g ON g.group_id = p.group_id AND g.user_id = :viewer
+        LEFT JOIN prayer_reads r ON r.group_id = p.group_id AND r.user_id = :viewer
+        WHERE p.user_id <> :viewer AND CASE WHEN r.seen_id IS NULL THEN p.created_at >= g.added_at ELSE p.id > r.seen_id END
+            AND ' . PRAYER_VISIBLE_SQL . ' ORDER BY p.group_id');
+    $st->execute([':viewer' => $uid]);
+    return array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN));
+}
+
+function mark_prayers_seen(int $gid, int $uid, int $newest): void
+{
+    db()->prepare('INSERT INTO prayer_reads (user_id, group_id, seen_id) VALUES (?, ?, ?)
+        ON CONFLICT (user_id, group_id) DO UPDATE SET seen_id = MAX(seen_id, excluded.seen_id)')->execute([$uid, $gid, $newest]);
+}
+
 // ---------- routes ----------
 
 function route_prayers(): void
@@ -119,10 +140,15 @@ function route_prayers(): void
         $args[':before'] = $before;
     }
     $rows = prayer_rows($u, $where, $args, PRAYER_PAGE + 1);
+    // The top of the list was shown (응답됨 alone leaves out new prayers): the board is no longer NEW.
+    if ($before <= 0 && ($_GET['filter'] ?? '') !== 'answered') {
+        mark_prayers_seen($group['id'], (int) $u['id'], $rows[0]['id'] ?? 0);
+    }
     json_out([
         'group' => $group,
         'prayers' => array_slice($rows, 0, PRAYER_PAGE),
         'has_more' => count($rows) > PRAYER_PAGE,
+        'new_prayers' => new_prayer_groups((int) $u['id']),
         'counts' => prayer_counts($group['id'], (int) $u['id']),
     ]);
 }

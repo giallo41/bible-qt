@@ -67,6 +67,7 @@
     newComments: 0, // comments by others on my notes since I last opened 내 기록 > 받은 댓글
     newLikes: 0, // hearts on my notes since I last opened 내 기록 > 묵상·감사 기록 (who gave them isn't shown)
     newReports: 0, // messages (weekly reports, 공지) in 내 기록 > 메시지 수신함 not opened yet
+    newPrayers: [], // ids of my groups whose 기도 방 has a prayer I haven't seen
     me: { tab: 'stats', reacted: [], comments: null, commentsMore: false, books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, prayers: newPrayers(0), error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, groups: null, hosting: null, error: '', sort: { key: 'last_seen_at', dir: -1 },
       period: { key: '30', from: '', to: '' }, periodLoading: false, customOpen: false }, // 사용자별 활동 기간
@@ -522,7 +523,7 @@
         navLink('#plan', tx('권별 QT'), 'plan'),
         navLink('#bible', tx('성경 지식'), 'bible', kbNewBooks().length > 0),
         navLink(state.newLikes ? '#me/notes' : state.newComments ? '#me/comments' : state.newReports ? '#me/inbox' : '#me', tx('내 기록'), 'me',
-          state.newReports > 0, state.newLikes + state.newComments),
+          state.newReports > 0 || state.newPrayers.length > 0, state.newLikes + state.newComments),
         state.user.is_admin ? navLink('#admin', tx('관리'), 'admin') : null),
       h('button', {
         class: `account-btn${state.mustChangePassword ? ' needs-attention' : ''}`,
@@ -3259,19 +3260,22 @@
   }
 
   /** New hearts / comments on my notes: the bell on 내 기록 and the counts on its tabs. */
-  function setAlerts({ likes = state.newLikes, comments = state.newComments, reports = state.newReports } = {}) {
+  function setAlerts({ likes = state.newLikes, comments = state.newComments, reports = state.newReports, prayers = state.newPrayers } = {}) {
     likes = likes || 0;
     comments = comments || 0;
     reports = reports || 0;
-    if (likes === state.newLikes && comments === state.newComments && reports === state.newReports) return;
+    prayers = prayers || [];
+    if (likes === state.newLikes && comments === state.newComments && reports === state.newReports
+      && prayers.join() === state.newPrayers.join()) return;
     state.newLikes = likes;
     state.newComments = comments;
     state.newReports = reports;
+    state.newPrayers = prayers;
     setIconBadge(likes + comments + reports);
     renderAccount();
     if (state.view === 'me') renderMe();
   }
-  const alertsFrom = (me) => ({ likes: me.new_likes, comments: me.new_comments, reports: me.new_reports });
+  const alertsFrom = (me) => ({ likes: me.new_likes, comments: me.new_comments, reports: me.new_reports, prayers: me.new_prayers });
 
   async function refreshAlerts() {
     if (!state.user) return;
@@ -3338,8 +3342,11 @@
       h('h2', { id: 'my-groups-title' }, tx('내 공동체 기도 방')),
       h('ul', null, groups.map((g) => {
         const on = state.me.tab === 'prayers' && state.me.prayers.gid === g.id;
-        return h('li', null, h('a', { href: `#me/prayers/${g.id}`, class: on ? 'active' : null, 'aria-current': on ? 'page' : null },
-          icon('users'), h('span', null, g.name), icon('right')));
+        const fresh = state.newPrayers.includes(g.id);
+        return h('li', null, h('a', {
+          href: `#me/prayers/${g.id}`, class: on ? 'active' : null, 'aria-current': on ? 'page' : null,
+          onclick: () => { if (on && fresh) openMe('prayers'); }, // already open: show what came in since
+        }, icon('users'), h('span', { class: 'my-group-name' }, g.name, fresh ? newMark('row-new') : null), icon('right')));
       })));
   }
 
@@ -3367,6 +3374,7 @@
     p.more = data.has_more;
     p.counts = data.counts;
     p.name = data.group.name;
+    setAlerts({ prayers: data.new_prayers });
   }
 
   /** Put a changed prayer back in the list, or drop it when it no longer fits the filter shown. */
@@ -6408,6 +6416,7 @@
       state.newComments = me.new_comments || 0;
       state.newLikes = me.new_likes || 0;
       state.newReports = me.new_reports || 0;
+      state.newPrayers = me.new_prayers || [];
       state.musicUrl = me.music_url || '';
       state.christmas = me.christmas || null;
     } catch {
