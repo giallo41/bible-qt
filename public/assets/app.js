@@ -234,7 +234,7 @@
   /** "3일": how many days. */
   const dayCount = (n) => (DICT ? `${n.toLocaleString()} ${DICT.days[n === 1 ? 0 : 1]}` : `${n.toLocaleString()}일`);
   /** A chart's number with its Korean counter. */
-  const withUnit = (n, unit) => (unit === '일' ? dayCount(n) : `${n.toLocaleString()}${unit === '개' ? koOnly(unit) : unit}`);
+  const withUnit = (n, unit) => (unit === '일' ? dayCount(n) : `${n.toLocaleString()}${unit === '개' || unit === '편' ? koOnly(unit) : unit}`);
   function formatFullDay(s) {
     const [y, m, d] = parts(s);
     return DICT ? DICT.fullDay(WEEKDAYS[weekday(s)], d, m, y) : `${y}. ${m}. ${d}. (${WEEKDAYS[weekday(s)]})`;
@@ -338,7 +338,8 @@
     renderDay();
   }
 
-  const refreshMonth = () => loadMonth(state.viewYM);
+  /** Not loaded yet when the visit began on another page (권별 QT, 내 기록): opening 오늘 QT loads it. */
+  const refreshMonth = () => (state.viewYM ? loadMonth(state.viewYM) : null);
 
   // ---------- routing ----------
   // #YYYY-MM-DD  -> day view
@@ -2045,14 +2046,111 @@
       sub ? h('span', { class: 'tile-sub' }, sub) : null)));
   }
 
-  function monthlyCharts(monthly) {
-    const data = (key) => monthly.map((m) => {
-      const [y, mo] = parts(m.ym);
-      return { label: DICT ? DICT.monthsShort[mo - 1] : `${mo}월`, full: formatMonth(y, mo), value: m[key] };
-    });
-    return h('div', { class: 'chart-grid-2' },
-      h('div', { class: 'card' }, barChart({ title: '월별 QT 완료일 (실제 완료한 날)', unit: '일', data: data('checked') })),
-      h('div', { class: 'card' }, barChart({ title: '월별 묵상·감사 기록 (실제 작성한 날)', unit: '개', data: data('notes') })));
+  /**
+   * 회원 상세 (admin): the days a member actually did a QT (오늘 QT or 권별 QT), and what they
+   * completed on the chosen day.
+   */
+  function doneCalendar(uid) {
+    const card = h('section', { class: 'card done-cal' });
+    const thisMonth = state.today.slice(0, 7);
+    let ym = thisMonth;
+    let days = null;
+    let picked = '';
+    let error = '';
+    let seq = 0;
+    const load = async (to) => {
+      const n = ++seq;
+      ym = to; days = null; picked = ''; error = '';
+      draw();
+      try {
+        const data = await api('admin_done_log', { params: { ym, id: uid } });
+        if (n !== seq) return;
+        days = data.days;
+        picked = Object.keys(days).sort().pop() || '';
+      } catch (e) {
+        if (n !== seq) return;
+        error = e.message;
+      }
+      draw();
+    };
+    const item = (r) => h('li', null,
+      h('strong', null, r.reference || `${formatDateShort(r.date)} 본문`),
+      h('span', { class: 'badge' }, r.source === 'plan' ? '권별 QT' : '오늘 QT'));
+    const draw = () => {
+      const [y, m] = parts(ym);
+      const first = weekday(`${ym}-01`);
+      const grid = h('div', { class: 'cal-grid' },
+        WEEKDAYS.map((w, i) => h('div', { class: `cal-wd${i === 0 ? ' sun' : ''}${i === 6 ? ' sat' : ''}`, 'aria-hidden': 'true' }, w)));
+      for (let i = 0; i < first; i++) grid.append(h('div', { class: 'cal-cell empty', 'aria-hidden': 'true' }));
+      for (let d = 1; d <= daysInMonth(ym); d++) {
+        const date = ymd(y, m, d);
+        const wd = (first + d - 1) % 7;
+        const done = days?.[date];
+        grid.append(h('button', {
+          class: ['cal-cell', wd === 0 && 'sun', wd === 6 && 'sat', date === state.today && 'today', date > state.today && 'future',
+            done && 'checked', done && date === picked && 'selected'].filter(Boolean).join(' '),
+          type: 'button',
+          disabled: !done,
+          'aria-label': `${formatDay(date)}${done ? `, ${tx('QT 완료')} ${done.length}` : ''}`,
+          'aria-pressed': done ? String(date === picked) : null,
+          onclick: done ? () => { picked = date; draw(); card.querySelector('.cal-cell.selected')?.focus(); } : null,
+        }, h('span', { class: 'cal-num' }, d), done ? h('span', { class: 'cal-check' }, icon('check')) : null));
+      }
+      const count = days ? Object.keys(days).length : 0;
+      card.replaceChildren(
+        h('div', { class: 'card-head' },
+          h('h2', { class: 'card-title' }, 'QT를 완료한 날'),
+          days ? h('span', { class: 'count-pill' }, `${count}일`) : null),
+        h('p', { class: 'muted small' }, '오늘 QT와 권별 QT 중 어느 본문이든, 실제로 완료한 날에 표시돼요.'),
+        h('div', { class: 'cal-head' },
+          h('button', { class: 'icon-btn', type: 'button', 'aria-label': tx('이전 달'), onclick: () => load(addMonths(ym, -1)) }, icon('left')),
+          h('h3', { class: 'cal-title', 'aria-live': 'polite' }, formatMonth(y, m)),
+          h('button', { class: 'icon-btn', type: 'button', 'aria-label': tx('다음 달'), disabled: ym >= thisMonth, onclick: () => load(addMonths(ym, 1)) }, icon('right'))),
+        grid,
+        error ? h('p', { class: 'form-error' }, error)
+          : picked ? h('div', { class: 'done-day', 'aria-live': 'polite' },
+            h('h3', null, formatFullDay(picked)), h('ul', { class: 'recent-done' }, days[picked].map(item)))
+            : h('p', { class: 'muted small done-day' }, days ? '이 달에 완료한 QT가 없어요.' : '불러오는 중…'));
+    };
+    load(ym);
+    return card;
+  }
+
+  /** The time frame of both activity charts, kept while the page is open. */
+  let chartFrame = 'daily';
+  const CHART_FRAMES = [['daily', tx('일별'), '최근 30일'], ['weekly', tx('주별'), '최근 20주 (일요일부터 토요일까지)'], ['monthly', tx('월별'), '최근 12개월']];
+
+  /** QT 완료 and 묵상·감사 side by side, always over the same frame: 30 days, 20 weeks or 12 months. */
+  function activityCharts(s) {
+    const box = h('section', { class: 'activity-charts' });
+    const shortDay = (date) => { const [, m, d] = parts(date); return LANG === 'de' ? `${d}.${m}.` : `${m}/${d}`; };
+    const point = {
+      daily: (r) => ({ label: shortDay(r.date), full: formatDay(r.date) }),
+      weekly: (r) => ({ label: shortDay(r.from), full: `${formatDay(r.from)} ~ ${formatDay(addDays(r.from, 6))}` }),
+      monthly: (r) => { const [y, m] = parts(r.ym); return { label: DICT ? DICT.monthsShort[m - 1] : `${m}월`, full: formatMonth(y, m) }; },
+    };
+    const draw = () => {
+      const [, frame, range] = CHART_FRAMES.find(([k]) => k === chartFrame);
+      const titled = (what) => (DICT ? tx(what) : `${frame} ${what}`); // "Täglich Notizen" reads wrong
+      const data = (key) => s[chartFrame].map((r) => ({ ...point[chartFrame](r), value: r[key] }));
+      const labelEvery = { daily: 7, weekly: 4, monthly: 1 }[chartFrame];
+      // A single day is either done or not, so by day the bars show how many passages were completed.
+      const done = chartFrame === 'daily'
+        ? { title: titled('QT 완료'), unit: '편', data: data('qts') }
+        : { title: titled('QT 완료일'), unit: '일', data: data('checked') };
+      box.replaceChildren(
+        h('div', { class: 'chart-frame' },
+          h('div', { class: 'seg', role: 'group', 'aria-label': '그래프 기간' }, CHART_FRAMES.map(([k, label]) => h('button', {
+            type: 'button', 'aria-pressed': String(chartFrame === k),
+            onclick: () => { chartFrame = k; draw(); box.querySelector('[aria-pressed="true"]').focus(); },
+          }, label))),
+          h('span', { class: 'muted small', 'aria-live': 'polite' }, range)),
+        h('div', { class: 'chart-grid-2' },
+          h('div', { class: 'card' }, barChart({ ...done, labelEvery })),
+          h('div', { class: 'card' }, barChart({ title: titled('묵상·감사 기록'), unit: '개', data: data('notes'), labelEvery }))));
+    };
+    draw();
+    return box;
   }
 
   // ---------- 성경 지식 (Bible knowledge) ----------
@@ -2959,9 +3057,10 @@
       const data = await api('plan_check', { body: { date, done } });
       state.plan.done = { ...state.plan.done };
       if (data.done) state.plan.done[data.date] = data.done_at; else delete state.plan.done[data.date];
-      state.me.books = null; // 성경 읽기 folds these in
+      invalidateMe();
       rerenderView();
-      toast(data.done ? '권별 QT 완료로 기록했어요.' : '완료를 취소했어요.');
+      refreshMonth();
+      if (!announceAwards(data.new_awards)) toast(data.done ? '권별 QT 완료로 기록했어요.' : '완료를 취소했어요.');
       if (data.qt_cheer) whenNoDialog(() => openQtCheer(data.qt_cheer));
       celebrateBooks(data.date, { counted: data.book_day, plan: data.done });
     });
@@ -3315,7 +3414,7 @@
         [tx('공유한 나눔'), t.shared],
         [tx('하이라이트#n'), t.highlights],
       ]),
-      monthlyCharts(s.monthly));
+      activityCharts(s));
   }
 
   // ---------- awards ----------
@@ -4215,7 +4314,8 @@
     { key: 'last_seen_at', label: '최근 접속', fmt: formatDateShort },
     { key: 'last_active_at', label: '최근 활동', fmt: formatDateShort },
     { key: 'visit_days', label: '접속일', num: true },
-    { key: 'checked', label: 'QT 완료', num: true },
+    { key: 'done_days', label: '완료한 날', num: true },
+    { key: 'checked', label: '오늘 QT', num: true },
     { key: 'plan_done', label: '권별 QT', num: true },
     { key: 'meditation', label: '묵상', num: true },
     { key: 'thanks', label: '감사', num: true },
@@ -4824,12 +4924,13 @@
             ['하이라이트', t.highlights],
           ]),
           recentDoneCard(s.recent_done || []),
+          doneCalendar(u.id),
           h('div', { class: 'card' }, barChart({
             title: '월별 접속일',
             unit: '일',
             data: s.visit_months.map((m) => { const [y, mo] = parts(m.ym); return { label: DICT ? DICT.monthsShort[mo - 1] : `${mo}월`, full: formatMonth(y, mo), value: m.days }; }),
           })),
-          monthlyCharts(s.monthly)));
+          activityCharts(s)));
     } catch (e) {
       body.append(h('p', { class: 'form-error' }, e.message));
     }

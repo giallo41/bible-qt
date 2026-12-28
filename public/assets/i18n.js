@@ -27,6 +27,10 @@ window.BQT_I18N = {
       // 달력과 날짜
       '오늘': 'Today',
       '말씀 있음': 'Scripture',
+      '일별': 'Daily',
+      '주별': 'Weekly',
+      '월별': 'Monthly',
+      'QT 완료일': 'QT days',
       'QT 완료': 'QT done',
       'QT 완료 체크': 'Mark QT done',
       '일 완료#1': 'day done',
@@ -192,6 +196,10 @@ window.BQT_I18N = {
       // 달력과 날짜
       '오늘': 'Heute',
       '말씀 있음': 'Bibeltext',
+      '일별': 'Täglich',
+      '주별': 'Wöchentlich',
+      '월별': 'Monatlich',
+      'QT 완료일': 'QT-Tage',
       'QT 완료': 'QT erledigt',
       'QT 완료 체크': 'QT abhaken',
       '일 완료#1': 'Tag erledigt',
