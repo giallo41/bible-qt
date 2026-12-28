@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 34;
+const SCHEMA_VERSION = 35;
 
 function migrate(PDO $pdo): void
 {
@@ -213,6 +213,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 34) {
             migrate_v34($pdo);
+        }
+        if ($version < 35) {
+            migrate_v35($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -762,6 +765,24 @@ function migrate_v28(PDO $pdo): void
         ) WITHOUT ROWID;
         CREATE INDEX note_groups_group ON note_groups(group_id);
         ALTER TABLE users ADD COLUMN share_default TEXT;
+        SQL);
+}
+
+/**
+ * 다시 공개: a qt_days row with `source_date` opens that day's passage again on another date. It holds
+ * no text of its own (so there is one passage to edit), while notes, hearts, highlights and completions
+ * stay with the date they were made on. source_date always names an original, never another reopening.
+ * Read passages through `qt_view`; write them to qt_days, on the original's row.
+ */
+function migrate_v35(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        ALTER TABLE qt_days ADD COLUMN source_date TEXT;
+        CREATE INDEX qt_days_source ON qt_days(source_date) WHERE source_date IS NOT NULL;
+        CREATE VIEW qt_view AS
+            SELECT d.date, d.source_date, s.title, s.reference, s.passage, s.commentary, s.question1, s.question2,
+                s.youtube_url, s.updated_at
+            FROM qt_days d JOIN qt_days s ON s.date = COALESCE(d.source_date, d.date);
         SQL);
 }
 

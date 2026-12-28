@@ -72,7 +72,8 @@
       period: { key: '30', from: '', to: '' }, periodLoading: false, customOpen: false }, // 사용자별 활동 기간
     kb: { list: null, listTried: false, recentBooks: new Set(), planBooks: new Set(), book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
     guide: { list: null, id: 0, posts: {}, error: '' }, // 이용 안내
-    plan: { book: 0, date: '', query: '', days: null, books: null, done: {}, item: {}, taken: {}, error: '' }, // 권별 QT
+    plan: { book: 0, date: '', query: '', days: null, books: null, done: {}, checked: {}, item: {}, taken: {}, error: '' }, // 권별 QT
+    earlier: {}, // date -> its day payload, for 지난 공개의 나눔 opened under a passage's later date
     guestDays: 7, // days a visitor who isn't signed in can read (server says how many)
     mustChangePassword: false, // signed in with a temporary password (emailed or from an admin)
   };
@@ -721,7 +722,8 @@
     state.me = { ...state.me, comments: null, commentsMore: false, stats: null, notes: null, highlights: null, awards: null, books: null, bookSel: 0, prayers: newPrayers(state.me.prayers.gid), error: '' };
     state.admin = { ...state.admin, stats: null, visits: null, youtube: null, members: null, groups: null, hosting: null, error: '' };
     state.kb = { ...state.kb, list: null, listTried: false, recentBooks: new Set(), planBooks: new Set(), items: {}, error: '' };
-    state.plan = { ...state.plan, days: null, books: null, done: {}, item: {}, error: '' };
+    state.plan = { ...state.plan, days: null, books: null, done: {}, checked: {}, item: {}, error: '' };
+    state.earlier = {};
   }
 
   function afterSignIn(user, message) {
@@ -883,6 +885,7 @@
       ...qtCards(day),
       notesCard(day, isFuture),
       sharedCard(day),
+      earlierCard(day),
     ].filter(Boolean));
   }
 
@@ -1614,6 +1617,49 @@
     return card;
   }
 
+  /**
+   * A passage opened again (다시 공개) starts with an empty page; what was shared on its earlier dates,
+   * and the member's own notes from then, stay folded here. Hearts and comments work as on their own day.
+   */
+  function earlierCard(day) {
+    if (!day.earlier?.length) return null;
+    return h('section', { class: 'card earlier-card', 'aria-label': '지난 공개의 나눔' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '지난 공개의 나눔')),
+      day.earlier.map(({ date, notes }) => {
+        const got = state.earlier[date];
+        return h('div', { class: 'earlier-round' },
+          h('button', { class: 'more-btn', type: 'button', 'aria-expanded': String(!!got), onclick: () => toggleEarlier(date) },
+            got ? `${formatDateShort(date)} 나눔 접기` : `${formatDateShort(date)}에 나눈 묵상 · 감사 ${notes}개 보기`, icon(got ? 'up' : 'down')),
+          !got ? null : got.loading ? h('p', { class: 'muted' }, '불러오는 중…') : [
+            h('ul', { class: 'note-list shared-list' }, [...got.notes.map((n) => [n, true]), ...got.shared.map((n) => [n, false])].map(([n, mine]) => h('li', { class: 'note-item' },
+              h('div', { class: 'note-meta' },
+                h('span', { class: 'author' }, mine ? '내 기록' : n.author),
+                h('span', { class: `kind kind-${n.kind}` }, KINDS[n.kind]?.label ?? n.kind),
+                mine ? visibilityBadge(n) : n.share === 'group' ? groupBadge(n) : null,
+                h('time', { datetime: n.created_at.replace(' ', 'T') }, formatStamp(n.created_at)),
+                mine ? likeCount(n) : null),
+              h('p', { class: 'note-body' }, n.body),
+              mine && !n.is_public ? null : h('div', { class: 'note-foot' }, mine ? null : likeButton(n), commentToggle(n)),
+              mine && !n.is_public ? null : commentBlock(n)))),
+            h('a', { class: 'earlier-link', href: `#${date}` }, `${formatDateShort(date)} 화면으로 가기`, icon('right'))]);
+      }));
+  }
+
+  async function toggleEarlier(date) {
+    if (state.earlier[date]) { delete state.earlier[date]; rerenderView(); return; }
+    const mark = { loading: true };
+    state.earlier[date] = mark;
+    rerenderView();
+    try {
+      const data = await api('day', { params: { date, plan: 1 } });
+      if (state.earlier[date] === mark) state.earlier[date] = data;
+    } catch (e) {
+      if (state.earlier[date] === mark) delete state.earlier[date];
+      toast(e.message);
+    }
+    rerenderView();
+  }
+
   /** Hearts received on one of my shared notes (read-only). */
   function likeCount(note) {
     if (!note.is_public || !note.like_count) return null;
@@ -1830,7 +1876,7 @@
 
   /** Put a note's fresh comment list on every loaded copy of it (오늘 QT and 권별 QT). */
   function storeComments(noteId, comments) {
-    for (const d of [state.day, ...Object.values(state.plan.item)]) {
+    for (const d of [state.day, ...Object.values(state.plan.item), ...Object.values(state.earlier)]) {
       for (const n of [...(d?.shared || []), ...(d?.notes || [])]) if (n.id === noteId) n.comments = comments;
     }
   }
@@ -1902,6 +1948,7 @@
   function storeDay(data) {
     if (data.date === state.selected) state.day = data;
     if (state.plan.item[data.date]) state.plan.item[data.date] = data;
+    state.plan.checked = { ...state.plan.checked, [data.date]: data.checked };
   }
 
   function saveNote(payload, onSuccess) {
@@ -1979,6 +2026,7 @@
       const data = await api('check', { body: { date, checked } });
       invalidateMe();
       if (state.day && state.day.date === data.date) state.day.checked = data.checked;
+      state.plan.checked = { ...state.plan.checked, [data.date]: data.checked };
       renderDay();
       refreshMonth();
       if (!announceAwards(data.new_awards)) toast(data.checked ? 'QT 완료로 체크했어요.' : '체크를 해제했어요.');
@@ -2813,10 +2861,18 @@
     return `${parts.join(', ')}${koOnly('장')}`;
   }
 
-  /** Group published QT days by book: each book gets its entries sorted by first chapter. */
+  /**
+   * Group published QT days by book: each book gets its entries sorted by first chapter. A passage
+   * opened again (다시 공개) is still one entry: `dates` holds all its dates, the original's first, and
+   * `date` is where it is read now — the last one already open, so 오늘 QT and 권별 QT share a round.
+   */
   function planByBook(days) {
     const books = BOOKS.map((_, i) => ({ n: i + 1, entries: [] }));
+    const again = {};
+    for (const d of days) if (d.source_date) (again[d.source_date] ||= []).push(d.date);
     for (const d of days) {
+      if (d.source_date) continue;
+      const dates = [d.date, ...(again[d.date] || [])];
       const byBook = new Map();
       for (const r of parseReference(d.reference)) {
         if (!byBook.has(r.book)) byBook.set(r.book, []);
@@ -2825,7 +2881,7 @@
       for (const [book, ranges] of byBook) {
         const chs = ranges.filter((r) => r.from > 0).map((r) => r.from);
         books[book - 1].entries.push({
-          date: d.date, title: d.title, reference: d.reference,
+          date: dates.filter((x) => x <= state.today).pop() || d.date, dates, title: d.title, reference: d.reference,
           label: chapterLabel(ranges), sortCh: chs.length ? Math.min(...chs) : 999,
         });
       }
@@ -2834,10 +2890,16 @@
     return books;
   }
 
+  /** When this entry was last marked done in 권별 QT, on any of its dates; '' if never. */
+  const entryDone = (e) => e.dates.reduce((at, d) => (state.plan.done[d] > at ? state.plan.done[d] : at), '');
+  /** How many of these dates of a passage the member has completed, as 오늘 QT or 권별 QT. */
+  const readsOn = (dates) => dates.filter((d) => state.plan.done[d] || state.plan.checked[d]).length;
+
   async function loadPlan() {
     const data = await api('plan');
     state.plan.days = data.days;
     state.plan.done = data.done;
+    state.plan.checked = Object.fromEntries((data.checked || []).map((d) => [d, true]));
     state.plan.taken = data.taken || {}; // admins only: every date that already has a QT
     state.plan.books = planByBook(data.days);
   }
@@ -2848,17 +2910,16 @@
    * null when they never finished one, or nothing undone comes after it.
    */
   function planResumeTarget() {
-    const done = state.plan.done || {};
     const order = [];
     for (const b of state.plan.books || []) for (const e of b.entries) order.push({ n: b.n, e });
     let last = -1;
     let lastAt = '';
     order.forEach((x, i) => {
-      const at = done[x.e.date];
+      const at = entryDone(x.e);
       if (at && at >= lastAt) { last = i; lastAt = at; }
     });
     if (last < 0) return null;
-    return order.slice(last + 1).find((x) => !done[x.e.date]) || null;
+    return order.slice(last + 1).find((x) => !entryDone(x.e)) || null;
   }
 
   /** On #plan: jump to where the member left off, if anywhere. True when it did. */
@@ -2926,16 +2987,15 @@
   function renderPlanIndex() {
     if (!state.plan.books) { pageShell(tx('권별 QT'), '성경 각 권을 내 속도에 맞춰', loadingCard()); return; }
     const books = state.plan.books;
-    const done = state.plan.done;
     const admin = !!state.user.is_admin;
     const entryTotal = books.reduce((n, b) => n + b.entries.length, 0);
-    const doneTotal = Object.keys(done).length;
+    const doneTotal = books.reduce((n, b) => n + b.entries.filter(entryDone).length, 0);
 
     const tiles = [];
     const tile = (n) => {
       const b = books[n - 1];
       const total = b.entries.length;
-      const doneHere = b.entries.filter((e) => done[e.date]).length;
+      const doneHere = b.entries.filter(entryDone).length;
       const sub = total ? (doneHere ? `${doneHere}/${total}${koOnly(' 완료')}` : `${total}${koOnly('개')} QT`) : tx('준비 중');
       const kids = [
         h('span', { class: 'kb-book-name' }, bookLabel(n), doneHere ? h('span', { class: 'plan-book-done', 'aria-label': `${doneHere}개 완료` }, String(doneHere)) : null),
@@ -2988,7 +3048,6 @@
   function renderPlanBook(n) {
     const name = bookName(n);
     const b = state.plan.books[n - 1];
-    const done = state.plan.done;
     // Previous / next book that has QT entries.
     const has = (i) => state.plan.books[i - 1]?.entries.length;
     let prev = n - 1; while (prev >= 1 && !has(prev)) prev--;
@@ -2999,12 +3058,14 @@
       prev >= 1 ? h('a', { class: 'kb-step', href: `#plan/${prev}`, 'aria-label': `이전 책: ${bookName(prev)}` }, icon('left'), bookLabel(prev)) : null,
       next <= 66 ? h('a', { class: 'kb-step', href: `#plan/${next}`, 'aria-label': `다음 책: ${bookName(next)}` }, bookLabel(next), icon('right')) : null);
 
-    const doneHere = b.entries.filter((e) => done[e.date]).length;
+    const doneHere = b.entries.filter(entryDone).length;
     const subtitle = b.entries.length ? `${bookPlace(n)} · ${doneHere}/${b.entries.length}${koOnly(' 완료')}` : bookPlace(n);
 
     const admin = !!state.user.is_admin;
     const adminBar = admin ? h('div', { class: 'admin-bar' },
       h('span', { class: 'admin-note' }, '등록할 때 오늘 QT 공개일을 함께 정해요'),
+      b.entries.some((e) => e.dates[0] <= state.today)
+        ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtReopen(n, b.entries, `${name} 전체`) }, '책 전체 다시 공개') : null,
       h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => openQtEditor({ date: '', qt: null }, { planBook: n }) }, `＋ ${name} QT 등록`)) : null;
 
     let body;
@@ -3014,14 +3075,17 @@
     } else {
       body = h('section', { class: 'card plan-list', 'aria-label': `${name} QT 목록` },
         h('ul', null, b.entries.map((e) => {
-          const isDone = !!done[e.date];
-          return h('li', null, h('a', { class: `plan-row${isDone ? ' done' : ''}`, href: `#plan/${n}/${e.date}` },
-            h('span', { class: 'plan-row-check', 'aria-hidden': 'true' }, isDone ? icon('check') : null),
+          const doneAt = entryDone(e);
+          const reads = readsOn(e.dates);
+          const next = e.dates.find((d) => d > state.today);
+          return h('li', null, h('a', { class: `plan-row${doneAt ? ' done' : ''}`, href: `#plan/${n}/${e.date}` },
+            h('span', { class: 'plan-row-check', 'aria-hidden': 'true' }, doneAt ? icon('check') : null),
             h('span', { class: 'plan-row-ch' }, e.label || '—'),
             h('span', { class: 'plan-row-title' }, e.title || '(제목 없음)'),
-            admin ? h('span', { class: `plan-row-open${e.date > state.today ? ' upcoming' : ''}` },
-              `${formatDateShort(e.date)} ${e.date > state.today ? '공개 예정' : '공개'}`) : null,
-            isDone ? h('span', { class: 'plan-row-done' }, `${koOnly('완료 ')}${formatDateShort(done[e.date])}`) : null));
+            admin ? h('span', { class: `plan-row-open${next ? ' upcoming' : ''}` },
+              next ? `${formatDateShort(next)} ${next === e.dates[0] ? '공개 예정' : '다시 공개 예정'}` : `${formatDateShort(e.date)} 공개`) : null,
+            reads > 1 ? h('span', { class: 'plan-row-reads', 'aria-label': `${reads}회 읽음` }, timesRead(reads)) : null,
+            doneAt ? h('span', { class: 'plan-row-done' }, `${koOnly('완료 ')}${formatDateShort(doneAt)}`) : null));
         })));
     }
     pageShell(bookLabel(n), subtitle, nav, adminBar, body);
@@ -3030,7 +3094,7 @@
   function renderPlanRead(n, date) {
     const name = bookName(n);
     const b = state.plan.books[n - 1];
-    const idx = b.entries.findIndex((e) => e.date === date);
+    const idx = b.entries.findIndex((e) => e.dates.includes(date));
     const entry = b.entries[idx];
     const day = state.plan.item[date];
     const prev = idx > 0 ? b.entries[idx - 1] : null;
@@ -3043,14 +3107,17 @@
 
     if (!day) { pageShell(entry?.label ? `${bookLabel(n)} ${entry.label}` : bookLabel(n), bookPlace(n), nav, loadingCard()); return; }
     const isDone = !!state.plan.done[date];
+    const reads = readsOn(entry?.dates || [date]);
+    const before = readsOn((entry?.dates || []).filter((d) => d !== date));
     const completeBar = h('section', { class: `card plan-complete-bar${isDone ? ' is-done' : ''}` },
       h('div', { class: 'plan-complete-text' },
         isDone ? icon('check') : null,
-        h('span', null, isDone ? `${formatDateShort(state.plan.done[date])}에 완료했어요` : '이 QT를 다 읽으셨나요?')),
+        h('span', null, isDone ? `${formatDateShort(state.plan.done[date])}에 완료했어요${reads > 1 ? ` · ${reads}회 읽음` : ''}`
+          : before ? `${before}회 읽은 말씀이에요. 다시 다 읽으셨나요?` : '이 QT를 다 읽으셨나요?')),
       h('button', {
         class: `btn ${isDone ? '' : 'btn-primary'}`, type: 'button',
         onclick: () => togglePlanCheck(n, date, !isDone),
-      }, isDone ? tx('완료 취소') : tx('권별 QT 완료')));
+      }, isDone ? tx('완료 취소') : before ? '다시 완료' : tx('권별 QT 완료')));
 
     const upcoming = date > state.today;
     // Opening rolls around the world from UTC+14: once it has begun anywhere, the date is fixed.
@@ -3061,10 +3128,12 @@
           : movable ? `오늘 QT로 ${formatDay(date)} 현지 시간 00:00에 공개돼요`
             : `${formatDay(date)} 공개가 일부 나라에서 이미 시작됐어요 (날짜 변경 불가)`),
       movable ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtMove(n, date) }, '공개일 변경') : null,
+      entry && entry.dates[0] <= state.today
+        ? h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtReopen(n, [entry], `${name} ${entry.label}`.trim()) }, '공개 일정 · 다시 공개') : null,
       h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openQtEditor(day) }, '말씀·해설 편집')) : null;
 
     pageShell(entry?.label ? `${bookLabel(n)} ${entry.label}` : bookLabel(n), bookPlace(n), nav, adminBar, ...qtCards(day, { plan: true, planBook: n }),
-      completeBar, notesCard(day, false, { plan: true }), sharedCard(day));
+      completeBar, notesCard(day, false, { plan: true }), sharedCard(day), earlierCard(day));
   }
 
   function togglePlanCheck(n, date, done) {
@@ -3522,7 +3591,8 @@
    */
   async function celebrateBooks(date, { counted = false, plan = false } = {}) {
     const planDone = new Set(!plan ? [] : (state.plan.books || [])
-      .filter((b) => b.entries.some((e) => e.date === date) && b.entries.every((e) => state.plan.done[e.date]))
+      // Read again while its earlier round was done already: that didn't finish the book just now.
+      .filter((b) => b.entries.some((e) => e.dates.includes(date) && e.dates.every((d) => d === date || !state.plan.done[d])) && b.entries.every(entryDone))
       .map((b) => b.n));
     if (!counted && !planDone.size) return;
     let days;
@@ -5763,11 +5833,14 @@
       : Promise.resolve(null);
     usage.then((u) => {
       const summary = usageSummary(u);
-      if (!summary) return;
+      const again = u?.dates.length > 1 ? h('span', null, `${u.dates.map(formatDateShort).join(', ')}에 공개하는 본문이에요. 고치면 모든 날짜에 함께 바뀌어요.`) : null;
+      if (!summary && !again) return;
+      usageNote.hidden = false;
+      if (!summary) { usageNote.replaceChildren(again); return; }
       usageNote.replaceChildren(
         h('strong', null, `회원 기록이 있는 글이에요 · ${summary}`),
+        again || '',
         h('span', null, '글자를 고치는 건 괜찮아요. 본문 범위의 책·장을 바꾸거나 하이라이트한 구절이 바뀌는 수정이면 저장 전에 한 번 더 여쭤볼게요.'));
-      usageNote.hidden = false;
     });
     let dateField = null;
     if (planNew) {
@@ -5799,7 +5872,7 @@
     const save = h('button', { class: 'btn btn-primary', type: 'submit' }, '저장');
     const cancelBtn = h('button', { class: 'btn', type: 'button' }, '취소');
     form.append(h('div', { class: 'form-actions' },
-      day.qt ? h('button', {
+      day.qt && !day.qt.source_date ? h('button', {
         class: 'btn btn-danger',
         type: 'button',
         onclick: () => {
@@ -5820,7 +5893,12 @@
       save.disabled = true;
       try {
         const data = await api(route, { body });
+        // The passage may be on screen under another of its dates (다시 공개).
+        const of = (q, d) => q?.source_date || d;
         if (state.day && state.day.date === body.date) state.day.qt = data.qt;
+        else if (state.day?.qt && data.qt && of(state.day.qt, state.day.date) === of(data.qt, body.date)) {
+          state.day.qt = { ...data.qt, date: state.day.date, source_date: state.day.qt.source_date };
+        }
         state.playing = '';
         clearQtDraft(draftKey);
         dlg.close();
@@ -5951,6 +6029,7 @@
   function afterQtChange({ reopen = true } = {}) {
     invalidatePlan();
     state.plan.item = {};
+    state.earlier = {};
     refreshMonth();
     if (!reopen) return;
     if (state.view === 'plan') openPlan(state.plan.book, state.plan.date);
@@ -5977,7 +6056,8 @@
   /** Change the date a not-yet-released QT opens as 오늘 QT (members' 권별 QT records move with it). */
   function openQtMove(n, date) {
     const dlg = $('#qt-dialog');
-    const qt = state.plan.item[date]?.qt || {};
+    const qt = state.plan.item[date]?.qt || state.plan.books[n - 1].entries.find((e) => e.dates.includes(date)) || {};
+    const stay = state.plan.date !== date; // opened from 공개 일정, on another date of the passage
     const input = h('input', { type: 'date', id: 'f-move-date', required: true, min: state.today, value: date });
     const hint = h('span', { class: 'hint' });
     const update = () => {
@@ -6008,8 +6088,8 @@
         if (draft) { writeQtDraft(to, draft); clearQtDraft(date); }
         if (state.day && (state.day.date === date || state.day.date === to)) state.day = null;
         dlg.close();
-        afterQtChange({ reopen: false });
-        location.hash = `#plan/${n}/${to}`;
+        afterQtChange({ reopen: stay });
+        if (!stay) location.hash = `#plan/${n}/${to}`;
         toast(`${formatDay(to)} 공개로 옮겼어요.`);
       } catch (ex) {
         err.textContent = ex.message;
@@ -6021,7 +6101,98 @@
     dlg.removeAttribute('data-sticky');
     dlg.replaceChildren(h('div', { class: 'dialog-body' },
       h('div', { class: 'dialog-head' }, h('h2', null, '오늘 QT 공개일 변경'), closeButton(dlg)), form));
-    dlg.showModal();
+    if (!dlg.open) dlg.showModal();
+  }
+
+  /** The first `days` free days in a row, from tomorrow. */
+  function freeRun(days) {
+    let start = addDays(state.today, 1);
+    for (let d = start, n = 0; n < days; d = addDays(d, 1)) {
+      if (state.plan.taken[d] !== undefined) { n = 0; start = addDays(d, 1); } else n++;
+    }
+    return start;
+  }
+
+  /**
+   * 다시 공개 (admin): the dates these 권별 QT entries open on, and one more round of them, a day each
+   * from the chosen date. The passage isn't copied; every date keeps its own notes and completions.
+   */
+  function openQtReopen(n, entries, what) {
+    const dlg = $('#qt-dialog');
+    const one = entries.length === 1;
+    const ready = entries.filter((e) => e.dates[0] <= state.today);
+    const planned = entries.flatMap((e) => e.dates.slice(1)).filter((d) => d > releaseFrontier()).sort();
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const save = h('button', { class: 'btn btn-primary', type: 'submit' }, '다시 공개');
+    const run = async (route, body, done) => {
+      err.textContent = '';
+      save.disabled = true;
+      try {
+        await api(route, { body });
+        if (state.day && state.day.date > state.today) state.day = null;
+        dlg.close();
+        // On a date just taken back, fall back to where the passage is read now.
+        const gone = route === 'qt_reopen_cancel' && body.dates.includes(state.plan.date);
+        afterQtChange({ reopen: !gone });
+        if (gone) location.hash = `#plan/${n}`;
+        toast(done);
+      } catch (ex) {
+        err.textContent = ex.message;
+        save.disabled = false;
+      }
+    };
+    const cancel = (dates, label) => {
+      if (confirm(`${label} 다시 공개를 취소할까요? 본문과 이미 공개된 날짜의 기록은 그대로 남아요.`)) run('qt_reopen_cancel', { dates }, '다시 공개를 취소했어요.');
+    };
+
+    const small = (label, onclick, cls = '') => h('button', { class: `btn btn-sm ${cls}`, type: 'button', onclick }, label);
+    const schedule = one
+      ? h('ul', { class: 'open-dates' }, entries[0].dates.map((d, i) => h('li', null,
+        h('strong', null, formatDateShort(d)),
+        h('span', { class: 'muted small' }, `${i === 0 ? '첫 공개' : `${i + 1}번째 공개`}${d > state.today ? ' 예정' : ''}`),
+        h('span', { class: 'spacer' }),
+        i > 0 && d > releaseFrontier() ? [small('변경', () => openQtMove(n, d)), small('취소', () => cancel([d], formatDay(d)), 'btn-danger')] : null)))
+      : planned.length ? h('ul', { class: 'open-dates' }, h('li', null,
+        h('strong', null, `다시 공개 예정 ${planned.length}편`),
+        h('span', { class: 'muted small' }, `${formatDateShort(planned[0])} ~ ${formatDateShort(planned[planned.length - 1])}`),
+        h('span', { class: 'spacer' }),
+        small('모두 취소', () => cancel(planned, `예정된 ${planned.length}편의`), 'btn-danger'))) : null;
+
+    const input = h('input', { type: 'date', id: 'f-reopen-date', required: true, min: state.today, value: freeRun(ready.length) });
+    const hint = h('span', { class: 'hint' });
+    const update = () => {
+      const ok = isValidDate(input.value);
+      const dates = ok ? ready.map((_, i) => addDays(input.value, i)) : [];
+      const taken = dates.filter((d) => state.plan.taken[d] !== undefined);
+      hint.textContent = !ok ? '날짜를 골라 주세요.'
+        : taken.length ? `이미 QT가 있는 날짜가 ${taken.length}일 있어요 (${taken.slice(0, 3).map(formatDateShort).join(', ')}${taken.length > 3 ? ' …' : ''}). 다른 날짜를 골라 주세요.`
+          : one ? (input.value > state.today ? `${formatDay(input.value)} 00:00(회원마다 현지 시간)에 오늘 QT로 다시 공개돼요. 권별 QT에서도 그날부터 다시 완료할 수 있어요.`
+            : '오늘로 저장하면 바로 오늘 QT에 보이고, 되돌릴 수 없어요.')
+            : `${formatDateShort(dates[0])}부터 ${formatDateShort(dates[dates.length - 1])}까지 하루에 하나씩, ${ready.length}편을 장 순서대로 다시 공개해요.`;
+      hint.classList.toggle('hint-warn', taken.length > 0);
+      save.disabled = !ok || taken.length > 0 || input.value < state.today;
+    };
+    input.addEventListener('input', update);
+    update();
+    const form = h('form', { class: 'form' }, schedule,
+      h('div', { class: 'field' }, h('label', { for: 'f-reopen-date' }, one ? '다시 공개할 날짜' : '다시 공개 시작일'), input, hint),
+      ready.length < entries.length ? h('p', { class: 'hint' }, `아직 공개 전인 ${entries.length - ready.length}편은 빠져요.`) : null,
+      h('p', { class: 'hint' }, '같은 본문을 새 날짜에 한 번 더 공개해요. 지난 공개의 묵상·감사, 하트, 완료 기록은 그대로 남고, 새 날짜에 완료하면 한 번 더 읽은 것으로 세어요.'),
+      err,
+      h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }),
+        h('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, '닫기'), save));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const start = input.value;
+      const last = addDays(start, ready.length - 1);
+      run('qt_reopen', { dates: ready.map((x) => x.dates[0]), start },
+        one ? `${formatDay(start)}에 다시 공개돼요.` : `${formatDateShort(start)} ~ ${formatDateShort(last)}에 ${ready.length}편을 다시 공개해요.`);
+    });
+    dlg.onclose = null;
+    dlg.removeAttribute('data-sticky');
+    dlg.replaceChildren(h('div', { class: 'dialog-body' },
+      h('div', { class: 'dialog-head' }, h('h2', null, `${what} · 공개 일정`), closeButton(dlg)), form));
+    if (!dlg.open) dlg.showModal();
   }
 
   // ---------- QT editor drafts (localStorage, this browser only) ----------
@@ -6208,6 +6379,7 @@
       refreshKbNew();
       if (me.today === state.today) return;
       state.today = me.today;
+      if (state.plan.days) state.plan.books = planByBook(state.plan.days); // a passage's new round may open today
       renderAccount();
       renderCalendar();
       renderDay();

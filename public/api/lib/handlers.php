@@ -60,6 +60,8 @@ function handle_request(): void
             'qt_save' => 'route_qt_save',
             'qt_move' => 'route_qt_move',
             'qt_delete' => 'route_qt_delete',
+            'qt_reopen' => 'route_qt_reopen',
+            'qt_reopen_cancel' => 'route_qt_reopen_cancel',
             'qt_image_upload' => 'route_qt_image_upload',
             'knowledge_save' => 'route_knowledge_save',
             'knowledge_delete' => 'route_knowledge_delete',
@@ -333,7 +335,7 @@ function sign_in(int $uid, int $tokenVersion = 0): void
 
 function find_qt(string $date): ?array
 {
-    $st = db()->prepare('SELECT date, title, reference, passage, commentary, question1, question2, youtube_url, updated_at FROM qt_days WHERE date = ?');
+    $st = db()->prepare('SELECT date, source_date, title, reference, passage, commentary, question1, question2, youtube_url, updated_at FROM qt_view WHERE date = ?');
     $st->execute([$date]);
     $qt = $st->fetch();
     if (!$qt) {
@@ -342,6 +344,37 @@ function find_qt(string $date): ?array
     $qt['questions'] = array_values(array_filter([$qt['question1'], $qt['question2']], fn ($q) => $q !== ''));
     unset($qt['question1'], $qt['question2']);
     return $qt;
+}
+
+/** The date that holds this day's passage: its own, or the original's when the day is a 다시 공개. */
+function qt_source(string $date): string
+{
+    $st = db()->prepare('SELECT source_date FROM qt_days WHERE date = ?');
+    $st->execute([$date]);
+    return $st->fetchColumn() ?: $date;
+}
+
+/** Every date a passage opens on, the original's first. */
+function qt_open_dates(string $source): array
+{
+    $st = db()->prepare('SELECT date FROM qt_days WHERE date = :s OR source_date = :s ORDER BY source_date IS NOT NULL, date');
+    $st->execute([':s' => $source]);
+    return $st->fetchAll(PDO::FETCH_COLUMN);
+}
+
+/** For a passage opened again: its earlier dates holding notes this member may read (their own or shared), latest first. */
+function earlier_openings(string $date, int $uid): array
+{
+    $visible = NOTE_VISIBLE_SQL;
+    $st = db()->prepare(<<<SQL
+        SELECT q.date, COUNT(*) AS notes
+        FROM qt_days q JOIN notes n ON n.date = q.date
+        WHERE (q.date = :src OR q.source_date = :src) AND q.date < :date AND q.date <= :today
+            AND (n.user_id = :viewer OR {$visible})
+        GROUP BY q.date ORDER BY q.date DESC
+        SQL);
+    $st->execute([':src' => qt_source($date), ':date' => $date, ':today' => today(), ':viewer' => $uid]);
+    return array_map(fn ($r) => ['date' => $r['date'], 'notes' => (int) $r['notes']], $st->fetchAll());
 }
 
 function is_checked(int $uid, string $date): bool
@@ -423,6 +456,7 @@ function day_payload(string $date, ?array $u): array
         'checked' => $checked,
         'highlights' => $highlights,
         'shared' => $shared,
+        'earlier' => $uid > 0 ? earlier_openings($date, $uid) : [], // visitors can't open older days
     ];
 }
 
@@ -902,6 +936,7 @@ function route_qt_save(): void
     if (!empty(input()['create_only']) && ($taken = find_qt($date)) !== null) {
         fail("그 날짜에는 이미 QT가 있어요 ({$taken['reference']} {$taken['title']}). 다른 날짜를 골라 주세요.", 409);
     }
+    // A 다시 공개 day shows the original's passage: edit it there, for every date it opens on.
     db()->prepare(<<<'SQL'
         INSERT INTO qt_days (date, title, reference, passage, commentary, question1, question2, youtube_url, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -909,7 +944,7 @@ function route_qt_save(): void
             title = excluded.title, reference = excluded.reference, passage = excluded.passage,
             commentary = excluded.commentary, question1 = excluded.question1, question2 = excluded.question2,
             youtube_url = excluded.youtube_url, updated_at = excluded.updated_at
-        SQL)->execute([$date, $title, $reference, $passage, $commentary, $questions[0] ?? '', $questions[1] ?? '', $youtube, now()]);
+        SQL)->execute([qt_source($date), $title, $reference, $passage, $commentary, $questions[0] ?? '', $questions[1] ?? '', $youtube, now()]);
     json_out(['qt' => find_qt($date)]);
 }
 
@@ -959,23 +994,25 @@ function route_qt_move(): void
     json_out(['from' => $from, 'to' => $to, 'qt' => find_qt($to)]);
 }
 
-/** Members' records on one QT day, so the editor can warn before an edit that would disturb them. */
+/** Members' records on one passage (all the dates it opens on), so the editor can warn before an edit that would disturb them. */
 function route_qt_usage(): void
 {
     require_admin();
-    $date = date_param($_GET['date'] ?? null);
-    $count = function (string $sql) use ($date): int {
-        $st = db()->prepare($sql);
-        $st->execute([$date]);
+    $dates = qt_open_dates(qt_source(date_param($_GET['date'] ?? null)));
+    $in = implode(',', array_fill(0, count($dates), '?')) ?: 'NULL';
+    $count = function (string $sql) use ($dates, $in): int {
+        $st = db()->prepare("{$sql} WHERE date IN ({$in})");
+        $st->execute($dates);
         return (int) $st->fetchColumn();
     };
-    $st = db()->prepare('SELECT DISTINCT line FROM highlights WHERE date = ? ORDER BY line');
-    $st->execute([$date]);
+    $st = db()->prepare("SELECT DISTINCT line FROM highlights WHERE date IN ({$in}) ORDER BY line");
+    $st->execute($dates);
     json_out([
-        'checks' => $count('SELECT COUNT(*) FROM checks WHERE date = ?'),
-        'plan_checks' => $count('SELECT COUNT(*) FROM plan_checks WHERE date = ?'),
-        'highlighters' => $count('SELECT COUNT(DISTINCT user_id) FROM highlights WHERE date = ?'),
-        'notes' => $count('SELECT COUNT(*) FROM notes WHERE date = ?'),
+        'dates' => $dates,
+        'checks' => $count('SELECT COUNT(DISTINCT user_id) FROM checks'),
+        'plan_checks' => $count('SELECT COUNT(DISTINCT user_id) FROM plan_checks'),
+        'highlighters' => $count('SELECT COUNT(DISTINCT user_id) FROM highlights'),
+        'notes' => $count('SELECT COUNT(*) FROM notes'),
         'highlight_lines' => array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN)),
     ]);
 }
@@ -984,8 +1021,111 @@ function route_qt_delete(): void
 {
     require_admin();
     $date = date_param(input()['date'] ?? null);
+    if (qt_source($date) !== $date) {
+        fail('다시 공개한 날짜예요. 권별 QT의 "공개 일정"에서 취소해 주세요.');
+    }
+    if (count(qt_open_dates($date)) > 1) {
+        fail('다른 날짜에 다시 공개한 본문이라 삭제할 수 없어요. 다시 공개한 날짜가 있으면 원본이 있어야 해요.');
+    }
     db()->prepare('DELETE FROM qt_days WHERE date = ?')->execute([$date]);
     json_out(['qt' => null]);
+}
+
+const REOPEN_MAX = 200;
+
+/** A list of dates from the request body. */
+function dates_in(string $key): array
+{
+    $list = input()[$key] ?? null;
+    if (!is_array($list) || !$list || count($list) > REOPEN_MAX) {
+        fail('날짜 목록이 올바르지 않습니다.');
+    }
+    return array_values(array_unique(array_map('date_param', $list)));
+}
+
+/**
+ * 다시 공개: open passages already released once more, one a day from `start`, in the order given.
+ * All or nothing: a day that already has a QT stops it.
+ */
+function route_qt_reopen(): void
+{
+    require_admin();
+    $sources = array_values(array_unique(array_map('qt_source', dates_in('dates'))));
+    $start = date_param(input()['start'] ?? null);
+    if ($start < today()) {
+        fail('오늘 이후 날짜로만 다시 공개할 수 있어요.');
+    }
+    $db = db();
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $taken = [];
+        $opened = [];
+        $add = $db->prepare('INSERT INTO qt_days (date, source_date, updated_at) VALUES (?, ?, ?)');
+        foreach ($sources as $i => $source) {
+            if (find_qt($source) === null || $source > release_frontier()) {
+                $db->exec('ROLLBACK');
+                fail("{$source}의 본문은 아직 공개되지 않아서 다시 공개할 수 없어요.");
+            }
+            $date = date('Y-m-d', strtotime("{$start} +{$i} days"));
+            if (find_qt($date) !== null) {
+                $taken[] = $date;
+                continue;
+            }
+            $add->execute([$date, $source, now()]);
+            $opened[] = $date;
+        }
+        if ($taken) {
+            $db->exec('ROLLBACK');
+            fail('이미 QT가 있는 날짜가 있어요: ' . implode(', ', array_slice($taken, 0, 5))
+                . (count($taken) > 5 ? ' 외 ' . (count($taken) - 5) . '일' : '') . '. 다른 날짜를 골라 주세요.', 409);
+        }
+        $db->exec('COMMIT');
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) {
+            $db->exec('ROLLBACK');
+        }
+        throw $e;
+    }
+    json_out(['dates' => $opened]);
+}
+
+/** Take back 다시 공개 dates that haven't opened anywhere yet. The passage and its other dates stay. */
+function route_qt_reopen_cancel(): void
+{
+    require_admin();
+    $dates = dates_in('dates');
+    $db = db();
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $used = $db->prepare('SELECT EXISTS (SELECT 1 FROM notes WHERE date = :d) OR EXISTS (SELECT 1 FROM plan_checks WHERE date = :d)
+            OR EXISTS (SELECT 1 FROM highlights WHERE date = :d)');
+        $del = $db->prepare('DELETE FROM qt_days WHERE date = ? AND source_date IS NOT NULL');
+        foreach ($dates as $date) {
+            $why = null;
+            if (qt_source($date) === $date) {
+                $why = "{$date}은(는) 다시 공개한 날짜가 아니에요.";
+            } elseif ($date <= release_frontier()) {
+                $why = "{$date}은(는) 이미 공개되어 취소할 수 없어요. (공개는 나라마다 현지 시간 00:00에 시작돼요)";
+            } else {
+                $used->execute([':d' => $date]);
+                if ($used->fetchColumn()) {
+                    $why = "{$date}에는 회원이 미리 남긴 기록이 있어 취소할 수 없어요. 공개일 변경은 할 수 있어요.";
+                }
+            }
+            if ($why !== null) {
+                $db->exec('ROLLBACK');
+                fail($why);
+            }
+            $del->execute([$date]);
+        }
+        $db->exec('COMMIT');
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) {
+            $db->exec('ROLLBACK');
+        }
+        throw $e;
+    }
+    json_out(['dates' => $dates]);
 }
 
 // ---------- YouTube ----------
@@ -1124,7 +1264,7 @@ function route_my_highlights(): void
     // Newest highlighted first; 내 기록 shows them as cards, 20 more as the member scrolls.
     $st = db()->prepare(<<<'SQL'
         SELECT h.id, h.date, h.line, h.verse, h.text, h.reference, h.created_at, q.title
-        FROM highlights h LEFT JOIN qt_days q ON q.date = h.date
+        FROM highlights h LEFT JOIN qt_view q ON q.date = h.date
         WHERE h.user_id = ?
         ORDER BY h.created_at DESC, h.id DESC
         LIMIT ? OFFSET ?
@@ -1673,7 +1813,7 @@ function route_my_comments(): void
     $seen = (int) $st->fetchColumn();
     $st = db()->prepare(
         'SELECT c.id, c.body, c.created_at, u.name AS author, n.id AS note_id, n.date, n.kind, n.created_at AS note_created_at, n.body AS note_body,
-            (SELECT reference FROM qt_days q WHERE q.date = n.date) AS reference '
+            (SELECT reference FROM qt_view q WHERE q.date = n.date) AS reference '
         . RECEIVED_COMMENTS_SQL
         . ' ORDER BY c.created_at DESC, c.id DESC LIMIT :limit OFFSET :offset');
     $st->bindValue(':uid', $uid, PDO::PARAM_INT);
@@ -1920,7 +2060,7 @@ function route_admin_done_log(): void
         fail('월이 올바르지 않습니다.');
     }
     $st = db()->prepare('SELECT d.day, d.date, d.source, COALESCE(NULLIF(q.reference, \'\'), q.title, \'\') AS reference
-        FROM (' . DONE_SQL . ') d LEFT JOIN qt_days q ON q.date = d.date
+        FROM (' . DONE_SQL . ') d LEFT JOIN qt_view q ON q.date = d.date
         WHERE d.day LIKE :ym ORDER BY d.day, d.done_at, d.date');
     $st->execute([':u' => $uid, ':ym' => $ym . '-%']);
     $days = [];
@@ -1966,7 +2106,7 @@ function route_my_notes(): void
             (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count,
             (SELECT COUNT(*) FROM note_comments c WHERE c.note_id = n.id) AS comment_count,
             {$fresh}
-        FROM notes n LEFT JOIN qt_days q ON q.date = n.date
+        FROM notes n LEFT JOIN qt_view q ON q.date = n.date
         WHERE n.user_id = :uid
         SQL;
     $params = [':uid' => $uid] + $freshParams;
@@ -2002,7 +2142,7 @@ function route_my_notes(): void
                         COALESCE((SELECT MAX(l.created_at) FROM note_likes l WHERE l.note_id = n.id AND l.id > :likes_seen), ''),
                         COALESCE((SELECT MAX(c.created_at) FROM note_comments c WHERE c.note_id = n.id AND c.id > :comments_seen AND c.user_id <> n.user_id), '')
                     ) AS last_at
-                FROM notes n LEFT JOIN qt_days q ON q.date = n.date
+                FROM notes n LEFT JOIN qt_view q ON q.date = n.date
                 WHERE n.user_id = :uid AND n.is_public <> 0
             )
             WHERE new_likes > 0 OR new_comments > 0
@@ -2237,7 +2377,7 @@ function recent_done(int $uid, int $limit = 3): array
     $st = db()->prepare(<<<SQL
         SELECT d.date, d.done_at, d.source, COALESCE(NULLIF(q.reference, ''), q.title, '') AS reference
         FROM ({$done}) d
-        LEFT JOIN qt_days q ON q.date = d.date
+        LEFT JOIN qt_view q ON q.date = d.date
         ORDER BY d.done_at DESC
         LIMIT {$limit}
         SQL);
@@ -2375,7 +2515,7 @@ function route_my_books(): void
     // A day counts toward 성경 읽기 if completed EITHER as 오늘 QT (checks) or 권별 QT (plan_checks).
     $st = db()->prepare(<<<'SQL'
         SELECT q.date, q.reference
-        FROM qt_days q
+        FROM qt_view q
         WHERE q.reference <> ''
           AND ((q.date <= ? AND EXISTS (SELECT 1 FROM checks c WHERE c.user_id = ? AND c.date = q.date))
             OR EXISTS (SELECT 1 FROM plan_checks p WHERE p.user_id = ? AND p.date = q.date))
@@ -2394,7 +2534,7 @@ function route_plan(): void
 {
     $u = require_user();
     $uid = (int) $u['id'];
-    $st = db()->query('SELECT date, reference, title FROM qt_days WHERE reference <> \'\' ORDER BY date');
+    $st = db()->query('SELECT date, source_date, reference, title FROM qt_view WHERE reference <> \'\' ORDER BY date');
     $days = $st->fetchAll(PDO::FETCH_ASSOC);
     $st = db()->prepare('SELECT date, done_at FROM plan_checks WHERE user_id = ?');
     $st->execute([$uid]);
@@ -2402,10 +2542,15 @@ function route_plan(): void
     foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
         $done[$r['date']] = $r['done_at'];
     }
-    $out = ['days' => $days, 'done' => $done];
+    // Passages opened more than once are one entry in the client: which of their dates were done as 오늘 QT
+    // tells how many times the member has read them.
+    $st = db()->prepare('SELECT c.date FROM checks c JOIN qt_days q ON q.date = c.date
+        WHERE c.user_id = ? AND (q.source_date IS NOT NULL OR q.date IN (SELECT source_date FROM qt_days WHERE source_date IS NOT NULL))');
+    $st->execute([$uid]);
+    $out = ['days' => $days, 'done' => $done, 'checked' => $st->fetchAll(PDO::FETCH_COLUMN)];
     if ($u['is_admin']) {
         // Every occupied date (any reference), so the editor can suggest a free open date.
-        $out['taken'] = db()->query('SELECT date, title FROM qt_days ORDER BY date')->fetchAll(PDO::FETCH_KEY_PAIR);
+        $out['taken'] = db()->query('SELECT date, title FROM qt_view ORDER BY date')->fetchAll(PDO::FETCH_KEY_PAIR);
     }
     json_out($out);
 }
@@ -2697,7 +2842,7 @@ function route_admin_youtube(): void
             SUM(c.action = 'open') AS opens,
             COUNT(DISTINCT c.visitor) AS visitors,
             MAX(c.at) AS last_at
-        FROM {$clicks} AS c LEFT JOIN qt_days q ON q.date = c.qt_date
+        FROM {$clicks} AS c LEFT JOIN qt_view q ON q.date = c.qt_date
         GROUP BY c.qt_date
         ORDER BY (plays + opens) DESC, c.qt_date DESC
         LIMIT 100

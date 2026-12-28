@@ -87,7 +87,7 @@ function route_knowledge_list(): void
     }
     unset($r);
     $st = db()->prepare(<<<'SQL'
-        SELECT reference FROM qt_days WHERE reference <> '' AND (date BETWEEN :from AND :today
+        SELECT reference FROM qt_view WHERE reference <> '' AND (date BETWEEN :from AND :today
             OR date IN (SELECT date FROM plan_checks WHERE user_id = :uid AND done_at >= :from))
         SQL);
     $st->execute([

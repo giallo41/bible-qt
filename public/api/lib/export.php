@@ -348,7 +348,7 @@ function route_export_notes(): void
     $sql = <<<'SQL'
         SELECT n.date, n.kind, n.body, n.is_public, n.created_at, n.updated_at, q.title, q.reference,
             (SELECT COUNT(*) FROM note_likes l WHERE l.note_id = n.id) AS like_count
-        FROM notes n LEFT JOIN qt_days q ON q.date = n.date
+        FROM notes n LEFT JOIN qt_view q ON q.date = n.date
         WHERE n.user_id = ?
         SQL;
     $params = [$u['id']];
@@ -379,7 +379,7 @@ function route_export_highlights(): void
     }
     $st = db()->prepare(<<<'SQL'
         SELECT h.date, h.verse, h.text, h.reference AS hl_reference, h.created_at, q.title, q.reference
-        FROM highlights h LEFT JOIN qt_days q ON q.date = h.date
+        FROM highlights h LEFT JOIN qt_view q ON q.date = h.date
         WHERE h.user_id = ?
         ORDER BY h.date, h.line
         SQL);
