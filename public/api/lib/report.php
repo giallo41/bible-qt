@@ -3,18 +3,18 @@ declare(strict_types=1);
 defined('BIBLEQT') or exit;
 
 /*
- * 주간 묵상 리포트: every Sunday at 09:00 in each member's own time zone (as last seen from
+ * 주간 묵상 리포트: every Sunday at 07:00 in each member's own time zone (as last seen from
  * the app; Asia/Seoul until known), members an admin picked get an email about the week that
- * just ended (the previous Sunday–Saturday; sent 12/20 09:00 → 12/13–12/19), kept in
+ * just ended (the previous Sunday–Saturday; sent 12/20 07:00 → 12/13–12/19), kept in
  * 메시지 수신함 with a push notification. The host has no cron, so
  * something must call POST ?r=report_cron (a GitHub Actions job does, every 30 minutes over
- * the weekend, since zones reach 09:00 at different hours); visits on those days also nudge
+ * the weekend, since zones reach 07:00 at different hours); visits on those days also nudge
  * it. Sending is idempotent: report_sends claims each (member, week) before mailing, so
  * repeated or overlapping triggers never double-send.
  */
 
 const REPORT_BATCH = 20;             // mails per trigger call (keeps one request short)
-const REPORT_SEND_HOUR = 9;          // Sunday 09:00, each member's local time
+const REPORT_SEND_HOUR = 7;          // Sunday 07:00, each member's local time
 const REPORT_SEND_WINDOW = 48 * 3600; // a week still unsent this long after that is skipped (no stale reports)
 const REPORT_TEST_HOURLY = 10;       // admin test mails per hour
 const REPORT_BAR_COLORS = [
@@ -577,7 +577,7 @@ function report_zone(string $name): DateTimeZone
 
 /**
  * The latest week (its Sunday) whose report fell due by $now in a zone, and when: the
- * Sunday after that week, at 09:00 local.
+ * Sunday after that week, at 07:00 local.
  */
 function report_due_week(string $zone, DateTimeImmutable $now): array
 {
@@ -609,19 +609,19 @@ function report_pending(DateTimeImmutable $now): array
     return $out;
 }
 
-/** Seconds until the next chosen member's Sunday 09:00, so the scheduled job can wait for it; null = no one chosen. */
+/** Seconds until the next chosen member's Sunday 07:00, so the scheduled job can wait for it; null = no one chosen. */
 function report_next_in(DateTimeImmutable $now): ?int
 {
     $next = null;
     foreach (db()->query('SELECT DISTINCT timezone FROM users WHERE weekly_report = 1')->fetchAll(PDO::FETCH_COLUMN) as $zone) {
-        $at = report_due_week((string) $zone, $now)[1]->modify('+7 days')->getTimestamp(); // 09:00 local, also across a clock change
+        $at = report_due_week((string) $zone, $now)[1]->modify('+7 days')->getTimestamp(); // 07:00 local, also across a clock change
         $next = min($next ?? $at, $at);
     }
     return $next === null ? null : $next - $now->getTimestamp();
 }
 
 /**
- * Sends what is due: each chosen member's past week once their Sunday 09:00 has come (within
+ * Sends what is due: each chosen member's past week once their Sunday 07:00 has come (within
  * REPORT_SEND_WINDOW). Each (member, week) is claimed first, so overlapping triggers can't
  * both send. Returns what happened. $now can be given for tests.
  */
@@ -667,7 +667,7 @@ function report_run(int $limit = REPORT_BATCH, ?DateTimeImmutable $now = null): 
 
 /**
  * Visits from Sunday to Wednesday (KST) nudge the run too, in case a scheduled call was late
- * or missed: Sunday 09:00 comes between Sunday 04:00 and Monday 06:00 KST around the world,
+ * or missed: Sunday 07:00 comes between Sunday 02:00 and Monday 04:00 KST around the world,
  * and the window runs two days past it.
  */
 function report_nudge(): void
@@ -703,7 +703,7 @@ function route_admin_report(): void
             (SELECT s.at FROM report_sends s WHERE s.user_id = u.id AND s.status <> 'test' ORDER BY s.week DESC LIMIT 1) AS last_at
         FROM users u ORDER BY u.weekly_report DESC, u.is_admin DESC, u.name COLLATE NOCASE
         SQL)->fetchAll();
-    // The coming Sunday 09:00 (KST); once it is past, the one after.
+    // The coming Sunday 07:00 (KST); once it is past, the one after.
     [, $lastDue] = report_due_week('', new DateTimeImmutable('now'));
     $next = $lastDue->modify('+7 days')->format('Y-m-d');
     json_out([

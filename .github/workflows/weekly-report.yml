@@ -1,18 +1,18 @@
 name: Weekly report (주간 묵상 리포트)
 
-# Each member gets the report at Sunday 09:00 in their own time zone (KST 09:00 = Sunday
-# 00:00 UTC), covering the Sunday–Saturday that just ended. Around the world that moment
-# falls between Saturday 19:00 UTC (UTC+14) and Sunday 21:00 UTC (UTC-12).
+# Each member gets the report at Sunday 07:00 in their own time zone (KST 07:00 = Saturday
+# 22:00 UTC), covering the Sunday–Saturday that just ended. Around the world that moment
+# falls between Saturday 17:00 UTC (UTC+14) and Sunday 19:00 UTC (UTC-12).
 #
 # GitHub starts scheduled runs hours late (these came 1.5-6 hours apart), so a run doesn't just
-# check: it stays while some member's 09:00 is within STAY_MAX and sends right then. A job may
+# check: it stays while some member's 07:00 is within STAY_MAX and sends right then. A job may
 # run 6 hours at most, so one that runs out of time starts the next itself. The schedule only has
 # to get a first run going, hence the early start on Saturday. Each member's week goes out only
 # once, and site visits Sunday–Wednesday (KST) also send anything still pending.
 on:
   schedule:
-    - cron: '7,37 13-23 * * 6'
-    - cron: '7,37 0-21 * * 0'
+    - cron: '7,37 11-23 * * 6'
+    - cron: '7,37 0-19 * * 0'
   workflow_dispatch:
 
 permissions:
@@ -28,11 +28,11 @@ jobs:
     timeout-minutes: 355
     env:
       GH_TOKEN: ${{ github.token }}
-      STAY_MAX: 43200 # 12h: wait for a 09:00 this close, else leave it to a later run
+      STAY_MAX: 43200 # 12h: wait for a 07:00 this close, else leave it to a later run
       RUN_MAX: 19200 # 5h20m, then hand over
-      HANDOVER: 1500 # but not when a 09:00 is under 25 minutes away
+      HANDOVER: 1500 # but not when a 07:00 is under 25 minutes away
     steps:
-      - name: Send reports as each 09:00 comes
+      - name: Send reports as each 07:00 comes
         run: |
           end=$(( $(date +%s) + RUN_MAX ))
           fails=0
