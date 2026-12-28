@@ -64,6 +64,7 @@ function handle_request(): void
             'admin_overlay_save' => 'route_admin_overlay_save',
             'admin_overlay_delete' => 'route_admin_overlay_delete',
             'qt_delete' => 'route_qt_delete',
+            'qt_schedule' => 'route_qt_schedule',
             'qt_reopen' => 'route_qt_reopen',
             'qt_reopen_cancel' => 'route_qt_reopen_cancel',
             'qt_image_upload' => 'route_qt_image_upload',
@@ -955,41 +956,81 @@ function route_qt_save(): void
 }
 
 /**
- * Change when a QT opens as 오늘 QT. Only entries not yet released can move. What members already
- * did on it ahead of time in 권별 QT (completions, notes, highlights) moves along with the entry.
+ * Set the dates passages open on, all or nothing. $moves (from => to): openings that haven't begun
+ * anywhere yet change their date, and what members already did there ahead of time in 권별 QT
+ * (completions, notes, highlights) goes along. $adds (new date => the passage's original date): one more opening.
+ * Moves may take each other's dates, so a whole book can shift by a day.
  */
-function route_qt_move(): void
+function schedule_qts(array $moves, array $adds): void
 {
-    require_admin();
-    $from = date_param(input()['from'] ?? null);
-    $to = date_param(input()['to'] ?? null);
-    // Released anywhere means members may already have notes, check-ins or highlights on it.
-    if ($from <= release_frontier()) {
-        fail('이미 공개된 QT는 날짜를 바꿀 수 없어요. (공개는 나라마다 현지 시간 00:00에 시작돼요)');
+    foreach ($moves as $from => $to) {
+        // Released anywhere means members may already have notes, check-ins or highlights on it.
+        if ($from <= release_frontier()) {
+            fail('이미 공개된 QT는 날짜를 바꿀 수 없어요. (공개는 나라마다 현지 시간 00:00에 시작돼요)');
+        }
     }
-    if ($to < today()) {
-        fail('오늘 이후 날짜로만 옮길 수 있어요.');
+    $targets = array_merge(array_values($moves), array_keys($adds));
+    if ($targets && min($targets) < today()) {
+        fail('오늘 이후 날짜로만 정할 수 있어요.');
     }
-    if ($from === $to) {
-        fail('지금과 같은 날짜예요.');
+    if (count(array_unique($targets)) !== count($targets)) {
+        fail('같은 날짜에 두 편을 공개할 수 없어요.');
     }
     $db = db();
     $db->exec('BEGIN IMMEDIATE');
+    $stop = function (string $why, int $status = 400) use ($db): never {
+        $db->exec('ROLLBACK');
+        fail($why, $status);
+    };
     try {
-        if (find_qt($from) === null) {
-            $db->exec('ROLLBACK');
-            fail('옮길 QT가 없어요.', 404);
+        foreach ([...array_keys($moves), ...array_values($adds)] as $date) {
+            if (find_qt($date) === null) {
+                $stop('공개일을 정할 QT가 없어요.', 404);
+            }
         }
-        if (($taken = find_qt($to)) !== null) {
-            $db->exec('ROLLBACK');
-            fail("그 날짜에는 이미 QT가 있어요 ({$taken['reference']} {$taken['title']}).", 409);
+        $taken = array_values(array_filter($targets, fn ($d) => !isset($moves[$d]) && find_qt($d) !== null));
+        sort($taken);
+        if (count($taken) === 1) {
+            $qt = find_qt($taken[0]);
+            $stop("{$taken[0]}에는 이미 QT가 있어요 (" . trim("{$qt['reference']} {$qt['title']}") . '). 다른 날짜를 골라 주세요.', 409);
+        } elseif ($taken) {
+            $stop('이미 QT가 있는 날짜가 있어요: ' . implode(', ', array_slice($taken, 0, 5))
+                . (count($taken) > 5 ? ' 외 ' . (count($taken) - 5) . '일' : '') . '. 다른 날짜를 골라 주세요.', 409);
         }
-        $db->prepare('UPDATE qt_days SET date = ?, updated_at = ? WHERE date = ?')->execute([$to, now(), $from]);
-        // OR REPLACE: a QT once deleted from $to may have left records there.
-        $db->prepare('UPDATE OR REPLACE plan_checks SET date = ? WHERE date = ?')->execute([$to, $from]);
-        $db->prepare('UPDATE OR REPLACE highlights SET date = ? WHERE date = ?')->execute([$to, $from]);
-        $db->prepare('UPDATE notes SET date = ? WHERE date = ?')->execute([$to, $from]);
-        $db->prepare('UPDATE youtube_clicks SET qt_date = ? WHERE qt_date = ?')->execute([$to, $from]);
+        // Each table goes through a stand-in key first, as one move's new date may be another's old one.
+        // OR REPLACE: a QT once deleted from the new date may have left records there.
+        $sets = array_map(fn ($sql) => $db->prepare($sql), [
+            'UPDATE qt_days SET date = ? WHERE date = ?',
+            'UPDATE qt_days SET source_date = ? WHERE source_date = ?',
+            'UPDATE OR REPLACE plan_checks SET date = ? WHERE date = ?',
+            'UPDATE OR REPLACE highlights SET date = ? WHERE date = ?',
+            'UPDATE notes SET date = ? WHERE date = ?',
+            'UPDATE youtube_clicks SET qt_date = ? WHERE qt_date = ?',
+        ]);
+        foreach ($sets as $set) {
+            foreach ($moves as $from => $to) {
+                $set->execute(["moving {$from}", $from]);
+            }
+            foreach ($moves as $from => $to) {
+                $set->execute([$to, "moving {$from}"]);
+            }
+        }
+        $touch = $db->prepare('UPDATE qt_days SET updated_at = ? WHERE date = ?');
+        foreach ($moves as $to) {
+            $touch->execute([now(), $to]);
+        }
+        $add = $db->prepare('INSERT INTO qt_days (date, source_date, updated_at) VALUES (?, ?, ?)');
+        foreach ($adds as $date => $source) {
+            $add->execute([$date, $moves[$source] ?? $source, now()]);
+        }
+        // The original is always a passage's first opening.
+        $early = $db->prepare('SELECT EXISTS (SELECT 1 FROM qt_days WHERE source_date >= date AND (date = :d OR source_date = :d))');
+        foreach ($targets as $date) {
+            $early->execute([':d' => $date]);
+            if ($early->fetchColumn()) {
+                $stop('다시 공개하는 날짜는 그 본문의 첫 공개일보다 뒤여야 해요.');
+            }
+        }
         $db->exec('COMMIT');
     } catch (Throwable $e) {
         if ($db->inTransaction()) {
@@ -997,7 +1038,49 @@ function route_qt_move(): void
         }
         throw $e;
     }
+}
+
+/** Change the date one QT opens on. */
+function route_qt_move(): void
+{
+    require_admin();
+    $from = date_param(input()['from'] ?? null);
+    $to = date_param(input()['to'] ?? null);
+    if ($from === $to) {
+        fail('지금과 같은 날짜예요.');
+    }
+    schedule_qts([$from => $to], []);
     json_out(['from' => $from, 'to' => $to, 'qt' => find_qt($to)]);
+}
+
+/** 공개일 일괄 등록: {moves: [{from, to}], adds: [{date, to}]}, where `date` is any date of the passage to open once more. */
+function route_qt_schedule(): void
+{
+    require_admin();
+    $pairs = function (string $key, string $field): array {
+        $list = input()[$key] ?? [];
+        if (!is_array($list) || count($list) > REOPEN_MAX) {
+            fail('날짜 목록이 올바르지 않습니다.');
+        }
+        return array_map(function ($p) use ($field) {
+            if (!is_array($p) || !is_string($p[$field] ?? null) || !is_string($p['to'] ?? null)) {
+                fail('날짜 목록이 올바르지 않습니다.');
+            }
+            return [date_param($p[$field]), date_param($p['to'])];
+        }, array_values($list));
+    };
+    $moveList = $pairs('moves', 'from');
+    $addList = $pairs('adds', 'date');
+    $moves = array_column($moveList, 1, 0);
+    $adds = array_map('qt_source', array_column($addList, 0, 1));
+    if (!$moves && !$adds) {
+        fail('바뀐 날짜가 없어요.');
+    }
+    if (count($moves) !== count($moveList) || count($adds) !== count($addList)) {
+        fail('같은 날짜가 두 번 들어 있어요.');
+    }
+    schedule_qts($moves, $adds);
+    json_out(['moved' => count($moves), 'added' => count($adds)]);
 }
 
 /** Members' records on one passage (all the dates it opens on), so the editor can warn before an edit that would disturb them. */
@@ -1049,50 +1132,18 @@ function dates_in(string $key): array
     return array_values(array_unique(array_map('date_param', $list)));
 }
 
-/**
- * 다시 공개: open passages already released once more, one a day from `start`, in the order given.
- * All or nothing: a day that already has a QT stops it.
- */
+/** 다시 공개: open passages once more, one a day from `start`, in the order given. */
 function route_qt_reopen(): void
 {
     require_admin();
     $sources = array_values(array_unique(array_map('qt_source', dates_in('dates'))));
     $start = date_param(input()['start'] ?? null);
-    if ($start < today()) {
-        fail('오늘 이후 날짜로만 다시 공개할 수 있어요.');
+    $adds = [];
+    foreach ($sources as $i => $source) {
+        $adds[date('Y-m-d', strtotime("{$start} +{$i} days"))] = $source;
     }
-    $db = db();
-    $db->exec('BEGIN IMMEDIATE');
-    try {
-        $taken = [];
-        $opened = [];
-        $add = $db->prepare('INSERT INTO qt_days (date, source_date, updated_at) VALUES (?, ?, ?)');
-        foreach ($sources as $i => $source) {
-            if (find_qt($source) === null || $source > release_frontier()) {
-                $db->exec('ROLLBACK');
-                fail("{$source}의 본문은 아직 공개되지 않아서 다시 공개할 수 없어요.");
-            }
-            $date = date('Y-m-d', strtotime("{$start} +{$i} days"));
-            if (find_qt($date) !== null) {
-                $taken[] = $date;
-                continue;
-            }
-            $add->execute([$date, $source, now()]);
-            $opened[] = $date;
-        }
-        if ($taken) {
-            $db->exec('ROLLBACK');
-            fail('이미 QT가 있는 날짜가 있어요: ' . implode(', ', array_slice($taken, 0, 5))
-                . (count($taken) > 5 ? ' 외 ' . (count($taken) - 5) . '일' : '') . '. 다른 날짜를 골라 주세요.', 409);
-        }
-        $db->exec('COMMIT');
-    } catch (Throwable $e) {
-        if ($db->inTransaction()) {
-            $db->exec('ROLLBACK');
-        }
-        throw $e;
-    }
-    json_out(['dates' => $opened]);
+    schedule_qts([], $adds);
+    json_out(['dates' => array_keys($adds)]);
 }
 
 /** Take back 다시 공개 dates that haven't opened anywhere yet. The passage and its other dates stay. */
