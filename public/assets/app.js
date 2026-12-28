@@ -50,6 +50,8 @@
     draft: '',
     draftFor: '', // which note form the draft was typed in: "day:<date>" or "plan:<date>"
     drafts: {}, // drafts of the other note forms, kept while the member is elsewhere
+    edits: {}, // note id -> { body, share } of a saved note being changed, until saved or cancelled
+    draftOwner: 0, // the member all of these belong to
 
     share: readSharePref(),
     editingId: null,
@@ -407,7 +409,6 @@
     if (date !== state.selected) {
       state.selected = date;
       state.editingId = null;
-      state.draft = '';
       state.sharedAll = false;
       state.playing = '';
     }
@@ -479,7 +480,7 @@
 
   async function changeLang(lang) {
     if (lang === LANG) return;
-    const unsaved = Object.values(state.drafts).some((d) => d.trim()) || [...document.querySelectorAll('textarea')].some((ta) => ta.value.trim());
+    const unsaved = Object.values(state.drafts).some((d) => d.trim()) || Object.keys(state.edits).length > 0 || [...document.querySelectorAll('textarea')].some((ta) => ta.value.trim());
     if (unsaved && !confirm(tx('저장하지 않은 글은 사라져요. 언어를 바꿀까요?'))) return;
     try {
       if (state.user) await api('account_lang', { body: { lang } });
@@ -705,9 +706,15 @@
     state.user = null;
     setIconBadge(0);
     resetUserCaches();
+    forgetDrafts();
     toast('로그아웃했어요.');
     if (state.view !== 'day') location.hash = state.selected || state.today;
     else { renderAccount(); reloadCurrent(); }
+  }
+
+  /** Unsent words are private: gone on signing out, or when someone else signs in after a session ended. */
+  function forgetDrafts() {
+    Object.assign(state, { draft: '', draftFor: '', drafts: {}, edits: {}, editingId: null, commentDrafts: {} });
   }
 
   function resetUserCaches() {
@@ -720,6 +727,8 @@
   function afterSignIn(user, message) {
     if (followUserLang(user)) return;
     resetUserCaches();
+    if (state.draftOwner !== user.id) forgetDrafts();
+    state.draftOwner = user.id;
     state.user = user;
     renderAccount();
     reloadCurrent();
@@ -919,6 +928,8 @@
 
   function checkButton(day, isFuture) {
     const checked = !!day?.checked;
+    // Nothing to complete on a day without a passage (one marked before can still be unmarked).
+    if (day && !day.error && !day.locked && !day.qt && !checked) return null;
     if (!state.user) {
       return h('button', { class: 'check-btn', type: 'button', 'aria-pressed': 'false', onclick: () => openAuth('login') },
         h('span', { class: 'box' }, icon('check')), tx('QT 완료 체크'));
@@ -1291,8 +1302,9 @@
     if (day.notes.length) {
       card.append(h('ul', { class: 'note-list' }, day.notes.map((n) => noteItem(n, day.date, ctx))));
     } else if (!isFuture) {
-      card.append(h('p', { class: 'muted small-gap' }, ctx.plan
-        ? '기록을 남기면 권별 QT 완료로 체크돼요.'
+      card.append(h('p', { class: 'muted small-gap' }, !day.qt
+        ? '이 날은 말씀이 없어서, 기록을 남겨도 QT 완료로 체크되지 않아요.'
+        : ctx.plan ? '기록을 남기면 권별 QT 완료로 체크돼요.'
         : '기록을 남기면 이 날짜가 자동으로 QT 완료로 체크돼요.'));
     }
     return card;
@@ -1406,7 +1418,7 @@
         const body = ta.value.trim();
         if (!hasAnswer(body, day) || state.busy) return; // a question alone isn't a note yet
         await saveNote({ date: day.date, kind: state.kind, body, share: shareLevel(state.share), ...(ctx.plan ? { source: 'plan' } : {}) },
-          () => { state.draft = ''; });
+          () => { if (state.draftFor === draftKey) state.draft = ''; else delete state.drafts[draftKey]; });
       },
     });
     ta.addEventListener('input', () => {
@@ -1530,13 +1542,16 @@
       likeCount(note));
 
     if (state.editingId === note.id) {
-      let share = note.share || (note.is_public ? 'all' : 'none');
+      // Text being changed outlives a redraw (QT 완료, a highlight, another date).
+      const kept = state.edits[note.id];
+      let share = kept?.share ?? (note.share || (note.is_public ? 'all' : 'none'));
       // Left on, a shared note stays where it was shared; switched on, it goes where 계정 관리 says.
       const hintFor = (v) => shareHintText(v, note.share === 'group' ? groupNames(note.groups) : groupNames());
       const shareHint = h('span', { class: 'share-hint' }, hintFor(share));
-      const ta = h('textarea', { 'aria-label': '기록 수정', maxlength: NOTE_MAX, rows: 4, value: note.body });
-      const save = h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, tx('저장'));
-      ta.addEventListener('input', () => { save.disabled = !ta.value.trim(); });
+      const ta = h('textarea', { 'aria-label': '기록 수정', maxlength: NOTE_MAX, rows: 4, value: kept?.body ?? note.body });
+      const keep = () => { state.edits[note.id] = { body: ta.value, share }; };
+      const save = h('button', { class: 'btn btn-primary btn-sm', type: 'submit', disabled: !ta.value.trim() }, tx('저장'));
+      ta.addEventListener('input', () => { save.disabled = !ta.value.trim(); keep(); });
       ta.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); ta.form?.requestSubmit(); }
       });
@@ -1547,12 +1562,12 @@
           const body = ta.value.trim();
           if (!body || state.busy) return;
           await saveNote({ id: note.id, kind: note.kind, body, share, ...(ctx.plan ? { source: 'plan' } : {}) },
-            () => { state.editingId = null; });
+            () => { state.editingId = null; delete state.edits[note.id]; });
         },
       }, quoteBar(dayFor(date), ta), ta, h('div', { class: 'form-row' },
-        h('div', { class: 'share-row' }, shareSwitch(share !== 'none', (on) => { share = shareLevel(on); shareHint.textContent = hintFor(share); }), shareHint),
+        h('div', { class: 'share-row' }, shareSwitch(share !== 'none', (on) => { share = shareLevel(on); shareHint.textContent = hintFor(share); keep(); }), shareHint),
         h('div', { class: 'submit-row' },
-          h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { state.editingId = null; rerenderView(); } }, tx('취소')),
+          h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { state.editingId = null; delete state.edits[note.id]; rerenderView(); } }, tx('취소')),
           save)));
       requestAnimationFrame(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); });
       return h('li', { class: 'note-item' }, meta, form);
@@ -5959,7 +5974,7 @@
     return `${formatDay(date)} 00:00(회원마다 현지 시간)에 오늘 QT로 공개돼요. 권별 QT에서는 회원에게 바로 보여요.`;
   }
 
-  /** Change the date a not-yet-released QT opens as 오늘 QT (권별 QT completions move with it). */
+  /** Change the date a not-yet-released QT opens as 오늘 QT (members' 권별 QT records move with it). */
   function openQtMove(n, date) {
     const dlg = $('#qt-dialog');
     const qt = state.plan.item[date]?.qt || {};
@@ -5976,7 +5991,7 @@
     const form = h('form', { class: 'form' },
       h('p', { class: 'muted' }, [qt.reference, qt.title].filter(Boolean).join(' · ')),
       h('div', { class: 'field' }, h('label', { for: 'f-move-date' }, '오늘 QT 공개일'), input, hint),
-      h('p', { class: 'hint' }, '회원의 권별 QT 완료 기록도 함께 옮겨져요. 공개된 뒤에는 날짜를 바꿀 수 없어요.'),
+      h('p', { class: 'hint' }, '회원이 미리 남긴 묵상·감사, 하이라이트, 권별 QT 완료 기록도 함께 옮겨져요. 공개된 뒤에는 날짜를 바꿀 수 없어요.'),
       err,
       h('div', { class: 'form-actions' }, h('span', { class: 'spacer' }),
         h('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, '취소'), save));
@@ -6214,6 +6229,7 @@
       const me = await api('me');
       if (followUserLang(me.user)) return;
       state.user = me.user;
+      state.draftOwner = me.user?.id || 0;
       state.today = me.today;
       state.guestDays = me.guest_days || state.guestDays;
       state.mustChangePassword = !!me.must_change_password;

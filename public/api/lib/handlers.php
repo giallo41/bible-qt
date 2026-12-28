@@ -818,17 +818,18 @@ function route_note_save(): void
         json_out(day_payload($date, $u) + ['newly_plan_done' => $newlyDone, 'plan_done_at' => $st->fetchColumn() ?: null, 'new_awards' => $earned, 'book_day' => !$counted,
             'share_cheer' => $cheer, 'qt_cheer' => $newlyDone ? qt_cheer((int) $u['id']) : 0]);
     }
-    // Writing a meditation or thanks note marks the day as done (never a day still to come).
+    // Writing a meditation or thanks note marks the day as done (never a day still to come, or without a QT).
     $wasChecked = is_checked((int) $u['id'], $date);
+    $newlyChecked = !$wasChecked && $date <= today() && find_qt($date) !== null;
     $earned = [];
     $qtCheer = 0;
-    if (!$wasChecked && $date <= today()) {
+    if ($newlyChecked) {
         $before = award_counts((int) $u['id']);
         add_check((int) $u['id'], $date);
         $earned = new_awards($before, award_counts((int) $u['id']));
         $qtCheer = qt_cheer((int) $u['id']);
     }
-    json_out(day_payload($date, $u) + ['newly_checked' => !$wasChecked && $date <= today(), 'new_awards' => $earned,
+    json_out(day_payload($date, $u) + ['newly_checked' => $newlyChecked, 'new_awards' => $earned,
         'book_day' => !$counted && counts_for_books((int) $u['id'], $date), 'share_cheer' => $cheer, 'qt_cheer' => $qtCheer]);
 }
 
@@ -855,6 +856,9 @@ function route_check(): void
     $earned = [];
     $cheer = 0;
     if (!empty(input()['checked'])) {
+        if (find_qt($date) === null) {
+            fail('이 날은 말씀이 없어서 QT 완료로 체크할 수 없어요.');
+        }
         $before = award_counts((int) $u['id']);
         add_check((int) $u['id'], $date);
         $earned = new_awards($before, award_counts((int) $u['id']));
@@ -910,8 +914,8 @@ function route_qt_save(): void
 }
 
 /**
- * Change when a QT opens as 오늘 QT. Only entries not yet released can move (members have no
- * notes, check-ins or highlights on them yet); 권별 QT completions move along with the entry.
+ * Change when a QT opens as 오늘 QT. Only entries not yet released can move. What members already
+ * did on it ahead of time in 권별 QT (completions, notes, highlights) moves along with the entry.
  */
 function route_qt_move(): void
 {
@@ -940,7 +944,10 @@ function route_qt_move(): void
             fail("그 날짜에는 이미 QT가 있어요 ({$taken['reference']} {$taken['title']}).", 409);
         }
         $db->prepare('UPDATE qt_days SET date = ?, updated_at = ? WHERE date = ?')->execute([$to, now(), $from]);
-        $db->prepare('UPDATE plan_checks SET date = ? WHERE date = ?')->execute([$to, $from]);
+        // OR REPLACE: a QT once deleted from $to may have left records there.
+        $db->prepare('UPDATE OR REPLACE plan_checks SET date = ? WHERE date = ?')->execute([$to, $from]);
+        $db->prepare('UPDATE OR REPLACE highlights SET date = ? WHERE date = ?')->execute([$to, $from]);
+        $db->prepare('UPDATE notes SET date = ? WHERE date = ?')->execute([$to, $from]);
         $db->prepare('UPDATE youtube_clicks SET qt_date = ? WHERE qt_date = ?')->execute([$to, $from]);
         $db->exec('COMMIT');
     } catch (Throwable $e) {
@@ -1315,11 +1322,12 @@ function route_admin_member_update(): void
     $in = input();
     $name = array_key_exists('name', $in) ? name_in() : null;
     $email = array_key_exists('email', $in) ? email_in() : null;
-    if ($name !== null) {
-        db()->prepare('UPDATE users SET name = ? WHERE id = ?')->execute([$name, $m['id']]);
-    }
+    // First: an email already in use refuses the whole change.
     if ($email !== null && $email !== strtolower($m['email'])) {
         change_email((int) $m['id'], $email);
+    }
+    if ($name !== null) {
+        db()->prepare('UPDATE users SET name = ? WHERE id = ?')->execute([$name, $m['id']]);
     }
     if (array_key_exists('is_admin', $in)) {
         db()->prepare('UPDATE users SET is_admin = ? WHERE id = ?')->execute([empty($in['is_admin']) ? 0 : 1, $m['id']]);
