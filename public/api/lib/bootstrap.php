@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 36;
+const SCHEMA_VERSION = 37;
 
 function migrate(PDO $pdo): void
 {
@@ -219,6 +219,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 36) {
             migrate_v36($pdo);
+        }
+        if ($version < 37) {
+            migrate_v37($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -768,6 +771,31 @@ function migrate_v28(PDO $pdo): void
         ) WITHOUT ROWID;
         CREATE INDEX note_groups_group ON note_groups(group_id);
         ALTER TABLE users ADD COLUMN share_default TEXT;
+        SQL);
+}
+
+/** 오버레이 공지 and who has seen each. starts_at / ends_at ("YYYY-MM-DD HH:MM") are on each member's own clock. */
+function migrate_v37(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE overlays (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            image TEXT NOT NULL DEFAULT '',
+            link TEXT NOT NULL DEFAULT '',
+            link_label TEXT NOT NULL DEFAULT '',
+            starts_at TEXT NOT NULL,
+            ends_at TEXT NOT NULL,
+            created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE overlay_views (
+            overlay_id INTEGER NOT NULL REFERENCES overlays(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            seen_at TEXT NOT NULL,
+            PRIMARY KEY (overlay_id, user_id)
+        ) WITHOUT ROWID;
         SQL);
 }
 

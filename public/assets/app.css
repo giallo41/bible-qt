@@ -1925,3 +1925,26 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 @media (hover: hover) and (pointer: fine) { .share-select { font-size: .8rem; } } /* 16px on touch: iOS zooms in otherwise */
 .note-meta:has(.share-select) { flex-wrap: wrap; }
 .note-actions:has(.share-select) { align-items: center; }
+
+/* ---------- 오버레이 공지 ---------- */
+.overlay-dialog { border-radius: 22px; overflow: hidden auto; }
+.overlay-dialog::backdrop { background: rgba(20, 16, 10, .58); }
+.overlay-dialog[open] { animation: done-in .35s ease-out; }
+.overlay-x { position: absolute; z-index: 1; top: 10px; right: 10px; width: 40px; height: 40px; display: grid; place-items: center; border: 0; border-radius: 50%; background: color-mix(in srgb, var(--surface) 78%, transparent); color: var(--text); }
+.overlay-art { display: block; width: 100%; height: auto; max-height: min(42vh, 320px); object-fit: cover; }
+.overlay-body { padding: 22px 24px 18px; }
+.overlay-body.no-art { padding-top: 30px; }
+.overlay-body h2 { font-size: 1.36rem; line-height: 1.4; letter-spacing: -.02em; text-wrap: balance; }
+.overlay-body.no-art h2 { padding-right: 34px; }
+.overlay-body h2:focus { outline: none; }
+.overlay-text { margin-top: 12px; line-height: 1.75; }
+.overlay-text strong { color: var(--primary); }
+.overlay-text mark { font-weight: 700; background: linear-gradient(transparent 62%, var(--accent-soft) 62%); }
+.overlay-actions { display: grid; gap: 6px; margin-top: 20px; }
+.overlay-actions a { text-decoration: none; }
+.overlay-pic { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.overlay-pic img { width: 100%; max-width: 320px; border-radius: 12px; }
+.overlay-file { max-width: 100%; }
+.overlay-times { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
+.form[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) { .overlay-dialog[open] { animation: none; } }

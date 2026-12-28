@@ -25,6 +25,7 @@ function handle_request(): void
             'my_report' => 'route_my_report',
             'my_notice' => 'route_my_notice',
             'admin_notices' => 'route_admin_notices',
+            'admin_overlays' => 'route_admin_overlays',
             'my_books' => 'route_my_books',
             'plan' => 'route_plan',
             'qt_usage' => 'route_qt_usage',
@@ -59,6 +60,9 @@ function handle_request(): void
             'plan_check' => 'route_plan_check',
             'qt_save' => 'route_qt_save',
             'qt_move' => 'route_qt_move',
+            'overlay_seen' => 'route_overlay_seen',
+            'admin_overlay_save' => 'route_admin_overlay_save',
+            'admin_overlay_delete' => 'route_admin_overlay_delete',
             'qt_delete' => 'route_qt_delete',
             'qt_reopen' => 'route_qt_reopen',
             'qt_reopen_cancel' => 'route_qt_reopen_cancel',
@@ -590,6 +594,7 @@ function route_me(): void
         'new_prayers' => $u === null ? [] : new_prayer_groups((int) $u['id']),
         'music_url' => music_url(),
         'christmas' => christmas_qt(),
+        'overlay' => due_overlay($u),
     ]);
 }
 
