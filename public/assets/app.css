@@ -1938,6 +1938,7 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .overlay-body.no-art h2 { padding-right: 34px; }
 .overlay-body h2:focus { outline: none; }
 .overlay-text { margin-top: 12px; line-height: 1.75; }
+.overlay-text p + p { margin-top: 12px; }
 .overlay-text strong { color: var(--primary); }
 .overlay-text mark { font-weight: 700; background: linear-gradient(transparent 62%, var(--accent-soft) 62%); }
 .overlay-actions { display: grid; gap: 6px; margin-top: 20px; }
