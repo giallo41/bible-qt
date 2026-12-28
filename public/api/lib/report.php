@@ -123,7 +123,7 @@ function report_data(int $uid, string $from, string $to): array
 
     $notes = $q(<<<'SQL'
         SELECT n.kind, n.date, n.is_public, n.created_at, q.reference, q.title
-        FROM notes n LEFT JOIN qt_days q ON q.date = n.date
+        FROM notes n LEFT JOIN qt_view q ON q.date = n.date
         WHERE n.user_id = ? AND n.created_at >= ? AND n.created_at < ?
         ORDER BY n.created_at
         SQL);
@@ -195,7 +195,7 @@ function report_data(int $uid, string $from, string $to): array
     }
     // 권별 QT: the passages finished, on the day each was finished.
     $plan = $q(<<<'SQL'
-        SELECT p.date, p.done_at, q.reference, q.title FROM plan_checks p LEFT JOIN qt_days q ON q.date = p.date
+        SELECT p.date, p.done_at, q.reference, q.title FROM plan_checks p LEFT JOIN qt_view q ON q.date = p.date
         WHERE p.user_id = ? AND p.done_at >= ? AND p.done_at < ?
         ORDER BY p.done_at, p.date
         SQL);
