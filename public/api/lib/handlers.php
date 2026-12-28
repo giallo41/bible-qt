@@ -30,6 +30,7 @@ function handle_request(): void
             'qt_usage' => 'route_qt_usage',
             'admin_stats' => 'route_admin_stats',
             'admin_user' => 'route_admin_user',
+            'admin_done_log' => 'route_admin_done_log',
             'admin_user_activity' => 'route_admin_user_activity',
             'admin_hosting' => 'route_admin_hosting',
             'admin_visits' => 'route_admin_visits',
@@ -482,16 +483,35 @@ function add_check(int $uid, string $date): void
         ->execute([$uid, $date, now(), today()]);
 }
 
+/** Mark a 권별 QT done, today (the member's local date). False when it already was. */
+function add_plan_check(int $uid, string $date): bool
+{
+    $st = db()->prepare('INSERT OR IGNORE INTO plan_checks (user_id, date, done_at, done_on) VALUES (?, ?, ?, ?)');
+    $st->execute([$uid, $date, now(), today()]);
+    return $st->rowCount() > 0;
+}
+
 /**
- * The days this member actually did 오늘 QT, oldest first: several passages done on one day
- * are one day. Statistics, streaks and badges all count these, not the passages' own dates.
+ * Everything member :u completed, 오늘 QT and 권별 QT alike: the passage's `date`, the `day` it was
+ * actually done and when. done_on is empty only for one saved by the previous version while a
+ * deploy was under way.
+ */
+const DONE_SQL = <<<'SQL'
+    SELECT date, COALESCE(NULLIF(done_on, ''), substr(created_at, 1, 10)) AS day, created_at AS done_at, 'qt' AS source
+        FROM checks WHERE user_id = :u
+    UNION ALL
+    SELECT date, COALESCE(NULLIF(done_on, ''), substr(done_at, 1, 10)), done_at, 'plan'
+        FROM plan_checks WHERE user_id = :u
+    SQL;
+
+/**
+ * The days this member actually did a QT (오늘 QT or 권별 QT), oldest first: several passages done
+ * on one day are one day. Statistics, streaks and badges all count these, not the passages' own dates.
  */
 function done_days(int $uid): array
 {
-    // done_on is empty only for a check saved by the previous version while a deploy was under way.
-    $st = db()->prepare("SELECT DISTINCT COALESCE(NULLIF(done_on, ''), substr(created_at, 1, 10)) AS day
-        FROM checks WHERE user_id = ? ORDER BY day");
-    $st->execute([$uid]);
+    $st = db()->prepare('SELECT DISTINCT day FROM (' . DONE_SQL . ') ORDER BY day');
+    $st->execute([':u' => $uid]);
     return $st->fetchAll(PDO::FETCH_COLUMN);
 }
 
@@ -790,12 +810,12 @@ function route_note_save(): void
     // book_day: this note made the day newly count toward 성경 읽기, so it may have finished a book.
     $counted = counts_for_books((int) $u['id'], $date);
     if ($fromPlan) {
-        $st = $db->prepare('INSERT OR IGNORE INTO plan_checks (user_id, date, done_at) VALUES (?, ?, ?)');
-        $st->execute([$u['id'], $date, now()]);
-        $newlyDone = $st->rowCount() > 0;
+        $before = award_counts((int) $u['id']);
+        $newlyDone = add_plan_check((int) $u['id'], $date);
+        $earned = new_awards($before, award_counts((int) $u['id']));
         $st = $db->prepare('SELECT done_at FROM plan_checks WHERE user_id = ? AND date = ?');
         $st->execute([$u['id'], $date]);
-        json_out(day_payload($date, $u) + ['newly_plan_done' => $newlyDone, 'plan_done_at' => $st->fetchColumn() ?: null, 'new_awards' => [], 'book_day' => !$counted,
+        json_out(day_payload($date, $u) + ['newly_plan_done' => $newlyDone, 'plan_done_at' => $st->fetchColumn() ?: null, 'new_awards' => $earned, 'book_day' => !$counted,
             'share_cheer' => $cheer, 'qt_cheer' => $newlyDone ? qt_cheer((int) $u['id']) : 0]);
     }
     // Writing a meditation or thanks note marks the day as done (never a day still to come).
@@ -1800,10 +1820,10 @@ function longest_streak(int $uid): int
     return $best;
 }
 
-/** Last $n months as YYYY-MM, oldest first. */
-function recent_months(int $n): array
+/** Last $n months as YYYY-MM, oldest first, ending with $today's month (default: the server's date). */
+function recent_months(int $n, ?string $today = null): array
 {
-    $first = new DateTimeImmutable('first day of this month');
+    $first = new DateTimeImmutable(substr($today ?? server_today(), 0, 7) . '-01');
     $out = [];
     for ($i = $n - 1; $i >= 0; $i--) {
         $out[] = $first->modify("-{$i} months")->format('Y-m');
@@ -1820,28 +1840,45 @@ function user_stats(int $uid): array
         $st->execute([$uid]);
         return (int) $st->fetchColumn();
     };
-    $months = recent_months(12);
-    $monthly = array_fill_keys($months, ['checked' => 0, 'notes' => 0]);
+    // The charts: the last 30 days, 20 weeks (from Sunday) and 12 months, today's included.
+    // checked = days with a QT done, qts = passages completed, notes = notes written.
+    $today = today();
+    $back = fn (string $d, int $n) => day_from_number(day_number($d) - $n);
+    $weekOf = fn (string $d) => $back($d, (int) date('w', strtotime($d)));
+    $zero = ['checked' => 0, 'qts' => 0, 'notes' => 0];
+    $charts = [
+        'daily' => array_fill_keys(array_map(fn ($i) => $back($today, $i), range(29, 0)), $zero),
+        'weekly' => array_fill_keys(array_map(fn ($i) => $back($weekOf($today), 7 * $i), range(19, 0)), $zero),
+        'monthly' => array_fill_keys(recent_months(12, $today), $zero),
+    ];
+    $add = function (string $day, string $what, int $n = 1) use (&$charts, $weekOf): void {
+        foreach (['daily' => $day, 'weekly' => $weekOf($day), 'monthly' => substr($day, 0, 7)] as $chart => $key) {
+            if (isset($charts[$chart][$key])) {
+                $charts[$chart][$key][$what] += $n;
+            }
+        }
+    };
     $doneDays = done_days($uid);
     foreach ($doneDays as $d) {
-        if (isset($monthly[substr($d, 0, 7)])) {
-            $monthly[substr($d, 0, 7)]['checked']++;
-        }
+        $add($d, 'checked');
+    }
+    $st = $db->prepare('SELECT day, COUNT(*) AS n FROM (' . DONE_SQL . ') GROUP BY day');
+    $st->execute([':u' => $uid]);
+    foreach ($st->fetchAll() as $r) {
+        $add($r['day'], 'qts', (int) $r['n']);
     }
     // Notes by the day they were written (where the member is), not the passage's date.
     $zone = member_zone($uid);
     $st = $db->prepare('SELECT created_at FROM notes WHERE user_id = ?');
     $st->execute([$uid]);
     foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $at) {
-        $ym = substr(local_day($at, $zone), 0, 7);
-        if (isset($monthly[$ym])) {
-            $monthly[$ym]['notes']++;
-        }
+        $add(local_day($at, $zone), 'notes');
     }
     return [
         'totals' => [
             'checked_days' => count($doneDays),
-            'checked_qts' => $count('SELECT COUNT(*) FROM checks WHERE user_id = ?'),
+            'checked_qts' => $count('SELECT COUNT(*) FROM checks WHERE user_id = ?')
+                + $count('SELECT COUNT(*) FROM plan_checks WHERE user_id = ?'),
             'notes' => $count('SELECT COUNT(*) FROM notes WHERE user_id = ?'),
             'meditation' => $count("SELECT COUNT(*) FROM notes WHERE user_id = ? AND kind = 'meditation'"),
             'thanks' => $count("SELECT COUNT(*) FROM notes WHERE user_id = ? AND kind = 'thanks'"),
@@ -1850,7 +1887,9 @@ function user_stats(int $uid): array
         ],
         'streak' => streak($uid),
         'longest_streak' => longest_streak($uid),
-        'monthly' => array_map(fn ($ym) => ['ym' => $ym] + $monthly[$ym], $months),
+        'daily' => array_map(fn ($d, $v) => ['date' => $d] + $v, array_keys($charts['daily']), $charts['daily']),
+        'weekly' => array_map(fn ($d, $v) => ['from' => $d] + $v, array_keys($charts['weekly']), $charts['weekly']),
+        'monthly' => array_map(fn ($ym, $v) => ['ym' => $ym] + $v, array_keys($charts['monthly']), $charts['monthly']),
     ];
 }
 
@@ -1858,6 +1897,29 @@ function route_my_stats(): void
 {
     $u = require_user();
     json_out(user_stats((int) $u['id']));
+}
+
+/**
+ * 회원 상세 달력: what member ?id completed on each day of a month (?ym=YYYY-MM), by the day it was
+ * actually done.
+ */
+function route_admin_done_log(): void
+{
+    require_admin();
+    $uid = (int) ($_GET['id'] ?? 0);
+    $ym = $_GET['ym'] ?? '';
+    if (!is_string($ym) || !preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $ym)) {
+        fail('월이 올바르지 않습니다.');
+    }
+    $st = db()->prepare('SELECT d.day, d.date, d.source, COALESCE(NULLIF(q.reference, \'\'), q.title, \'\') AS reference
+        FROM (' . DONE_SQL . ') d LEFT JOIN qt_days q ON q.date = d.date
+        WHERE d.day LIKE :ym ORDER BY d.day, d.done_at, d.date');
+    $st->execute([':u' => $uid, ':ym' => $ym . '-%']);
+    $days = [];
+    foreach ($st->fetchAll() as $r) {
+        $days[$r['day']][] = ['date' => $r['date'], 'source' => $r['source'], 'reference' => $r['reference']];
+    }
+    json_out(['ym' => $ym, 'days' => (object) $days]);
 }
 
 function route_my_notes(): void
@@ -1969,6 +2031,7 @@ function route_admin_stats(): void
     $activity = <<<SQL
         SELECT user_id, substr(created_at, 1, 10) AS day, 'note' AS what FROM notes WHERE user_id IN {$members}
         UNION ALL SELECT user_id, substr(created_at, 1, 10), 'check' FROM checks WHERE user_id IN {$members}
+        UNION ALL SELECT user_id, substr(done_at, 1, 10), 'check' FROM plan_checks WHERE user_id IN {$members}
         UNION ALL SELECT user_id, substr(created_at, 1, 10), 'highlight' FROM highlights WHERE user_id IN {$members}
         UNION ALL SELECT user_id, substr(created_at, 1, 10), 'like' FROM note_likes WHERE user_id IN {$members}
         UNION ALL SELECT user_id, substr(created_at, 1, 10), 'like' FROM kb_post_likes WHERE user_id IN {$members}
@@ -2067,11 +2130,14 @@ function admin_user_rows(?string $from, ?string $to): array
     $memberLikes = '(SELECT l.* FROM note_likes l JOIN notes n ON n.id = l.note_id
         WHERE n.is_public <> 0 AND l.user_id IN (SELECT id FROM users WHERE is_admin = 0))';
     $in = fn (string $col) => $from === null ? '1' : "substr({$col}, 1, 10) BETWEEN :from AND :to";
+    $inD = $in('done_on');
     [$inV, $inC, $inP, $inN, $inH, $inL] = array_map($in, ['v.day', 'c.created_at', 'p.done_at', 'n.created_at', 'h.created_at', 'l.created_at']);
     $sql = <<<SQL
         SELECT u.id, u.name, u.email, u.is_admin, u.created_at, u.last_login_at, u.last_seen_at,
             EXISTS (SELECT 1 FROM push_subs s WHERE s.user_id = u.id) AS push_on,
             (SELECT COUNT(DISTINCT v.day) FROM visits v WHERE v.user_id = u.id AND {$inV}) AS visit_days,
+            (SELECT COUNT(*) FROM (SELECT done_on FROM checks WHERE user_id = u.id AND done_on <> '' AND {$inD}
+                UNION SELECT done_on FROM plan_checks WHERE user_id = u.id AND done_on <> '' AND {$inD})) AS done_days,
             (SELECT COUNT(*) FROM checks c WHERE c.user_id = u.id AND {$inC}) AS checked,
             (SELECT COUNT(*) FROM plan_checks p WHERE p.user_id = u.id AND {$inP}) AS plan_done,
             (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.kind = 'meditation' AND {$inN}) AS meditation,
@@ -2097,7 +2163,7 @@ function admin_user_rows(?string $from, ?string $to): array
         SQL;
     $st = db()->prepare($sql);
     $st->execute($from === null ? [] : [':from' => $from, ':to' => $to]);
-    $intCols = ['id', 'visit_days', 'checked', 'plan_done', 'meditation', 'thanks', 'shared', 'highlights', 'comments',
+    $intCols = ['id', 'visit_days', 'done_days', 'checked', 'plan_done', 'meditation', 'thanks', 'shared', 'highlights', 'comments',
         'likes_received', 'likes_given'];
     return array_map(function ($r) use ($intCols) {
         foreach ($intCols as $c) {
@@ -2159,13 +2225,10 @@ function route_admin_user(): void
 /** The last $limit passages a member marked done (오늘 QT 완료 or 권별 QT), newest first: when and which passage. */
 function recent_done(int $uid, int $limit = 3): array
 {
+    $done = DONE_SQL;
     $st = db()->prepare(<<<SQL
         SELECT d.date, d.done_at, d.source, COALESCE(NULLIF(q.reference, ''), q.title, '') AS reference
-        FROM (
-            SELECT date, created_at AS done_at, 'qt' AS source FROM checks WHERE user_id = :u
-            UNION ALL
-            SELECT date, done_at, 'plan' AS source FROM plan_checks WHERE user_id = :u
-        ) d
+        FROM ({$done}) d
         LEFT JOIN qt_days q ON q.date = d.date
         ORDER BY d.done_at DESC
         LIMIT {$limit}
@@ -2349,17 +2412,18 @@ function route_plan_check(): void
     $uid = (int) $u['id'];
     $counted = counts_for_books($uid, $date);
     $cheer = 0;
+    $earned = [];
     if (!empty(input()['done'])) {
-        $st = db()->prepare('INSERT OR IGNORE INTO plan_checks (user_id, date, done_at) VALUES (?, ?, ?)');
-        $st->execute([$uid, $date, now()]);
-        $cheer = $st->rowCount() > 0 ? qt_cheer($uid) : 0;
+        $before = award_counts($uid);
+        $cheer = add_plan_check($uid, $date) ? qt_cheer($uid) : 0;
+        $earned = new_awards($before, award_counts($uid));
     } else {
         db()->prepare('DELETE FROM plan_checks WHERE user_id = ? AND date = ?')->execute([$uid, $date]);
     }
     $st = db()->prepare('SELECT done_at FROM plan_checks WHERE user_id = ? AND date = ?');
     $st->execute([$uid, $date]);
     $doneAt = $st->fetchColumn();
-    json_out(['date' => $date, 'done' => $doneAt !== false, 'done_at' => $doneAt ?: null,
+    json_out(['date' => $date, 'done' => $doneAt !== false, 'done_at' => $doneAt ?: null, 'new_awards' => $earned,
         'book_day' => !$counted && $doneAt !== false, 'qt_cheer' => $cheer]);
 }
 

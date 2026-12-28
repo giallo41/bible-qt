@@ -714,6 +714,7 @@ body[data-view="guide"] .cal-col, body[data-view="guide"] #day { display: none; 
 .tile-value { font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
 .tile-sub { font-size: .76rem; color: var(--muted); }
 
+.chart-frame { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .chart-grid-2 { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 @media (min-width: 900px) { .chart-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 #user-dialog .chart-grid-2 { grid-template-columns: minmax(0, 1fr); }
@@ -748,7 +749,7 @@ body[data-view="guide"] .cal-col, body[data-view="guide"] #day { display: none; 
   pointer-events: none;
 }
 .chart-axis { display: flex; gap: 2px; margin: 6px 0 0 30px; }
-.chart-axis span { flex: 1; text-align: center; font-size: .68rem; color: var(--muted); white-space: nowrap; overflow: visible; min-width: 0; }
+.chart-axis span { flex: 1; display: flex; justify-content: center; font-size: .68rem; color: var(--muted); white-space: nowrap; overflow: visible; min-width: 0; }
 .chart-tip {
   position: absolute;
   top: -8px;
@@ -1775,6 +1776,12 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .nowrap { white-space: nowrap; }
 
 /* 관리 › 회원 상세: 최근 완료한 묵상 본문 */
+.done-cal .cal-head { margin: 10px 0; }
+.done-cal .cal-grid { max-width: 440px; margin: 0 auto; }
+.done-cal .cal-head { max-width: 440px; margin-inline: auto; }
+.done-cal .cal-cell:disabled { cursor: default; background: transparent; }
+.done-day { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.done-day h3 { margin: 0; font-size: .95rem; }
 .recent-done { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
 .recent-done li { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .recent-done strong { font-weight: 600; }

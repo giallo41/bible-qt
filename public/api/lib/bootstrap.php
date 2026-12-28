@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 33;
+const SCHEMA_VERSION = 34;
 
 function migrate(PDO $pdo): void
 {
@@ -211,6 +211,9 @@ function migrate(PDO $pdo): void
         if ($version < 33) {
             migrate_v33($pdo);
         }
+        if ($version < 34) {
+            migrate_v34($pdo);
+        }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
     } catch (Throwable $e) {
@@ -261,7 +264,7 @@ function migrate_v11(PDO $pdo): void
 
 /**
  * 권별 QT: a member marks a day's QT (reused by book, at their own pace) done.
- * Kept apart from `checks` (which is 오늘 QT only) so it never grants streak badges.
+ * Kept apart from `checks` (which is 오늘 QT only); since v34 both count as a day done.
  * `date` is the qt_day's date (the content); `done_at` is when the member completed it.
  */
 function migrate_v12(PDO $pdo): void
@@ -760,6 +763,27 @@ function migrate_v28(PDO $pdo): void
         CREATE INDEX note_groups_group ON note_groups(group_id);
         ALTER TABLE users ADD COLUMN share_default TEXT;
         SQL);
+}
+
+/**
+ * The day each 권별 QT was actually done, where the member was, as `checks.done_on` (v27):
+ * either kind makes that day a day done. Earlier ones: their KST time, in the member's last known zone.
+ */
+function migrate_v34(PDO $pdo): void
+{
+    $pdo->exec("ALTER TABLE plan_checks ADD COLUMN done_on TEXT NOT NULL DEFAULT ''");
+    $rows = $pdo->query('SELECT p.user_id, p.date, p.done_at, u.timezone FROM plan_checks p JOIN users u ON u.id = p.user_id')->fetchAll(PDO::FETCH_ASSOC);
+    $set = $pdo->prepare('UPDATE plan_checks SET done_on = ? WHERE user_id = ? AND date = ?');
+    $server = new DateTimeZone(date_default_timezone_get());
+    foreach ($rows as $r) {
+        try {
+            $zone = (string) $r['timezone'] !== '' ? new DateTimeZone($r['timezone']) : $server;
+        } catch (Exception) {
+            $zone = $server;
+        }
+        $at = new DateTimeImmutable($r['done_at'], $server);
+        $set->execute([$at->setTimezone($zone)->format('Y-m-d'), $r['user_id'], $r['date']]);
+    }
 }
 
 /** The language a member chose for menus and buttons: 'ko', 'en' or 'de'; NULL = not chosen. */
