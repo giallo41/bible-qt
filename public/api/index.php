@@ -13,5 +13,6 @@ require __DIR__ . '/lib/guide.php';
 require __DIR__ . '/lib/report.php';
 require __DIR__ . '/lib/push.php';
 require __DIR__ . '/lib/notice.php';
+require __DIR__ . '/lib/overlay.php';
 
 handle_request();

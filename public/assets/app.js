@@ -396,7 +396,7 @@
     }
     if (hash === 'admin' || hash.startsWith('admin/')) {
       showPage('admin');
-      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube', 'admin/members': 'members', 'admin/groups': 'groups', 'admin/hosting': 'hosting', 'admin/report': 'report', 'admin/notice': 'notice' }[hash] || 'overview');
+      openAdmin({ 'admin/visits': 'visits', 'admin/youtube': 'youtube', 'admin/members': 'members', 'admin/groups': 'groups', 'admin/hosting': 'hosting', 'admin/report': 'report', 'admin/notice': 'notice', 'admin/overlay': 'overlay' }[hash] || 'overview');
       return;
     }
     let date = isValidDate(hash) ? hash : state.today;
@@ -3279,7 +3279,11 @@
 
   async function refreshAlerts() {
     if (!state.user) return;
-    try { setAlerts(alertsFrom(await api('me'))); } catch { /* next time */ }
+    try {
+      const me = await api('me');
+      setAlerts(alertsFrom(me));
+      maybeOverlay(me);
+    } catch { /* next time */ }
   }
 
   async function loadMyHighlights(reset) {
@@ -4359,6 +4363,7 @@
     ['members', '회원 관리', '#admin/members'],
     ['groups', '공동체', '#admin/groups'],
     ['notice', '공지 보내기', '#admin/notice'],
+    ['overlay', '오버레이 공지', '#admin/overlay'],
     ['report', '주간 리포트', '#admin/report'],
     ['hosting', '호스팅', '#admin/hosting'],
   ];
@@ -4371,6 +4376,7 @@
     hosting: ['hosting', 'admin_hosting'],
     report: ['report', 'admin_report'],
     notice: ['notice', 'admin_notices'],
+    overlay: ['overlay', 'admin_overlays'],
   };
 
   async function openAdmin(tab = state.admin.tab) {
@@ -4395,7 +4401,7 @@
   function adminShell(...content) {
     const tabs = h('nav', { class: 'page-tabs', 'aria-label': '관리 메뉴' },
       ADMIN_TABS.map(([k, label, href]) => h('a', { href, class: state.admin.tab === k ? 'active' : null, 'aria-current': state.admin.tab === k ? 'page' : null }, label)));
-    const subtitle = { members: '회원 계정 관리', groups: '나눔을 함께 보는 공동체와 소속 회원', hosting: 'Cafe24 호스팅 용량과 트래픽', report: '선택한 회원에게 매주 보내는 묵상 리포트 메일', notice: '모든 회원에게 보내는 앱 알림과 메시지' }[state.admin.tab] || '회원 활동 통계 (관리자 계정 제외)';
+    const subtitle = { members: '회원 계정 관리', groups: '나눔을 함께 보는 공동체와 소속 회원', hosting: 'Cafe24 호스팅 용량과 트래픽', report: '선택한 회원에게 매주 보내는 묵상 리포트 메일', notice: '모든 회원에게 보내는 앱 알림과 메시지', overlay: '앱을 열면 회원마다 한 번 보이는 공지' }[state.admin.tab] || '회원 활동 통계 (관리자 계정 제외)';
     pageShell('관리', subtitle, scrollTabs(tabs), ...content);
   }
 
@@ -4504,6 +4510,7 @@
     if (tab === 'hosting') { adminShell(...adminHosting(data)); return; }
     if (tab === 'report') { adminShell(...adminReport(data)); return; }
     if (tab === 'notice') { adminShell(...adminNotice(data)); return; }
+    if (tab === 'overlay') { adminShell(...adminOverlay(data)); return; }
     const s = data;
     const t = s.totals;
     const daily = (key) => s.daily.map((d) => {
@@ -4852,6 +4859,137 @@
     ].filter(Boolean);
   }
 
+  // ---------- 관리 > 오버레이 공지 ----------
+  const OVERLAY_DRAFT = 'bibleqt:overlay-draft';
+  const OVERLAY_BUTTON = '오늘 QT 하러 가기'; // goes to '#': whichever day is today when it is tapped
+
+  function adminOverlay(data) {
+    const saved = readDraft(OVERLAY_DRAFT)?.values;
+    const editing = data.overlays.find((o) => o.id === saved?.id) || null;
+    const start = new Date(Date.now() + 86400e3);
+    start.setHours(6, 0);
+    const end = new Date(start.getTime() + 7 * 86400e3);
+    const v = { title: '', body: '', image: '', button: 'today', link: '', link_label: '', starts_at: localInputValue(start), ends_at: localInputValue(end), ...saved };
+    let image = v.image;
+    const err = h('p', { class: 'form-error', role: 'alert' });
+
+    const picker = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/gif,image/webp', id: 'f-overlay-image', class: 'overlay-file' });
+    const pic = h('div', { class: 'overlay-pic' });
+    const drawPic = () => pic.replaceChildren(...[
+      image ? h('img', { src: image, alt: '올린 그림' }) : null,
+      picker,
+      image ? h('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: () => { image = ''; drawPic(); keep(); } }, '그림 빼기') : null].filter(Boolean));
+    picker.addEventListener('change', async () => {
+      const file = picker.files[0];
+      picker.value = '';
+      if (!file) return;
+      err.textContent = '';
+      picker.disabled = saveBtn.disabled = true;
+      const fd = new FormData();
+      fd.append('image', file);
+      try {
+        image = (await api('qt_image_upload', { body: fd })).url;
+        drawPic();
+        keep();
+      } catch (ex) { err.textContent = ex.message; } finally { picker.disabled = saveBtn.disabled = false; }
+    });
+    drawPic();
+
+    const kind = h('select', { name: 'button', id: 'f-overlay-button' },
+      [['today', OVERLAY_BUTTON], ['custom', '다른 화면이나 링크로'], ['none', '버튼 없이 닫기만']]
+        .map(([k, label]) => h('option', { value: k, selected: v.button === k }, label)));
+    const custom = h('div', { class: 'form' },
+      field('버튼 이름', h('input', { type: 'text', name: 'link_label', id: 'f-overlay-label', maxlength: 30, value: v.link_label, placeholder: '바로 가기' })),
+      field('버튼 링크', h('input', { type: 'text', name: 'link', id: 'f-overlay-link', maxlength: 500, inputmode: 'url', autocomplete: 'off', value: v.link, placeholder: 'https://bibleqt.org/#plan/40/2028-05-20' }), '보여 주고 싶은 BibleQT 화면을 열고 주소를 복사해 붙여 넣으세요.'));
+    const when = (name, label, hint) => field(label, h('input', { type: 'datetime-local', name, id: `f-overlay-${name}`, required: true, value: v[name] }), hint);
+    const saveBtn = h('button', { class: 'btn btn-primary', type: 'submit' }, editing ? '수정하기' : '등록하기');
+    const form = h('form', { class: 'form' },
+      editing ? h('div', { class: 'draft-notice', role: 'status' }, h('span', null, h('strong', null, '등록한 공지를 수정하고 있어요.'), ' 이미 본 회원에게는 다시 보이지 않아요.'),
+        h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { clearDraft(OVERLAY_DRAFT); renderAdmin(); } }, '수정 그만하기')) : null,
+      field('제목', h('input', { type: 'text', name: 'title', id: 'f-overlay-title', maxlength: 60, required: true, value: v.title })),
+      commentaryField(v.body, { name: 'body', id: 'f-overlay-body', label: '내용', tall: 'tall', hint: `한 화면에 들어오도록 짧게 쓰는 것이 좋아요. ${COMMENTARY_HINT}` }),
+      h('div', { class: 'field' }, h('label', { for: 'f-overlay-image' }, '그림 (선택)'), pic, h('span', { class: 'hint' }, '카드 맨 위에 보여요. 가로로 넓은 그림(1200×660 정도)이 잘 맞아요. JPG, PNG, GIF, WebP.')),
+      field('버튼', kind), custom,
+      h('div', { class: 'overlay-times' }, when('starts_at', '시작 시각'), when('ends_at', '종료 시각')),
+      h('p', { class: 'hint' }, '회원이 있는 곳의 시간 기준이에요. 오전 6시로 정하면 한국 회원도 독일 회원도 자기 시간 오전 6시부터 보여요. 이 사이에 로그인한 상태로 앱을 열면 회원마다 한 번만 보여요.'),
+      err);
+    const sync = () => { custom.hidden = kind.value !== 'custom'; form.elements.link.required = kind.value === 'custom'; };
+    sync();
+    const values = () => ({ ...Object.fromEntries(['title', 'body', 'button', 'link', 'link_label', 'starts_at', 'ends_at'].map((f) => [f, form.elements[f].value.trim()])), image });
+    function keep() {
+      const now = values();
+      if (editing || now.title || now.body || now.image) writeDraft(OVERLAY_DRAFT, { values: { ...now, ...(editing ? { id: editing.id } : {}) }, at: Date.now() });
+      else clearDraft(OVERLAY_DRAFT);
+    }
+    form.addEventListener('input', () => { sync(); keep(); });
+    form.addEventListener('change', () => { sync(); keep(); });
+    /** What is stored and shown: the choice of button as its link and name. */
+    const collect = () => {
+      const { button, ...x } = values();
+      return { ...x, ...(button === 'today' ? { link: '#', link_label: OVERLAY_BUTTON } : button === 'none' ? { link: '', link_label: '' } : {}) };
+    };
+    form.append(h('div', { class: 'form-actions' },
+      h('button', { class: 'btn', type: 'button', onclick: () => {
+        const o = collect();
+        if (!o.title || !o.body) { err.textContent = '제목과 내용을 입력해 주세요.'; return; }
+        err.textContent = '';
+        openOverlay(o);
+      } }, '오버레이 미리보기'),
+      h('span', { class: 'spacer' }), saveBtn));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.textContent = '';
+      saveBtn.disabled = true;
+      try {
+        await api('admin_overlay_save', { body: { ...collect(), id: editing?.id ?? null } });
+        clearDraft(OVERLAY_DRAFT);
+        toast(editing ? '공지를 수정했어요.' : '공지를 등록했어요.');
+        openAdmin('overlay');
+      } catch (ex) {
+        err.textContent = ex.message;
+        saveBtn.disabled = false;
+      }
+    });
+
+    const edit = (o) => {
+      const d = readDraft(OVERLAY_DRAFT)?.values;
+      if (d && d.id !== o.id && !confirm('쓰고 있던 공지를 지우고 이 공지를 수정할까요?')) return;
+      const button = !o.link ? 'none' : o.link === '#' && o.link_label === OVERLAY_BUTTON ? 'today' : 'custom';
+      writeDraft(OVERLAY_DRAFT, { values: { id: o.id, title: o.title, body: o.body, image: o.image, button,
+        link: button === 'custom' ? o.link : '', link_label: button === 'custom' ? o.link_label : '',
+        starts_at: o.starts_at.replace(' ', 'T'), ends_at: o.ends_at.replace(' ', 'T') }, at: Date.now() });
+      renderAdmin();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    const remove = async (o) => {
+      if (!confirm(`"${o.title}" 공지를 지울까요? 아직 못 본 회원에게는 보이지 않아요.`)) return;
+      try {
+        await api('admin_overlay_delete', { body: { id: o.id } });
+        if (editing?.id === o.id) clearDraft(OVERLAY_DRAFT);
+        toast('공지를 지웠어요.');
+        openAdmin('overlay');
+      } catch (ex) { toast(ex.message); }
+    };
+    const stamp = (t) => `${formatDateShort(t.slice(0, 10))} ${t.slice(11)}`;
+    const status = (o) => (data.now < o.starts_at ? '예정' : data.now < o.ends_at ? '보여 주는 중' : '끝남');
+    return [
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, editing ? '오버레이 공지 수정' : '새 오버레이 공지')),
+        h('p', { class: 'muted small notice-audience' }, '메일이나 앱 알림은 보내지 않고, 메시지 수신함에도 남지 않아요.'),
+        form),
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '등록한 공지')),
+        data.overlays.length ? h('ul', { class: 'notice-sent' }, data.overlays.map((o) => h('li', null,
+          h('details', null,
+            h('summary', null, h('strong', null, o.title), h('span', { class: 'muted small' }, `${status(o)} · ${stamp(o.starts_at)} ~ ${stamp(o.ends_at)} · 본 회원 ${o.views}/${data.members}명`)),
+            h('div', { class: 'notice-actions' },
+              h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openOverlay(o) }, '미리보기'),
+              h('button', { class: 'btn btn-sm', type: 'button', onclick: () => edit(o) }, '수정'),
+              h('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: () => remove(o) }, '삭제'))))))
+          : h('p', { class: 'muted empty-pad' }, '아직 등록한 공지가 없어요.')),
+    ];
+  }
+
   /** 관리 › YouTube: the meditation music that follows every 말씀 video (change it any time). */
   function musicCard(y) {
     const current = y.music_url || '';
@@ -5176,6 +5314,44 @@
     if (!state.user?.show_welcome || state.mustChangePassword) return;
     const uid = state.user.id;
     whenNoDialog(() => { if (state.user?.id === uid) openWelcome(); });
+  }
+
+  // ---------- 오버레이 공지 ----------
+  // The server picks what this member hasn't seen, by their own clock, and says it with `me`.
+  const overlaysShown = new Set(); // in this tab: not again even if telling the server failed
+
+  function maybeOverlay(me) {
+    const o = me?.overlay;
+    const uid = me?.user?.id;
+    if (!o || !uid || state.mustChangePassword) return;
+    whenNoDialog(() => {
+      if (state.user?.id !== uid || overlaysShown.has(`${uid}:${o.id}`)) return;
+      // Someone back in the app may be in the middle of a sentence: next time, then.
+      if (document.activeElement?.matches('textarea, input')) return;
+      overlaysShown.add(`${uid}:${o.id}`);
+      openOverlay(o);
+      api('overlay_seen', { body: { id: o.id } }).catch(() => { /* it shows once more on the next visit */ });
+    });
+  }
+
+  function openOverlay(o) {
+    const dlg = $('#overlay-dialog');
+    const inApp = o.link.startsWith('#');
+    dlg.replaceChildren(
+      h('button', { class: 'overlay-x', type: 'button', 'aria-label': tx('닫기'), onclick: () => dlg.close() }, icon('close')),
+      o.image ? h('img', { class: 'overlay-art', src: o.image, alt: '' }) : '',
+      h('div', { class: `overlay-body${o.image ? '' : ' no-art'}` },
+        h('h2', { id: 'overlay-title', tabindex: '-1' }, o.title),
+        h('div', { class: 'md overlay-text' }, renderMarkdown(o.body)),
+        h('div', { class: 'overlay-actions' },
+          o.link ? h('a', {
+            class: 'btn btn-primary btn-block', href: o.link === '#' ? `#${state.today}` : o.link,
+            target: inApp ? null : '_blank', rel: inApp ? null : 'noopener noreferrer', onclick: () => dlg.close(),
+          }, o.link_label || '바로 가기') : null,
+          h('button', { class: `btn btn-block ${o.link ? 'btn-ghost' : 'btn-primary'}`, type: 'button', onclick: () => dlg.close() }, tx('닫기')))));
+    dlg.showModal();
+    dlg.scrollTop = 0;
+    $('#overlay-title').focus({ preventScroll: true });
   }
 
   /** The full guide: the pinned "처음 오신 분…" post on 이용 안내, or the board if there is none. */
@@ -6384,6 +6560,7 @@
       setAlerts(alertsFrom(me));
       // An admin may have changed my 공동체 meanwhile.
       if (state.user && me.user?.id === state.user.id) state.user = me.user;
+      maybeOverlay(me);
       refreshKbNew();
       if (me.today === state.today) return;
       state.today = me.today;
@@ -6404,10 +6581,12 @@
 
   // ---------- boot ----------
   async function init() {
-    ['#auth-dialog', '#qt-dialog', '#kb-dialog', '#guide-dialog', '#user-dialog', '#account-dialog', '#member-dialog', '#xmas-dialog', '#welcome-dialog', '#done-dialog'].forEach((s) => setupDialog($(s)));
+    let first = null;
+    ['#auth-dialog', '#qt-dialog', '#kb-dialog', '#guide-dialog', '#user-dialog', '#account-dialog', '#member-dialog', '#xmas-dialog', '#welcome-dialog', '#overlay-dialog', '#done-dialog'].forEach((s) => setupDialog($(s)));
     try {
       const me = await api('me');
       if (followUserLang(me.user)) return;
+      first = me;
       state.user = me.user;
       state.draftOwner = me.user?.id || 0;
       state.today = me.today;
@@ -6433,6 +6612,7 @@
     scheduleMidnight();
     if (state.mustChangePassword) openAccount();
     maybeWelcome();
+    maybeOverlay(first);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshToday(); });
   }
 
