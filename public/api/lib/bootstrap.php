@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 35;
+const SCHEMA_VERSION = 36;
 
 function migrate(PDO $pdo): void
 {
@@ -216,6 +216,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 35) {
             migrate_v35($pdo);
+        }
+        if ($version < 36) {
+            migrate_v36($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -765,6 +768,24 @@ function migrate_v28(PDO $pdo): void
         ) WITHOUT ROWID;
         CREATE INDEX note_groups_group ON note_groups(group_id);
         ALTER TABLE users ADD COLUMN share_default TEXT;
+        SQL);
+}
+
+/**
+ * 기도 방 NEW: the newest prayer each member has seen on each board. Members start out having seen what
+ * was there at this change; someone who joins later has no row until they open the board (see new_prayer_groups).
+ */
+function migrate_v36(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        CREATE TABLE prayer_reads (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            group_id INTEGER NOT NULL REFERENCES member_groups(id) ON DELETE CASCADE,
+            seen_id INTEGER NOT NULL,
+            PRIMARY KEY (user_id, group_id)
+        ) WITHOUT ROWID;
+        INSERT INTO prayer_reads (user_id, group_id, seen_id)
+            SELECT user_id, group_id, (SELECT COALESCE(MAX(id), 0) FROM prayers) FROM group_members;
         SQL);
 }
 

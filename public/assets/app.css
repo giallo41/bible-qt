@@ -1891,7 +1891,8 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .my-groups a { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; color: inherit; font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
 .my-groups a:hover { background: var(--surface-2); }
 .my-groups a.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
-.my-groups a span { flex: 1; min-width: 0; }
+.my-groups .my-group-name { flex: 1; min-width: 0; }
+.my-groups .new-mark { margin-left: 6px; }
 .my-groups a .icon { flex: none; width: 18px; height: 18px; color: var(--accent); }
 .my-groups a .icon:last-child { width: 15px; height: 15px; color: var(--muted); }
 @media (min-width: 960px) {
