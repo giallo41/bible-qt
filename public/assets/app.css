@@ -621,6 +621,11 @@ body[data-view="guide"] .cal-col, body[data-view="guide"] #day { display: none; 
 .yt-next { display: flex; align-items: center; gap: 6px; margin: 8px 2px 0; font-size: .82rem; color: var(--muted); }
 .yt-next .icon { width: 14px; height: 14px; flex: none; }
 .yt-next.on { color: var(--primary); font-weight: 600; }
+/* 기도 방 찬양: small enough to leave the list in view, never under the 200px YouTube asks for */
+.prayer-music .yt-player { margin-top: 10px; }
+.prayer-music .yt-frame { height: 200px; aspect-ratio: auto; max-width: 356px; margin: 0 auto; }
+.prayer-music .yt-next { justify-content: center; }
+.prayer-music .btn .icon { width: 16px; height: 16px; }
 /* 관리 › YouTube: meditation music */
 .music-now { display: flex; align-items: center; gap: 12px; margin: 4px 0 12px; color: var(--text); text-decoration: none; min-width: 0; }
 .music-now img { width: 120px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; flex: none; }
