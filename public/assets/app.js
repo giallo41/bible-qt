@@ -1982,7 +1982,7 @@
       }
       if (data.share_cheer) openShareCheer(data.share_cheer);
       if (data.qt_cheer) whenNoDialog(() => openQtCheer(data.qt_cheer));
-      if (topAward(data.new_awards)) whenNoDialog(() => openAwardCheer(data.new_awards));
+      celebrateAwards(data.new_awards);
       celebrateBooks(data.date, { counted: data.book_day, plan: data.newly_plan_done });
     });
   }
@@ -2048,7 +2048,7 @@
       refreshMonth();
       if (!announceAwards(data.new_awards)) toast(data.checked ? 'QT 완료로 체크했어요.' : '체크를 해제했어요.');
       if (data.qt_cheer) whenNoDialog(() => openQtCheer(data.qt_cheer));
-      if (topAward(data.new_awards)) whenNoDialog(() => openAwardCheer(data.new_awards));
+      celebrateAwards(data.new_awards);
       celebrateBooks(data.date, { counted: data.book_day });
     });
   }
@@ -3164,7 +3164,7 @@
       refreshMonth();
       if (!announceAwards(data.new_awards)) toast(data.done ? '권별 QT 완료로 기록했어요.' : '완료를 취소했어요.');
       if (data.qt_cheer) whenNoDialog(() => openQtCheer(data.qt_cheer));
-      if (topAward(data.new_awards)) whenNoDialog(() => openAwardCheer(data.new_awards));
+      celebrateAwards(data.new_awards);
       celebrateBooks(data.date, { counted: data.book_day, plan: data.done });
     });
   }
@@ -3917,9 +3917,14 @@
       .sort((a, b) => size(b) - size(a))[0] || null;
   }
 
-  function openAwardCheer(list) {
-    const a = topAward(list);
-    if (!a || !state.user) return;
+  function celebrateAwards(list) {
+    const top = topAward(list);
+    if (top) whenNoDialog(() => openAwardCheer(top, list));
+  }
+
+  /** a: the badge to celebrate; list: all earned with it. */
+  function openAwardCheer(a, list = []) {
+    if (!state.user) return;
     const [y, m] = parts(a.value);
     const [c, badge] = a.type === 'year' ? [YEAR_CHEER, medal('year', a.value, '개근', { size: 'xl' })]
       : a.type === 'month' ? [MONTH_CHEER, medal('month', `${m}월`, String(y), { size: 'xl' })]
@@ -3947,7 +3952,8 @@
         h('p', { class: 'share-cheer-verse' }, c.verse, h('small', null, c.ref)),
         h('div', { class: 'done-actions' },
           h('button', { class: 'btn btn-primary', type: 'button', onclick: () => dlg.close() }, tx('확인')),
-          h('a', { class: 'btn btn-ghost', href: c.link[0], onclick: () => dlg.close() }, c.link[1]))),
+          // Opened again from Awards, 내 배지 보기 would lead nowhere.
+          c.link[0] === location.hash ? null : h('a', { class: 'btn btn-ghost', href: c.link[0], onclick: () => dlg.close() }, c.link[1]))),
       canvas);
     dlg.showModal();
     fireworks(canvas, c.bursts);
@@ -4178,21 +4184,27 @@
       h('span', { class: 'award-progress-text' }, label));
   }
 
+  /** A badge in Awards: tapping it shows its celebration again. */
+  function badgeButton(name, open, ...children) {
+    return h('button', { class: 'badge-open', type: 'button', 'aria-label': `${name} 축하 화면 다시 보기`, onclick: open }, ...children);
+  }
+
   /** 나눔·QT 완료 badges: the steps reached, each with its celebration's picture. */
-  function stepBadges(title, b, art) {
+  function stepBadges(title, b, art, name, open) {
     const next = b.steps.find((s) => !b.earned.includes(s));
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, title), h('span', { class: 'count-pill' }, `${b.earned.length}개`)),
       next ? progressBar(b.count, next, `${next}번 배지까지 ${next - b.count}번 (지금 ${b.count}번)`)
         : h('p', { class: 'muted small' }, `모든 배지를 받았어요! (지금 ${b.count.toLocaleString()}번)`),
-      b.earned.length ? h('ul', { class: 'step-badges' }, b.earned.map((s) => h('li', { class: 'step-badge' },
+      b.earned.length ? h('ul', { class: 'step-badges' }, b.earned.map((s) => h('li', { class: 'step-badge' }, badgeButton(name(s), () => open(s),
         h('img', { src: `assets/${art(s)}.svg`, alt: '', width: 64, height: 64 }),
-        h('b', null, String(s), h('span', { class: 'visually-hidden' }, '번'))))) : h('p', { class: 'muted small' }, '아직 받은 배지가 없어요.'));
+        h('b', null, String(s)))))) : h('p', { class: 'muted small' }, '아직 받은 배지가 없어요.'));
   }
 
   function meAwards(a) {
+    const again = (type, value, count, badge) => badgeButton(AWARD_NAMES[type](value), () => openAwardCheer({ type, value, count }), badge);
     const streakCards = a.streak_badges.filter((b) => b.count > 0).map((b) => h('li', { class: 'award' },
-      medal(STREAK_TIERS[b.days], b.days, '일'),
+      again('streak', String(b.days), b.count, medal(STREAK_TIERS[b.days], b.days, '일')),
       h('div', { class: 'award-body' },
         h('strong', { class: 'award-name' }, `${b.days}일 연속 QT`),
         h('span', { class: 'award-count' }, `× ${b.count.toLocaleString()}회 달성`),
@@ -4206,11 +4218,11 @@
     const monthChips = a.months.length
       ? h('ul', { class: 'chip-medals' }, a.months.map((ym) => {
         const [y, m] = parts(ym);
-        return h('li', null, medal('month', `${m}월`, String(y), { size: 'sm' }), h('span', null, `${y}년 ${m}월`));
+        return h('li', null, again('month', ym, 1, medal('month', `${m}월`, String(y), { size: 'sm' })), h('span', null, `${y}년 ${m}월`));
       }))
       : h('p', { class: 'muted small' }, '아직 개근한 달이 없어요. 한 달 동안 매일 QT를 완료하면 받을 수 있어요.');
     const yearChips = a.years.length
-      ? h('ul', { class: 'chip-medals' }, a.years.map((y) => h('li', null, medal('year', y, '개근', { size: 'sm' }), h('span', null, `${y}년`))))
+      ? h('ul', { class: 'chip-medals' }, a.years.map((y) => h('li', null, again('year', y, 1, medal('year', y, '개근', { size: 'sm' })), h('span', null, `${y}년`))))
       : h('p', { class: 'muted small' }, '1년 365일 모두 QT를 완료하면 받을 수 있어요.');
 
     const earnedTotal = a.streak_badges.reduce((n, b) => n + b.count, 0) + a.months.length + a.years.length
@@ -4222,8 +4234,9 @@
         [tx('최장 연속'), dayCount(a.streak.longest)],
         ['개근한 달', `${a.months.length}개월`],
       ]),
-      stepBadges('나눔 배지', a.share_badges, shareArt),
-      stepBadges('QT 완료 배지', a.qt_badges, (s) => qtCheer(s).art),
+      earnedTotal ? h('p', { class: 'muted small' }, '배지를 누르면 축하 화면을 다시 볼 수 있어요.') : null,
+      stepBadges('나눔 배지', a.share_badges, shareArt, (s) => `${s}번째 나눔`, openShareCheer),
+      stepBadges('QT 완료 배지', a.qt_badges, (s) => qtCheer(s).art, (s) => `QT ${s}번 완료`, openQtCheer),
       h('section', { class: 'card' },
         h('div', { class: 'card-head' },
           h('h2', { class: 'card-title' }, '연속 QT 배지'),
