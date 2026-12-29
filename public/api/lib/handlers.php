@@ -96,6 +96,7 @@ function handle_request(): void
             'account_welcome' => 'route_account_welcome',
             'prayer_save' => 'route_prayer_save',
             'prayer_answered' => 'route_prayer_answered',
+            'prayer_arrange' => 'route_prayer_arrange',
             'prayer_delete' => 'route_prayer_delete',
             'prayer_like' => 'route_prayer_like',
             'prayer_comment_save' => 'route_prayer_comment_save',

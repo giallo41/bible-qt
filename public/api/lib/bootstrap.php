@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 37;
+const SCHEMA_VERSION = 38;
 
 function migrate(PDO $pdo): void
 {
@@ -222,6 +222,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 37) {
             migrate_v37($pdo);
+        }
+        if ($version < 38) {
+            migrate_v38($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -772,6 +775,15 @@ function migrate_v28(PDO $pdo): void
         CREATE INDEX note_groups_group ON note_groups(group_id);
         ALTER TABLE users ADD COLUMN share_default TEXT;
         SQL);
+}
+
+/**
+ * 카드 배치: where an admin put a prayer on its board, higher first; NULL = where it was written (its id).
+ * Arranging only deals out again the places the cards already hold, so a new prayer always comes on top.
+ */
+function migrate_v38(PDO $pdo): void
+{
+    $pdo->exec('ALTER TABLE prayers ADD COLUMN place INTEGER');
 }
 
 /** 오버레이 공지 and who has seen each. starts_at / ends_at ("YYYY-MM-DD HH:MM") are on each member's own clock. */
