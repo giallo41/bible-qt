@@ -72,7 +72,8 @@ Daily Bible reading and QT App
 - 관리 > 호스팅(`#admin/hosting`): Cafe24 요금제(하드 1,400MB, 하루 트래픽 4,000MB: `HOSTING_DISK_MB`·`HOSTING_TRAFFIC_MB`) 대비 사용량
   - 하드 용량: 서버가 홈 폴더 전체를 직접 재서 표시(웹사이트 파일·올린 이미지·스테이징 사본·DB·스테이징 DB·세션·기타). Cafe24 셸에는 `quota`·`df`가 없어 제공 용량은 요금제 값을 씀
   - 오늘 트래픽(추정치): Cafe24는 트래픽 수치를 읽을 방법(API·접속 로그)을 주지 않아서, 방문자 브라우저가 이 사이트에서 실제로 받은 바이트(Resource Timing `transferSize`, 캐시는 ≈0, YouTube 등 다른 사이트 제외)를 5분마다·탭을 떠날 때 `traffic`으로 보내 KST 날짜별로 합산(`traffic_daily`). 봇·링크 미리보기는 빠져 실제보다 조금 작게 나옴. 한 번에 최대 20MB, IP당 시간당 120회. 최근 30일 일별 차트
-- 관리 > YouTube(`#admin/youtube`): 말씀별 재생/YouTube 열기 클릭 수, 일별 클릭
+- 관리 > YouTube(`#admin/youtube`): 말씀별 재생/YouTube 열기 클릭 수, 일별 클릭, 말씀 후 이어지는 묵상 음악과 **기도 방 찬양** 등록
+  - 기도 방 찬양(`app_settings.prayer_music_url`): 등록하면 모든 공동체 기도 방 맨 위의 플레이어에서 들어가는 즉시 재생되고 반복됨. 목록을 고르거나 글을 쓰는 동안 끊기지 않고, 다른 화면으로 가면 멈춤. 회원이 "찬양 끄기"를 누르면 그 기기에 기억됨(`bqt_prayer_music`). 브라우저가 소리 나는 자동 재생을 막으면 영상의 재생 버튼을 눌러야 함
 - PC / 태블릿 / 스마트폰 반응형, 다크 모드 지원
 - 아이콘: 브라우저 탭(`favicon.ico`), iPhone·iPad 홈 화면(`icons/apple-touch-icon.png`), Android·갤럭시 홈 화면(`manifest.webmanifest`의 일반·maskable 아이콘). 원본은 `tools/icon/source.png`이고, 바꾸려면 원본을 교체한 뒤 `pip install Pillow && python3 tools/build_icons.py`로 다시 만들어 커밋. 홈 화면 아이콘을 누르면 지금처럼 브라우저에서 열림(`display: browser`)
 

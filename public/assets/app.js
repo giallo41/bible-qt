@@ -1142,13 +1142,12 @@
   const YT_EMBED = 'https://www.youtube-nocookie.com';
 
   /**
-   * When the 말씀 video ends, play the meditation music (admin › YouTube) in the same player.
+   * Calls onState(playerState, send) as an embed reports it (1 playing, 0 ended, …).
    * The site's CSP doesn't allow YouTube's API script, so this speaks the embed's postMessage
-   * protocol directly: say we're listening, then watch for playerState 0 (ended).
+   * protocol directly: say we're listening, then watch what comes back.
    * Wired on the iframe's load: copies made by a re-render never load, so they never listen.
    */
-  function followWithMusic(iframe, music, caption) {
-    let switched = false;
+  function watchPlayer(iframe, onState) {
     let heard = false;
     const send = (msg) => iframe.contentWindow?.postMessage(JSON.stringify({ id: 'bqt', channel: 'widget', ...msg }), YT_EMBED);
     const onMessage = (e) => {
@@ -1158,14 +1157,7 @@
       try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch { return; }
       heard = true;
       const ps = d?.event === 'onStateChange' ? d.info : d?.event === 'infoDelivery' ? d.info?.playerState : undefined;
-      if (ps === 0 && !switched) {
-        switched = true;
-        send({ event: 'command', func: 'loadVideoById', args: [{ videoId: music.id, startSeconds: music.start || 0 }] });
-        if (caption) {
-          caption.replaceChildren(icon('play'), '묵상 음악이 이어서 재생되고 있어요');
-          caption.classList.add('on');
-        }
-      }
+      if (ps !== undefined) onState(ps, send);
     };
     iframe.addEventListener('load', () => {
       window.removeEventListener('message', onMessage);
@@ -1182,6 +1174,29 @@
     });
   }
 
+  /** When the 말씀 video ends, play the meditation music (admin › YouTube) in the same player. */
+  function followWithMusic(iframe, music, caption) {
+    let switched = false;
+    watchPlayer(iframe, (ps, send) => {
+      if (ps !== 0 || switched) return;
+      switched = true;
+      send({ event: 'command', func: 'loadVideoById', args: [{ videoId: music.id, startSeconds: music.start || 0 }] });
+      if (caption) {
+        caption.replaceChildren(icon('play'), '묵상 음악이 이어서 재생되고 있어요');
+        caption.classList.add('on');
+      }
+    });
+  }
+
+  /** The src may ask for playerState reports (enablejsapi), see watchPlayer. */
+  const ytFrame = (src, title) => h('iframe', {
+    src,
+    title,
+    allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
+    allowfullscreen: true,
+    referrerpolicy: 'strict-origin-when-cross-origin',
+  });
+
   function youtubeBlock(url, date) {
     const yt = parseYouTube(url);
     if (!yt) return null;
@@ -1190,13 +1205,7 @@
       // enablejsapi: the player reports its state by postMessage, so the music can follow.
       const src = `${YT_EMBED}/embed/${yt.id}?autoplay=1&rel=0&playsinline=1${yt.start ? `&start=${yt.start}` : ''}`
         + (music ? `&enablejsapi=1&origin=${encodeURIComponent(location.origin)}` : '');
-      const iframe = h('iframe', {
-        src,
-        title: '말씀 듣기 (YouTube)',
-        allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
-        allowfullscreen: true,
-        referrerpolicy: 'strict-origin-when-cross-origin',
-      });
+      const iframe = ytFrame(src, '말씀 듣기 (YouTube)');
       const caption = music ? h('p', { class: 'yt-next', 'aria-live': 'polite' }, icon('play'), '말씀이 끝나면 묵상 음악이 이어서 재생돼요') : null;
       if (music) followWithMusic(iframe, music, caption);
       return h('div', { class: 'yt-player', 'data-key': `${date}:${yt.id}` }, h('div', { class: 'yt-frame' }, iframe), caption);
@@ -3335,7 +3344,8 @@
       h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: logout }, tx('로그아웃')));
     const groups = myGroupsCard();
     pageShell(tx('내 기록'), `${state.user.name}님의 QT 여정`, account,
-      h('div', { class: `me-layout${groups ? ' has-groups' : ''}` }, groups, h('div', { class: 'me-main' }, scrollTabs(tabs), body)));
+      h('div', { class: `me-layout${groups ? ' has-groups' : ''}` }, groups, h('div', { class: 'me-main' }, scrollTabs(tabs),
+        tab === 'prayers' && !state.me.error ? prayerMusicCard() : null, body)));
   }
 
   /** My groups, beside 내 기록 (above the tabs on a phone): each opens its 기도제목. Nothing to show without a group. */
@@ -3378,7 +3388,38 @@
     p.more = data.has_more;
     p.counts = data.counts;
     p.name = data.group.name;
+    if (!more) state.prayerMusic = data.music_url || '';
     setAlerts({ prayers: data.new_prayers });
+  }
+
+  /**
+   * The 찬양 of the 기도 방 (admin › YouTube): starts by itself on entering, over and over, and goes on
+   * while the list is read, filtered or written to. Turning it off is remembered on this device.
+   */
+  const PRAYER_MUSIC_KEY = 'bqt_prayer_music';
+  function prayerMusicCard() {
+    const yt = parseYouTube(state.prayerMusic || '');
+    if (!yt) return null;
+    const off = lsGet(PRAYER_MUSIC_KEY) === 'off';
+    const toggle = h('button', {
+      class: `btn btn-sm${off ? '' : ' btn-ghost'}`, type: 'button',
+      onclick: () => { lsSet(PRAYER_MUSIC_KEY, off ? 'on' : 'off'); rerenderView(); },
+    }, off ? [icon('play'), '찬양 듣기'] : '찬양 끄기');
+    let player = null;
+    if (!off) {
+      // loop needs the video named again as its own playlist.
+      const iframe = ytFrame(`${YT_EMBED}/embed/${yt.id}?autoplay=1&loop=1&playlist=${yt.id}&rel=0&playsinline=1${yt.start ? `&start=${yt.start}` : ''}`
+        + `&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`, '기도 찬양 (YouTube)');
+      const caption = h('p', { class: 'yt-next', 'aria-live': 'polite' }, icon('play'), '찬양이 저절로 시작되지 않으면 영상의 재생 버튼을 눌러 주세요');
+      watchPlayer(iframe, (ps) => {
+        if (ps !== 1 || caption.classList.contains('on')) return;
+        caption.replaceChildren(icon('play'), '찬양과 함께 기도해요');
+        caption.classList.add('on');
+      });
+      player = h('div', { class: 'yt-player', 'data-key': `prayer:${yt.id}` }, h('div', { class: 'yt-frame' }, iframe), caption);
+    }
+    return h('section', { class: 'card prayer-music', 'aria-label': '기도 찬양' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '기도 찬양'), toggle), player);
   }
 
   /** Put a changed prayer back in the list, or drop it when it no longer fits the filter shown. */
@@ -4990,18 +5031,34 @@
     ];
   }
 
-  /** 관리 › YouTube: the meditation music that follows every 말씀 video (change it any time). */
-  function musicCard(y) {
-    const current = y.music_url || '';
+  /** 관리 › YouTube: the music that follows every 말씀 video, and the 기도 방's (change them any time). */
+  const MUSIC_CARDS = {
+    qt: {
+      key: 'music_url', name: '묵상 음악', title: '말씀 후 이어지는 묵상 음악',
+      about: '말씀 영상이 끝나면 같은 플레이어에서 이 영상이 이어서 재생돼요.',
+      none: '지금은 꺼져 있어요. 말씀 영상이 끝나도 아무것도 이어서 재생되지 않아요.',
+      saved: '묵상 음악을 바꿨어요. 다음 재생부터 적용돼요.', off: '묵상 음악을 껐어요.', confirm: '묵상 음악을 끌까요?',
+    },
+    prayer: {
+      key: 'prayer_music_url', name: '기도 방 찬양', title: '기도 방 찬양',
+      about: '회원이 공동체 기도 방에 들어가면 이 영상이 바로 재생되고, 끝나면 처음부터 반복돼요. 모든 공동체에 같이 적용돼요.',
+      none: '아직 등록된 찬양이 없어요. 다른 사이트에서 재생(퍼가기)이 허용된 유튜브 영상 링크를 넣어 주세요.',
+      saved: '기도 방 찬양을 등록했어요. 기도 방에 들어가면 재생돼요.', off: '기도 방 찬양을 껐어요.', confirm: '기도 방 찬양을 끌까요?',
+    },
+  };
+  function musicCard(y, kind) {
+    const m = MUSIC_CARDS[kind];
+    const current = y[m.key] || '';
     const yt = parseYouTube(current);
-    const input = h('input', { type: 'text', autocomplete: 'off', spellcheck: false, maxlength: 500, value: current, placeholder: 'https://www.youtube.com/watch?v=...', inputmode: 'url', 'aria-label': '묵상 음악 유튜브 링크' });
+    const input = h('input', { type: 'text', autocomplete: 'off', spellcheck: false, maxlength: 500, value: current, placeholder: 'https://www.youtube.com/watch?v=...', inputmode: 'url', 'aria-label': `${m.name} 유튜브 링크` });
     const save = async (url, btn) => {
       btn.disabled = true;
       try {
-        const r = await api('admin_music_set', { body: { url } });
-        y.music_url = r.music_url;
+        const r = await api('admin_music_set', { body: { url, for: kind } });
+        y[m.key] = r[m.key];
         state.musicUrl = r.music_url;
-        toast(r.music_url ? '묵상 음악을 바꿨어요. 다음 재생부터 적용돼요.' : '묵상 음악을 껐어요.');
+        state.prayerMusic = r.prayer_music_url;
+        toast(r[m.key] ? m.saved : m.off);
         renderAdmin();
       } catch (e) {
         toast(e.message);
@@ -5010,12 +5067,12 @@
     };
     return h('section', { class: 'card music-card' },
       h('div', { class: 'card-head' },
-        h('h2', { class: 'card-title' }, '말씀 후 이어지는 묵상 음악'),
-        h('span', { class: 'muted small' }, '말씀 영상이 끝나면 같은 플레이어에서 이 영상이 이어서 재생돼요.')),
+        h('h2', { class: 'card-title' }, m.title),
+        h('span', { class: 'muted small' }, m.about)),
       yt ? h('a', { class: 'music-now', href: current, target: '_blank', rel: 'noopener' },
         h('img', { src: `https://i.ytimg.com/vi/${yt.id}/mqdefault.jpg`, alt: '', loading: 'lazy' }),
         h('span', null, h('strong', null, '지금 설정된 영상'), h('span', { class: 'muted small' }, current)))
-        : h('p', { class: 'muted' }, '지금은 꺼져 있어요. 말씀 영상이 끝나도 아무것도 이어서 재생되지 않아요.'),
+        : h('p', { class: 'muted' }, m.none),
       h('form', {
         class: 'music-form',
         onsubmit: (e) => { e.preventDefault(); save(input.value.trim(), e.submitter || e.target.querySelector('button[type=submit]')); },
@@ -5024,7 +5081,7 @@
       h('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, '저장'),
       current ? h('button', {
         class: 'btn btn-ghost btn-sm', type: 'button',
-        onclick: (e) => { if (confirm('묵상 음악을 끌까요?')) save('', e.currentTarget); },
+        onclick: (e) => { if (confirm(m.confirm)) save('', e.currentTarget); },
       }, '끄기') : null));
   }
 
@@ -5054,7 +5111,8 @@
         ['최근 30일 클릭한 사람', `${t.visitors_30.toLocaleString()}명`],
         ['링크가 있는 말씀', `${t.videos.toLocaleString()}개`],
       ]),
-      musicCard(y),
+      musicCard(y, 'prayer'),
+      musicCard(y, 'qt'),
       h('div', { class: 'card' }, barChart({ title: '일별 YouTube 클릭 (최근 30일)', unit: '회', data: dailySeries(y.daily, 'clicks'), labelEvery: 7 })),
       h('section', { class: 'card' },
         h('div', { class: 'card-head' },
@@ -6747,6 +6805,7 @@
       state.newReports = me.new_reports || 0;
       state.newPrayers = me.new_prayers || [];
       state.musicUrl = me.music_url || '';
+      state.prayerMusic = me.prayer_music_url || '';
       state.christmas = me.christmas || null;
     } catch {
       const now = new Date();

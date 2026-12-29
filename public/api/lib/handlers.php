@@ -594,6 +594,7 @@ function route_me(): void
         'new_reports' => $u === null ? 0 : count_new_reports((int) $u['id']),
         'new_prayers' => $u === null ? [] : new_prayer_groups((int) $u['id']),
         'music_url' => music_url(),
+        'prayer_music_url' => prayer_music_url(),
         'christmas' => christmas_qt(),
         'overlay' => due_overlay($u),
     ]);
@@ -1250,13 +1251,19 @@ function music_url(): string
     return $v === "\0" ? MUSIC_DEFAULT_URL : $v; // never set yet: the first pick
 }
 
-/** Admin: change (or clear, to turn off) the meditation music that follows each 말씀 video. */
+/** Plays while a member is in a 공동체 기도 방 (admin › YouTube); '' = none. */
+function prayer_music_url(): string
+{
+    return setting_get('prayer_music_url');
+}
+
+/** Admin: change (or clear, to turn off) the music after each 말씀 video, or with `for: prayer` the 기도 방's. */
 function route_admin_music_set(): void
 {
     require_admin();
     $url = normalize_youtube_url(text_in('url', 500, '유튜브 링크'));
-    setting_set('music_url', $url);
-    json_out(['music_url' => $url]);
+    setting_set((input()['for'] ?? '') === 'prayer' ? 'prayer_music_url' : 'music_url', $url);
+    json_out(['music_url' => music_url(), 'prayer_music_url' => prayer_music_url()]);
 }
 
 // ---------- highlights ----------
@@ -2927,5 +2934,6 @@ function route_admin_youtube(): void
         'daily' => array_values($daily),
         'videos' => $byVideo,
         'music_url' => music_url(),
+        'prayer_music_url' => prayer_music_url(),
     ]);
 }

@@ -150,6 +150,7 @@ function route_prayers(): void
         'has_more' => count($rows) > PRAYER_PAGE,
         'new_prayers' => new_prayer_groups((int) $u['id']),
         'counts' => prayer_counts($group['id'], (int) $u['id']),
+        'music_url' => prayer_music_url(),
     ]);
 }
 
