@@ -4405,7 +4405,7 @@
       const data = await api('my_reports');
       // One list, newest first; a 공지 goes by the key n<id>, an 오버레이 공지 by o<id>, where a report has its week.
       state.me.reports = [...data.reports, ...(data.notices || []).map((n) => ({ ...n, notice: true, week: `n${n.id}` })),
-        ...(data.overlays || []).map((o) => ({ ...o, notice: true, overlay: true, week: `o${o.id}` }))]
+        ...(data.overlays || []).map((o) => ({ ...o, notice: true, week: `o${o.id}` }))]
         .sort((a, b) => (a.at < b.at ? 1 : -1));
       state.me.reportView = null;
       return;
@@ -4413,7 +4413,7 @@
     if (state.me.reportView?.week === week) return;
     state.me.reportView = null;
     if (week[0] === 'o') { // already shown over the app, so never "new"
-      state.me.reportView = { ...await api('my_overlay', { params: { id: week.slice(1) } }), notice: true, overlay: true, week };
+      state.me.reportView = { ...await api('my_overlay', { params: { id: week.slice(1) } }), notice: true, week };
       return;
     }
     const r = week[0] === 'n'
@@ -4437,7 +4437,7 @@
         h('a', { class: 'btn btn-ghost btn-sm', href: '#me/inbox' }, '← 목록'),
         h('div', null,
           h('h2', { class: 'card-title' }, n.title),
-          h('p', { class: 'muted small' }, `${n.overlay ? '오버레이 공지' : '공지'} · ${formatStamp(n.at)}`))),
+          h('p', { class: 'muted small' }, `공지 · ${formatStamp(n.at)}`))),
       n.image ? h('img', { class: 'notice-art', src: n.image, alt: '' }) : null,
       body,
       n.link ? h('a', { class: 'btn btn-primary btn-block notice-go', href: n.link === '#' ? `#${state.today}` : n.link, target: inApp ? null : '_blank', rel: inApp ? null : 'noopener noreferrer' }, n.link_label || '바로 가기') : null);
@@ -4469,7 +4469,7 @@
           : h('span', { class: 'inbox-icon', 'aria-hidden': 'true' }, icon(m.notice ? 'bell' : 'mail')),
         h('span', { class: 'inbox-main' },
           h('span', { class: 'inbox-title' }, m.title, m.is_new ? newMark('row-new') : null),
-          h('span', { class: 'muted small' }, m.overlay ? '오버레이 공지' : m.notice ? '공지' : `주간 묵상 리포트 · ${reportRange(m.week, m.to)}`)),
+          h('span', { class: 'muted small' }, m.notice ? '공지' : `주간 묵상 리포트 · ${reportRange(m.week, m.to)}`)),
         h('time', { class: 'muted small inbox-time', datetime: m.at.replace(' ', 'T') }, formatStamp(m.at))))))
       : h('p', { class: 'muted empty-pad' }, '아직 받은 메시지가 없어요. 공지와 주간 묵상 리포트가 이곳에 차곡차곡 쌓여요.');
     return h('section', { class: 'card' },
