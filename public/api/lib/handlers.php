@@ -764,7 +764,23 @@ function route_logout(): void
     json_out(['user' => null]);
 }
 
-const SHARE_CHEERS = [1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+/** Notes shared now, 묵상 and 감사 together. */
+function share_count(int $uid): int
+{
+    $st = db()->prepare('SELECT COUNT(*) FROM notes WHERE user_id = ? AND is_public <> 0');
+    $st->execute([$uid]);
+    return (int) $st->fetchColumn();
+}
+
+/** Completions, 오늘 QT and 권별 QT together (a passage done as both counts twice). */
+function qt_count(int $uid): int
+{
+    $st = db()->prepare('SELECT (SELECT COUNT(*) FROM checks WHERE user_id = :u) + (SELECT COUNT(*) FROM plan_checks WHERE user_id = :u)');
+    $st->execute([':u' => $uid]);
+    return (int) $st->fetchColumn();
+}
+
+const SHARE_CHEERS = [1, 5, 10, 20, 30, 40, 50, 100, 200, 300, 400, 500];
 
 /**
  * A note went from $was to $level: the step to celebrate (see SHARE_CHEERS: the nth shared note, 묵상 and
@@ -775,9 +791,7 @@ function share_cheer(int $uid, int $level, int $was): int
     if ($level === SHARE_NONE || $was !== SHARE_NONE) {
         return 0;
     }
-    $st = db()->prepare('SELECT COUNT(*) FROM notes WHERE user_id = ? AND is_public <> 0');
-    $st->execute([$uid]);
-    $n = (int) $st->fetchColumn();
+    $n = share_count($uid);
     if (!in_array($n, SHARE_CHEERS, true)) {
         return 0;
     }
@@ -794,9 +808,7 @@ const QT_CHEERS = [5, 10, 20, 30, 40, 50, 100, 200, 300, 400, 500];
  */
 function qt_cheer(int $uid): int
 {
-    $st = db()->prepare('SELECT (SELECT COUNT(*) FROM checks WHERE user_id = :u) + (SELECT COUNT(*) FROM plan_checks WHERE user_id = :u)');
-    $st->execute([':u' => $uid]);
-    $n = (int) $st->fetchColumn();
+    $n = qt_count($uid);
     if (!in_array($n, QT_CHEERS, true)) {
         return 0;
     }
@@ -855,7 +867,7 @@ function route_note_save(): void
     if ($fromPlan) {
         $before = award_counts((int) $u['id']);
         $newlyDone = add_plan_check((int) $u['id'], $date);
-        $earned = new_awards($before, award_counts((int) $u['id']));
+        $earned = earned_awards((int) $u['id'], $before);
         $st = $db->prepare('SELECT done_at FROM plan_checks WHERE user_id = ? AND date = ?');
         $st->execute([$u['id'], $date]);
         json_out(day_payload($date, $u) + ['newly_plan_done' => $newlyDone, 'plan_done_at' => $st->fetchColumn() ?: null, 'new_awards' => $earned, 'book_day' => !$counted,
@@ -869,7 +881,7 @@ function route_note_save(): void
     if ($newlyChecked) {
         $before = award_counts((int) $u['id']);
         add_check((int) $u['id'], $date);
-        $earned = new_awards($before, award_counts((int) $u['id']));
+        $earned = earned_awards((int) $u['id'], $before);
         $qtCheer = qt_cheer((int) $u['id']);
     }
     json_out(day_payload($date, $u) + ['newly_checked' => $newlyChecked, 'new_awards' => $earned,
@@ -904,7 +916,7 @@ function route_check(): void
         }
         $before = award_counts((int) $u['id']);
         add_check((int) $u['id'], $date);
-        $earned = new_awards($before, award_counts((int) $u['id']));
+        $earned = earned_awards((int) $u['id'], $before);
         $cheer = $wasChecked ? 0 : qt_cheer((int) $u['id']);
     } else {
         db()->prepare('DELETE FROM checks WHERE user_id = ? AND date = ?')->execute([$u['id'], $date]);
@@ -2561,16 +2573,35 @@ function award_counts(int $uid): array
     return $out;
 }
 
-function new_awards(array $before, array $after): array
+/**
+ * The badges a completion just earned: [{type, value, count}], count = times earned so far. They all
+ * come with the first QT of a day, so they are given once a day, even if it is undone and redone.
+ */
+function earned_awards(int $uid, array $before): array
 {
     $earned = [];
-    foreach ($after as $key => $n) {
+    foreach (award_counts($uid) as $key => $n) {
         if ($n > ($before[$key] ?? 0)) {
             [$type, $value] = explode(':', $key, 2);
-            $earned[] = ['type' => $type, 'value' => $value];
+            $earned[] = ['type' => $type, 'value' => $value, 'count' => $n];
         }
     }
-    return $earned;
+    if ($earned === []) {
+        return [];
+    }
+    $st = db()->prepare('UPDATE users SET award_day = :d WHERE id = :u AND award_day <> :d');
+    $st->execute([':d' => today(), ':u' => $uid]);
+    return $st->rowCount() > 0 ? $earned : [];
+}
+
+/**
+ * 나눔·QT 완료 badges: the steps, how many the member has now, and the steps reached. A badge once
+ * given ($cheered) stays, even if notes or completions are taken back.
+ */
+function step_badges(array $steps, int $count, int $cheered): array
+{
+    $top = max($count, $cheered);
+    return ['steps' => $steps, 'count' => $count, 'earned' => array_values(array_filter($steps, fn ($s) => $s <= $top))];
 }
 
 /** Completed QT days with their passage reference; the client maps them to books and chapters. */
@@ -2634,7 +2665,7 @@ function route_plan_check(): void
     if (!empty(input()['done'])) {
         $before = award_counts($uid);
         $cheer = add_plan_check($uid, $date) ? qt_cheer($uid) : 0;
-        $earned = new_awards($before, award_counts($uid));
+        $earned = earned_awards($uid, $before);
     } else {
         db()->prepare('DELETE FROM plan_checks WHERE user_id = ? AND date = ?')->execute([$uid, $date]);
     }
@@ -2648,7 +2679,14 @@ function route_plan_check(): void
 function route_my_awards(): void
 {
     $u = require_user();
-    json_out(compute_awards((int) $u['id']));
+    $uid = (int) $u['id'];
+    $st = db()->prepare('SELECT share_cheered, qt_cheered FROM users WHERE id = ?');
+    $st->execute([$uid]);
+    $given = $st->fetch();
+    json_out(compute_awards($uid) + [
+        'share_badges' => step_badges(SHARE_CHEERS, share_count($uid), (int) $given['share_cheered']),
+        'qt_badges' => step_badges(QT_CHEERS, qt_count($uid), (int) $given['qt_cheered']),
+    ]);
 }
 
 // ---------- visit & YouTube tracking ----------

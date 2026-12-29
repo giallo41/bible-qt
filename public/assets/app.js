@@ -1939,9 +1939,9 @@
     year: (v) => `${v}년 개근`,
   };
 
-  /** Returns true when a badge toast was shown. */
+  /** Returns true when a badge toast was shown; badges worth a celebration get that instead. */
   function announceAwards(list) {
-    if (!list?.length) return false;
+    if (!list?.length || topAward(list)) return false;
     const names = list.map((a) => AWARD_NAMES[a.type]?.(a.value) ?? a.value);
     toast(`축하해요! '${names.join("', '")}' 배지를 받았어요.`);
     return true;
@@ -1982,6 +1982,7 @@
       }
       if (data.share_cheer) openShareCheer(data.share_cheer);
       if (data.qt_cheer) whenNoDialog(() => openQtCheer(data.qt_cheer));
+      if (topAward(data.new_awards)) whenNoDialog(() => openAwardCheer(data.new_awards));
       celebrateBooks(data.date, { counted: data.book_day, plan: data.newly_plan_done });
     });
   }
@@ -2047,6 +2048,7 @@
       refreshMonth();
       if (!announceAwards(data.new_awards)) toast(data.checked ? 'QT 완료로 체크했어요.' : '체크를 해제했어요.');
       if (data.qt_cheer) whenNoDialog(() => openQtCheer(data.qt_cheer));
+      if (topAward(data.new_awards)) whenNoDialog(() => openAwardCheer(data.new_awards));
       celebrateBooks(data.date, { counted: data.book_day });
     });
   }
@@ -3162,6 +3164,7 @@
       refreshMonth();
       if (!announceAwards(data.new_awards)) toast(data.done ? '권별 QT 완료로 기록했어요.' : '완료를 취소했어요.');
       if (data.qt_cheer) whenNoDialog(() => openQtCheer(data.qt_cheer));
+      if (topAward(data.new_awards)) whenNoDialog(() => openAwardCheer(data.new_awards));
       celebrateBooks(data.date, { counted: data.book_day, plan: data.done });
     });
   }
@@ -3807,7 +3810,7 @@
   }
 
   // ---------- 나눔 축하 ----------
-  // The 1st, 5th and 10th note a member shares, then every 10th up to 100 (the server says which,
+  // The 1st, 5th and 10th note a member shares, then by tens to 50 and by hundreds to 500 (the server says which,
   // once each): 새싹 → 꽃 → 열매. From 20 on, the 10th's picture and words with the new number.
   const SHARE_CHEERS = {
     1: {
@@ -3827,10 +3830,12 @@
     },
   };
 
+  const shareArt = (step) => `share-${Math.min(step, 10)}`;
+
   function openShareCheer(step) {
     if (!state.user) return;
     const c = step > 10 ? { ...SHARE_CHEERS[10], title: `${step}번째 나눔` } : SHARE_CHEERS[step];
-    if (c) openCheer({ ...c, art: `share-${Math.min(step, 10)}`, link: ['#me/notes', '내 나눔 보기'] });
+    if (c) openCheer({ ...c, art: shareArt(step), link: ['#me/notes', '내 나눔 보기'] });
   }
 
   // ---------- QT 완료 축하 ----------
@@ -3859,12 +3864,74 @@
     },
   ];
 
+  const qtCheer = (step) => QT_CHEERS.find((x) => step >= x.from);
+
   function openQtCheer(step) {
-    const c = QT_CHEERS.find((x) => step >= x.from);
+    const c = qtCheer(step);
     if (c && state.user) openCheer({ ...c, title: `QT ${step}번 완료`, link: ['#me', '내 기록 보기'] });
   }
 
-  /** The card both celebrations share, with fireworks over it. */
+  // ---------- 연속 QT·개근 축하 ----------
+  const STREAK_CHEERS = {
+    3: {
+      kicker: '좋은 출발이에요!', bursts: 4,
+      lines: (name) => [`${name}님, 사흘을 이어서 말씀 앞에 머물렀어요.`, '작은 걸음이 습관이 되고 있어요.'],
+      verse: '세 겹 줄은 쉽게 끊어지지 아니하느니라', ref: '전도서 4:12',
+    },
+    7: {
+      kicker: '일주일을 채웠어요!', bursts: 7,
+      lines: (name) => [`${name}님, 한 주를 온전히 말씀과 함께했어요.`, '새로운 한 주도 함께 걸어가요.'],
+      verse: '오직 여호와의 율법을 즐거워하여 그의 율법을 주야로 묵상하는도다', ref: '시편 1:2',
+    },
+    30: {
+      kicker: '정말 대단해요!', bursts: 9,
+      lines: (name) => [`${name}님, 한 달 내내 말씀을 펼쳤어요.`, '말씀이 매일의 길을 비춰 주기를 바라요.'],
+      verse: '주의 말씀은 내 발에 등이요 내 길에 빛이니이다', ref: '시편 119:105',
+    },
+    90: {
+      kicker: '놀라워요!', bursts: 12,
+      lines: (name) => [`${name}님, 한 계절을 말씀 곁에서 보냈어요.`, '깊이 내린 뿌리가 열매를 맺을 거예요.'],
+      verse: '그는 시냇가에 심은 나무가 철을 따라 열매를 맺으며', ref: '시편 1:3',
+    },
+    365: {
+      kicker: '최고예요!', bursts: 16,
+      lines: (name) => [`${name}님, 일 년을 하루같이 말씀과 함께했어요.`, '그 성실한 걸음에 큰 박수를 보내요.'],
+      verse: '너희 안에서 착한 일을 시작하신 이가 그리스도 예수의 날까지 이루실 줄을 우리는 확신하노라', ref: '빌립보서 1:6',
+    },
+  };
+  const MONTH_CHEER = {
+    kicker: '한 달을 가득 채웠어요!', bursts: 9,
+    lines: (name) => [`${name}님, 이달의 모든 날을 말씀과 함께했어요.`, '새로운 달도 함께 시작해요.'],
+    verse: '이것들이 아침마다 새로우니 주의 성실하심이 크시도소이다', ref: '예레미야애가 3:23',
+  };
+  const YEAR_CHEER = {
+    kicker: '한 해를 가득 채웠어요!', bursts: 16,
+    lines: (name) => [`${name}님, 한 해의 모든 날을 말씀과 함께했어요.`, '그 걸음 하나하나가 정말 귀해요.'],
+    verse: '주의 은택으로 한 해를 관 씌우시니', ref: '시편 65:11',
+  };
+
+  /** The biggest of the badges just earned, or null: the 3-day one, back every 3 days, only its first time. */
+  function topAward(list) {
+    const size = (a) => (a.type === 'year' ? 1000 : a.type === 'month' ? 31 : Number(a.value));
+    return (list || []).filter((a) => a.type !== 'streak' || a.value !== '3' || a.count === 1)
+      .sort((a, b) => size(b) - size(a))[0] || null;
+  }
+
+  function openAwardCheer(list) {
+    const a = topAward(list);
+    if (!a || !state.user) return;
+    const [y, m] = parts(a.value);
+    const [c, badge] = a.type === 'year' ? [YEAR_CHEER, medal('year', a.value, '개근', { size: 'xl' })]
+      : a.type === 'month' ? [MONTH_CHEER, medal('month', `${m}월`, String(y), { size: 'xl' })]
+        : [STREAK_CHEERS[a.value], medal(STREAK_TIERS[a.value], a.value, '일', { size: 'xl' })];
+    const also = list.filter((x) => x !== a).map((x) => AWARD_NAMES[x.type](x.value));
+    openCheer({
+      ...c, badge, title: AWARD_NAMES[a.type](a.value), link: ['#me/awards', '내 배지 보기'],
+      note: [a.count > 1 ? `${a.count}번째 달성` : '', also.length ? `함께 받은 배지: ${also.join(', ')}` : ''].filter(Boolean),
+    });
+  }
+
+  /** The card these celebrations share, with fireworks over it. */
   function openCheer(c) {
     const dlg = $('#done-dialog');
     if (dlg.open) dlg.close();
@@ -3873,8 +3940,9 @@
     dlg.replaceChildren(
       h('div', { class: 'done-card share-cheer' },
         h('p', { class: 'done-kicker' }, c.kicker),
-        h('img', { class: 'share-cheer-art', src: `assets/${c.art}.svg`, alt: '', width: 176, height: 176 }),
+        c.badge || h('img', { class: 'share-cheer-art', src: `assets/${c.art}.svg`, alt: '', width: 176, height: 176 }),
         h('h2', null, c.title),
+        (c.note || []).map((line) => h('p', { class: 'share-cheer-note' }, line)),
         c.lines(state.user.name).map((line) => h('p', { class: 'share-cheer-line' }, line)),
         h('p', { class: 'share-cheer-verse' }, c.verse, h('small', null, c.ref)),
         h('div', { class: 'done-actions' },
@@ -4097,8 +4165,8 @@
 
   const STREAK_TIERS = { 3: 'bronze', 7: 'silver', 30: 'gold', 90: 'jade', 365: 'royal' };
 
-  function medal(tier, main, sub, { locked = false, size = '' } = {}) {
-    return h('span', { class: `medal medal-${tier}${locked ? ' is-locked' : ''}${size ? ` medal-${size}` : ''}`, 'aria-hidden': 'true' },
+  function medal(tier, main, sub, { size = '' } = {}) {
+    return h('span', { class: `medal medal-${tier}${size ? ` medal-${size}` : ''}`, 'aria-hidden': 'true' },
       h('span', { class: 'medal-main' }, main), sub ? h('span', { class: 'medal-sub' }, sub) : null);
   }
 
@@ -4110,18 +4178,27 @@
       h('span', { class: 'award-progress-text' }, label));
   }
 
+  /** 나눔·QT 완료 badges: the steps reached, each with its celebration's picture. */
+  function stepBadges(title, b, art) {
+    const next = b.steps.find((s) => !b.earned.includes(s));
+    return h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, title), h('span', { class: 'count-pill' }, `${b.earned.length}개`)),
+      next ? progressBar(b.count, next, `${next}번 배지까지 ${next - b.count}번 (지금 ${b.count}번)`)
+        : h('p', { class: 'muted small' }, `모든 배지를 받았어요! (지금 ${b.count.toLocaleString()}번)`),
+      b.earned.length ? h('ul', { class: 'step-badges' }, b.earned.map((s) => h('li', { class: 'step-badge' },
+        h('img', { src: `assets/${art(s)}.svg`, alt: '', width: 64, height: 64 }),
+        h('b', null, String(s), h('span', { class: 'visually-hidden' }, '번'))))) : h('p', { class: 'muted small' }, '아직 받은 배지가 없어요.'));
+  }
+
   function meAwards(a) {
-    const streakCards = a.streak_badges.map((b) => {
-      const earned = b.count > 0;
-      const left = b.days - b.progress;
-      return h('li', { class: `award${earned ? '' : ' is-locked'}` },
-        medal(STREAK_TIERS[b.days], b.days, '일', { locked: !earned }),
-        h('div', { class: 'award-body' },
-          h('strong', { class: 'award-name' }, `${b.days}일 연속 QT`),
-          h('span', { class: 'award-count' }, earned ? `× ${b.count.toLocaleString()}회 달성` : '아직 달성 전'),
-          earned ? h('span', { class: 'award-meta' }, `최근 ${formatFullDay(b.last_at)}`) : null,
-          progressBar(b.progress, b.days, a.streak.current ? `다음 달성까지 ${left}일` : `${b.days}일 연속하면 달성`)));
-    });
+    const streakCards = a.streak_badges.filter((b) => b.count > 0).map((b) => h('li', { class: 'award' },
+      medal(STREAK_TIERS[b.days], b.days, '일'),
+      h('div', { class: 'award-body' },
+        h('strong', { class: 'award-name' }, `${b.days}일 연속 QT`),
+        h('span', { class: 'award-count' }, `× ${b.count.toLocaleString()}회 달성`),
+        h('span', { class: 'award-meta' }, `최근 ${formatFullDay(b.last_at)}`),
+        progressBar(b.progress, b.days, a.streak.current ? `다음 달성까지 ${b.days - b.progress}일` : `${b.days}일 연속하면 달성`))));
+    const nextStreak = a.streak_badges.find((b) => !b.count); // the smallest badge not earned yet
 
     const mp = a.month_progress;
     const [mpY, mpM] = parts(mp.ym);
@@ -4136,7 +4213,8 @@
       ? h('ul', { class: 'chip-medals' }, a.years.map((y) => h('li', null, medal('year', y, '개근', { size: 'sm' }), h('span', null, `${y}년`))))
       : h('p', { class: 'muted small' }, '1년 365일 모두 QT를 완료하면 받을 수 있어요.');
 
-    const earnedTotal = a.streak_badges.reduce((n, b) => n + b.count, 0) + a.months.length + a.years.length;
+    const earnedTotal = a.streak_badges.reduce((n, b) => n + b.count, 0) + a.months.length + a.years.length
+      + a.share_badges.earned.length + a.qt_badges.earned.length;
     return h('div', { class: 'stack' },
       statTiles([
         [tx('받은 배지'), `${earnedTotal.toLocaleString()}${koOnly('개')}`],
@@ -4144,11 +4222,14 @@
         [tx('최장 연속'), dayCount(a.streak.longest)],
         ['개근한 달', `${a.months.length}개월`],
       ]),
+      stepBadges('나눔 배지', a.share_badges, shareArt),
+      stepBadges('QT 완료 배지', a.qt_badges, (s) => qtCheer(s).art),
       h('section', { class: 'card' },
         h('div', { class: 'card-head' },
           h('h2', { class: 'card-title' }, '연속 QT 배지'),
           h('span', { class: 'muted small' }, '실제로 QT를 완료한 날 기준이에요. 연속한 날수만큼 반복해서 받아요. 예: 9일 연속이면 3일 배지 3회')),
-        h('ul', { class: 'award-grid' }, streakCards)),
+        nextStreak ? progressBar(nextStreak.progress, nextStreak.days, `${nextStreak.days}일 연속 배지까지 ${nextStreak.days - nextStreak.progress}일 (지금 ${a.streak.current}일 연속)`) : null,
+        streakCards.length ? h('ul', { class: 'award-grid' }, streakCards) : h('p', { class: 'muted small' }, '아직 받은 배지가 없어요.')),
       h('section', { class: 'card' },
         h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '월 개근 배지'), h('span', { class: 'count-pill' }, `${a.months.length}개`)),
         progressBar(mp.checked, mp.days, `${mpY}년 ${mpM}월 진행 ${mp.checked} / ${mp.days}일`),

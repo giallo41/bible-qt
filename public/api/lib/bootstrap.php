@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 38;
+const SCHEMA_VERSION = 39;
 
 function migrate(PDO $pdo): void
 {
@@ -225,6 +225,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 38) {
             migrate_v38($pdo);
+        }
+        if ($version < 39) {
+            migrate_v39($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -774,6 +777,20 @@ function migrate_v28(PDO $pdo): void
         ) WITHOUT ROWID;
         CREATE INDEX note_groups_group ON note_groups(group_id);
         ALTER TABLE users ADD COLUMN share_default TEXT;
+        SQL);
+}
+
+/**
+ * 배지: the last day (member's own date) an 연속 QT·개근 badge was given, so undoing and redoing that
+ * day's QT doesn't celebrate it twice. share_cheered is raised to what was really shared (v31 stopped
+ * at 10), so those 나눔 badges stay even if notes are deleted later.
+ */
+function migrate_v39(PDO $pdo): void
+{
+    $pdo->exec(<<<'SQL'
+        ALTER TABLE users ADD COLUMN award_day TEXT NOT NULL DEFAULT '';
+        UPDATE users SET share_cheered = MAX(share_cheered,
+            (SELECT COUNT(*) FROM notes n WHERE n.user_id = users.id AND n.is_public <> 0));
         SQL);
 }
 
