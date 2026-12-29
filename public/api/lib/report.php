@@ -842,7 +842,11 @@ function route_my_reports(): void
         'at' => $r['at'],
         'is_new' => (bool) $r['is_new'],
     ], $st->fetchAll());
-    json_out(['reports' => $rows, 'notices' => my_notices((int) $u['id'])]);
+    json_out([
+        'reports' => $rows,
+        'notices' => my_notices((int) $u['id']),
+        'overlays' => array_map(fn ($o) => array_intersect_key($o, ['id' => 1, 'at' => 1, 'title' => 1, 'image' => 1]), my_overlays((int) $u['id'])),
+    ]);
 }
 
 /** One kept report; opening it marks it read. */

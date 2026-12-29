@@ -4,9 +4,9 @@ defined('BIBLEQT') or exit;
 
 /*
  * 오버레이 공지: a card shown over the app, once to each signed-in member, between two times on the
- * member's own clock ("from 06:00" is 06:00 in Seoul and 06:00 in Berlin). Nothing is mailed or pushed,
- * and it isn't kept in 메시지 수신함. It comes with `me`, so it shows when the app is opened, signed in to
- * or returned to; being signed in already counts.
+ * member's own clock ("from 06:00" is 06:00 in Seoul and 06:00 in Berlin). Nothing is mailed or pushed.
+ * It comes with `me`, so it shows when the app is opened, signed in to or returned to; being signed in
+ * already counts. From its start on it is also kept in 메시지 수신함, picture and all.
  */
 
 const OVERLAY_TITLE_MAX = 60;
@@ -40,6 +40,42 @@ function route_overlay_seen(): void
     db()->prepare('INSERT OR IGNORE INTO overlay_views (overlay_id, user_id, seen_at) SELECT id, ?, ? FROM overlays WHERE id = ?')
         ->execute([$u['id'], now(), (int) (input()['id'] ?? 0)]);
     json_out(['ok' => true]);
+}
+
+// ---------- 메시지 수신함 ----------
+
+/**
+ * The ones that have started, newest first, or just number $id. Whoever joined after one had ended
+ * never gets it. `at` is the start as a server timestamp, like the other messages'.
+ */
+function my_overlays(int $uid, int $id = 0): array
+{
+    $st = db()->prepare('SELECT created_at FROM users WHERE id = ?');
+    $st->execute([$uid]);
+    $joined = (new DateTimeImmutable((string) $st->fetchColumn()))->setTimezone(viewer_timezone())->format('Y-m-d H:i');
+    $st = db()->prepare('SELECT id, title, body, image, link, link_label, starts_at FROM overlays
+        WHERE starts_at <= :now AND ends_at > :joined' . ($id ? ' AND id = :id' : '') . '
+        ORDER BY starts_at DESC, id DESC LIMIT 200');
+    $st->execute([':now' => local_minute(), ':joined' => $joined] + ($id ? [':id' => $id] : []));
+    $server = new DateTimeZone(date_default_timezone_get());
+    return array_map(function ($o) use ($server) {
+        $at = (new DateTimeImmutable($o['starts_at'], viewer_timezone()))->setTimezone($server)->format('Y-m-d H:i:s');
+        unset($o['starts_at']);
+        return ['id' => (int) $o['id'], 'at' => $at] + $o;
+    }, $st->fetchAll());
+}
+
+/** One of them, whole. Read here, it needn't come up over the app any more. */
+function route_my_overlay(): void
+{
+    $u = require_user();
+    $id = max(0, (int) ($_GET['id'] ?? 0));
+    $o = $id ? my_overlays((int) $u['id'], $id)[0] ?? null : null;
+    if ($o === null) {
+        fail('공지를 찾을 수 없습니다. 삭제된 공지일 수 있어요.', 404);
+    }
+    db()->prepare('INSERT OR IGNORE INTO overlay_views (overlay_id, user_id, seen_at) VALUES (?, ?, ?)')->execute([$id, $u['id'], now()]);
+    json_out($o);
 }
 
 // ---------- admin ----------

@@ -377,7 +377,7 @@
     if (hash.startsWith('me/inbox')) {
       const [, , w = ''] = hash.split('/');
       showPage('me');
-      state.me.report = isValidDate(w) || /^n\d{1,9}$/.test(w) ? w : ''; // a week, or n<id> for a 공지
+      state.me.report = isValidDate(w) || /^[no]\d{1,9}$/.test(w) ? w : ''; // a week, n<id> for a 공지 or o<id> for an 오버레이 공지
       openMe('inbox');
       return;
     }
@@ -2128,10 +2128,10 @@
   }
 
   /**
-   * 회원 상세 (admin): the days a member actually did a QT (오늘 QT or 권별 QT), and what they
-   * completed on the chosen day.
+   * 내 기록 > 통계, and 회원 상세 (admin, with the member's id): the days a QT was actually done
+   * (오늘 QT or 권별 QT), and what was completed on the chosen day.
    */
-  function doneCalendar(uid) {
+  function doneCalendar(uid = 0) {
     const card = h('section', { class: 'card done-cal' });
     const thisMonth = state.today.slice(0, 7);
     let ym = thisMonth;
@@ -2144,7 +2144,7 @@
       ym = to; days = null; picked = ''; error = '';
       draw();
       try {
-        const data = await api('admin_done_log', { params: { ym, id: uid } });
+        const data = await (uid ? api('admin_done_log', { params: { ym, id: uid } }) : api('my_done_log', { params: { ym } }));
         if (n !== seq) return;
         days = data.days;
         picked = Object.keys(days).sort().pop() || '';
@@ -2156,7 +2156,7 @@
     };
     const item = (r) => h('li', null,
       h('strong', null, r.reference || `${formatDateShort(r.date)} 본문`),
-      h('span', { class: 'badge' }, r.source === 'plan' ? '권별 QT' : '오늘 QT'));
+      h('span', { class: 'badge' }, r.source === 'plan' ? tx('권별 QT') : tx('오늘 QT')));
     const draw = () => {
       const [y, m] = parts(ym);
       const first = weekday(`${ym}-01`);
@@ -2180,8 +2180,8 @@
       const count = days ? Object.keys(days).length : 0;
       card.replaceChildren(
         h('div', { class: 'card-head' },
-          h('h2', { class: 'card-title' }, 'QT를 완료한 날'),
-          days ? h('span', { class: 'count-pill' }, `${count}일`) : null),
+          h('h2', { class: 'card-title' }, tx('QT를 완료한 날')),
+          days ? h('span', { class: 'count-pill' }, dayCount(count)) : null),
         h('p', { class: 'muted small' }, '오늘 QT와 권별 QT 중 어느 본문이든, 실제로 완료한 날에 표시돼요.'),
         h('div', { class: 'cal-head' },
           h('button', { class: 'icon-btn', type: 'button', 'aria-label': tx('이전 달'), onclick: () => load(addMonths(ym, -1)) }, icon('left')),
@@ -3681,6 +3681,7 @@
         [tx('공유한 나눔'), t.shared],
         [tx('하이라이트#n'), t.highlights],
       ]),
+      s.calendar ??= doneCalendar(), // kept with these stats: drawing the page again keeps the month
       activityCharts(s));
   }
 
@@ -4397,19 +4398,24 @@
   }
 
   /** 내 기록 > 받은 댓글: others' comments on my shared notes, newest first; new ones marked. */
-  // ---------- 내 기록 > 메시지 수신함 (weekly reports and 공지) ----------
+  // ---------- 내 기록 > 메시지 수신함 (weekly reports, 공지 and 오버레이 공지) ----------
   async function loadInbox() {
     const week = state.me.report;
     if (!week) {
       const data = await api('my_reports');
-      // One list, newest first; a 공지 goes by the key n<id> where a report has its week.
-      state.me.reports = [...data.reports, ...(data.notices || []).map((n) => ({ ...n, notice: true, week: `n${n.id}` }))]
+      // One list, newest first; a 공지 goes by the key n<id>, an 오버레이 공지 by o<id>, where a report has its week.
+      state.me.reports = [...data.reports, ...(data.notices || []).map((n) => ({ ...n, notice: true, week: `n${n.id}` })),
+        ...(data.overlays || []).map((o) => ({ ...o, notice: true, overlay: true, week: `o${o.id}` }))]
         .sort((a, b) => (a.at < b.at ? 1 : -1));
       state.me.reportView = null;
       return;
     }
     if (state.me.reportView?.week === week) return;
     state.me.reportView = null;
+    if (week[0] === 'o') { // already shown over the app, so never "new"
+      state.me.reportView = { ...await api('my_overlay', { params: { id: week.slice(1) } }), notice: true, overlay: true, week };
+      return;
+    }
     const r = week[0] === 'n'
       ? { ...await api('my_notice', { params: { id: week.slice(1) } }), notice: true, week }
       : await api('my_report', { params: { week } });
@@ -4431,9 +4437,10 @@
         h('a', { class: 'btn btn-ghost btn-sm', href: '#me/inbox' }, '← 목록'),
         h('div', null,
           h('h2', { class: 'card-title' }, n.title),
-          h('p', { class: 'muted small' }, `공지 · ${formatStamp(n.at)}`))),
+          h('p', { class: 'muted small' }, `${n.overlay ? '오버레이 공지' : '공지'} · ${formatStamp(n.at)}`))),
+      n.image ? h('img', { class: 'notice-art', src: n.image, alt: '' }) : null,
       body,
-      n.link ? h('a', { class: 'btn btn-primary btn-block notice-go', href: n.link, target: inApp ? null : '_blank', rel: inApp ? null : 'noopener noreferrer' }, n.link_label || '바로 가기') : null);
+      n.link ? h('a', { class: 'btn btn-primary btn-block notice-go', href: n.link === '#' ? `#${state.today}` : n.link, target: inApp ? null : '_blank', rel: inApp ? null : 'noopener noreferrer' }, n.link_label || '바로 가기') : null);
   }
 
   function meInbox() {
@@ -4458,10 +4465,11 @@
     if (!rows) return loadingCard();
     const list = rows.length ? h('ul', { class: 'inbox-list' }, rows.map((m) => h('li', null,
       h('a', { class: `inbox-item${m.is_new ? ' is-new' : ''}`, href: `#me/inbox/${m.week}` },
-        h('span', { class: 'inbox-icon', 'aria-hidden': 'true' }, icon(m.notice ? 'bell' : 'mail')),
+        m.image ? h('img', { class: 'inbox-pic', src: m.image, alt: '', loading: 'lazy' })
+          : h('span', { class: 'inbox-icon', 'aria-hidden': 'true' }, icon(m.notice ? 'bell' : 'mail')),
         h('span', { class: 'inbox-main' },
           h('span', { class: 'inbox-title' }, m.title, m.is_new ? newMark('row-new') : null),
-          h('span', { class: 'muted small' }, m.notice ? '공지' : `주간 묵상 리포트 · ${reportRange(m.week, m.to)}`)),
+          h('span', { class: 'muted small' }, m.overlay ? '오버레이 공지' : m.notice ? '공지' : `주간 묵상 리포트 · ${reportRange(m.week, m.to)}`)),
         h('time', { class: 'muted small inbox-time', datetime: m.at.replace(' ', 'T') }, formatStamp(m.at))))))
       : h('p', { class: 'muted empty-pad' }, '아직 받은 메시지가 없어요. 공지와 주간 묵상 리포트가 이곳에 차곡차곡 쌓여요.');
     return h('section', { class: 'card' },
@@ -5224,7 +5232,7 @@
       window.scrollTo({ top: 0, behavior: 'smooth' });
     };
     const remove = async (o) => {
-      if (!confirm(`"${o.title}" 공지를 지울까요? 아직 못 본 회원에게는 보이지 않아요.`)) return;
+      if (!confirm(`"${o.title}" 공지를 지울까요? 아직 못 본 회원에게는 보이지 않고, 모든 회원의 메시지 수신함에서도 사라져요.`)) return;
       try {
         await api('admin_overlay_delete', { body: { id: o.id } });
         if (editing?.id === o.id) clearDraft(OVERLAY_DRAFT);
@@ -5237,7 +5245,7 @@
     return [
       h('section', { class: 'card' },
         h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, editing ? '오버레이 공지 수정' : '새 오버레이 공지')),
-        h('p', { class: 'muted small notice-audience' }, '메일이나 앱 알림은 보내지 않고, 메시지 수신함에도 남지 않아요.'),
+        h('p', { class: 'muted small notice-audience' }, '메일이나 앱 알림은 보내지 않아요. 시작 시각부터 회원의 메시지 수신함에도 그림과 함께 남아요.'),
         form),
       h('section', { class: 'card' },
         h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, '등록한 공지')),

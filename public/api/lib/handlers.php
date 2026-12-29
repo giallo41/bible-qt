@@ -17,6 +17,7 @@ function handle_request(): void
             'month' => 'route_month',
             'day' => 'route_day',
             'my_stats' => 'route_my_stats',
+            'my_done_log' => 'route_my_done_log',
             'my_notes' => 'route_my_notes',
             'my_highlights' => 'route_my_highlights',
             'my_awards' => 'route_my_awards',
@@ -24,6 +25,7 @@ function handle_request(): void
             'my_reports' => 'route_my_reports',
             'my_report' => 'route_my_report',
             'my_notice' => 'route_my_notice',
+            'my_overlay' => 'route_my_overlay',
             'admin_notices' => 'route_admin_notices',
             'admin_overlays' => 'route_admin_overlays',
             'my_books' => 'route_my_books',
@@ -2124,14 +2126,23 @@ function route_my_stats(): void
     json_out(user_stats((int) $u['id']));
 }
 
-/**
- * 회원 상세 달력: what member ?id completed on each day of a month (?ym=YYYY-MM), by the day it was
- * actually done.
- */
+/** 통계 달력: my own days. */
+function route_my_done_log(): void
+{
+    $u = require_user();
+    done_log((int) $u['id']);
+}
+
+/** 회원 상세 달력: member ?id's days. */
 function route_admin_done_log(): void
 {
     require_admin();
-    $uid = (int) ($_GET['id'] ?? 0);
+    done_log((int) ($_GET['id'] ?? 0));
+}
+
+/** What this member completed on each day of a month (?ym=YYYY-MM), by the day it was actually done. */
+function done_log(int $uid): void
+{
     $ym = $_GET['ym'] ?? '';
     if (!is_string($ym) || !preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $ym)) {
         fail('월이 올바르지 않습니다.');
