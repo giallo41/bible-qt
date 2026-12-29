@@ -1723,6 +1723,7 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .inbox-item:hover { border-color: var(--primary); }
 .inbox-item.is-new { background: var(--primary-soft, rgba(63, 107, 85, .06)); border-color: var(--primary); }
 .inbox-icon { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); }
+.inbox-pic { flex: none; width: 92px; aspect-ratio: 20 / 11; object-fit: cover; border-radius: 9px; }
 .inbox-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .inbox-title { font-weight: 700; word-break: keep-all; }
 .inbox-title .new-mark { margin-left: 6px; vertical-align: 2px; }
@@ -1735,6 +1736,7 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 @media (max-width: 560px) {
   .inbox-item { flex-wrap: wrap; padding: 11px 12px; }
   .inbox-time { width: 100%; padding-left: 48px; }
+  .inbox-pic ~ .inbox-time { margin-top: -8px; padding-left: 104px; }
   .inbox-view-head { flex-direction: column; gap: 8px; }
   .card.inbox-view { padding: 14px 8px 8px; }
   .inbox-view-head { padding: 0 6px; }
@@ -1867,6 +1869,8 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 
 /* ================= 공지 ================= */
 .notice-body { overflow-wrap: anywhere; }
+.notice-art { display: block; width: 100%; height: auto; border-radius: 14px; margin-bottom: 16px; }
+.notice-art + .notice-body p + p { margin-top: 12px; }
 .notice-go { margin-top: 20px; text-decoration: none; }
 @media (max-width: 560px) { .inbox-view .notice-body { padding: 0 6px; } }
 .notice-audience { margin: 0 0 14px; }
