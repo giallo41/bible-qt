@@ -11,6 +11,9 @@ if (!defined('BIBLEQT')) {
 // A member who leaves takes their own prayers out of sight (they return if the member does).
 
 const PRAYER_PAGE = 20;
+const PRAYER_ARRANGE_MAX = 500; // cards an admin can put in order at once
+/** SQL: where prayer `p` stands on its board, higher first (see migrate_v38). */
+const PRAYER_PLACE_SQL = 'COALESCE(p.place, p.id)';
 
 /** SQL: prayer `p` is on a board :viewer belongs to, and its writer still belongs there too. */
 const PRAYER_VISIBLE_SQL = <<<'SQL'
@@ -37,7 +40,7 @@ function visible_prayer(int $id, int $uid): array
     return $st->fetch() ?: fail('기도제목을 찾을 수 없습니다. 삭제되었을 수 있어요.', 404);
 }
 
-/** Prayers for the viewer, newest first. $where is fixed SQL; its values go in $args. */
+/** Prayers for the viewer, in the board's order: newest first unless an admin arranged them. $where is fixed SQL; its values go in $args. */
 function prayer_rows(array $u, string $where, array $args, int $limit): array
 {
     $uid = (int) $u['id'];
@@ -45,13 +48,14 @@ function prayer_rows(array $u, string $where, array $args, int $limit): array
             (SELECT COUNT(*) FROM prayer_likes l WHERE l.prayer_id = p.id) AS like_count,
             EXISTS (SELECT 1 FROM prayer_likes l WHERE l.prayer_id = p.id AND l.user_id = :viewer) AS liked
         FROM prayers p JOIN users u ON u.id = p.user_id
-        WHERE ' . PRAYER_VISIBLE_SQL . " AND {$where} ORDER BY p.id DESC LIMIT {$limit}");
+        WHERE ' . PRAYER_VISIBLE_SQL . " AND {$where} ORDER BY " . PRAYER_PLACE_SQL . " DESC LIMIT {$limit}");
     $st->execute([':viewer' => $uid] + $args);
     $rows = $st->fetchAll();
     $comments = prayer_comments(array_column($rows, 'id'), $u);
     return array_map(fn ($p) => [
         'id' => (int) $p['id'],
         'group_id' => (int) $p['group_id'],
+        'place' => (int) ($p['place'] ?? $p['id']),
         'author' => $p['author'],
         'body' => $p['body'],
         'answered_at' => $p['answered_at'],
@@ -135,19 +139,24 @@ function route_prayers(): void
     $where = 'p.group_id = :gid';
     $args = [':gid' => $group['id']];
     $where .= ['open' => ' AND p.answered_at IS NULL', 'answered' => ' AND p.answered_at IS NOT NULL'][(string) ($_GET['filter'] ?? '')] ?? '';
-    if (($before = (int) ($_GET['before'] ?? 0)) > 0) {
-        $where .= ' AND p.id < :before';
+    $before = (int) ($_GET['before'] ?? 0); // the place of the last card shown
+    $st = db()->prepare('SELECT COALESCE(MAX(p.id), 0) FROM prayers p WHERE ' . PRAYER_VISIBLE_SQL . " AND {$where}");
+    $st->execute([':viewer' => (int) $u['id']] + $args);
+    $newest = (int) $st->fetchColumn();
+    if ($before > 0) {
+        $where .= ' AND ' . PRAYER_PLACE_SQL . ' < CAST(:before AS INTEGER)'; // bound as text, and COALESCE has no affinity to convert it
         $args[':before'] = $before;
     }
-    $rows = prayer_rows($u, $where, $args, PRAYER_PAGE + 1);
+    $page = !empty($_GET['all']) && $u['is_admin'] ? PRAYER_ARRANGE_MAX : PRAYER_PAGE; // all: for 카드 배치
+    $rows = prayer_rows($u, $where, $args, $page + 1);
     // The top of the list was shown (응답됨 alone leaves out new prayers): the board is no longer NEW.
     if ($before <= 0 && ($_GET['filter'] ?? '') !== 'answered') {
-        mark_prayers_seen($group['id'], (int) $u['id'], $rows[0]['id'] ?? 0);
+        mark_prayers_seen($group['id'], (int) $u['id'], $newest);
     }
     json_out([
         'group' => $group,
-        'prayers' => array_slice($rows, 0, PRAYER_PAGE),
-        'has_more' => count($rows) > PRAYER_PAGE,
+        'prayers' => array_slice($rows, 0, $page),
+        'has_more' => count($rows) > $page,
         'new_prayers' => new_prayer_groups((int) $u['id']),
         'counts' => prayer_counts($group['id'], (int) $u['id']),
         'music_url' => prayer_music_url(),
@@ -187,6 +196,41 @@ function my_prayer(int $id, int $uid): array
         fail('내가 쓴 기도제목만 바꿀 수 있어요.', 403);
     }
     return $p;
+}
+
+/**
+ * 카드 배치 (an admin in the group): `ids`, top first, is the order every member sees. The cards trade the
+ * places they hold among themselves; any not named (written or hidden meanwhile) stay where they are.
+ */
+function route_prayer_arrange(): void
+{
+    $u = require_admin();
+    $group = my_group((int) (input()['group_id'] ?? 0), (int) $u['id']);
+    $ids = input()['ids'] ?? null;
+    if (!is_array($ids) || !$ids || count($ids) > PRAYER_ARRANGE_MAX || array_filter($ids, fn ($id) => !is_int($id))) {
+        fail('카드 순서가 올바르지 않습니다.');
+    }
+    $db = db();
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $st = $db->prepare('SELECT p.id, ' . PRAYER_PLACE_SQL . ' FROM prayers p WHERE p.group_id = ?');
+        $st->execute([$group['id']]);
+        $held = $st->fetchAll(PDO::FETCH_KEY_PAIR);
+        $ids = array_values(array_filter(array_unique($ids), fn ($id) => isset($held[$id]))); // some may be deleted by now
+        $places = array_map(fn ($id) => (int) $held[$id], $ids);
+        rsort($places);
+        $set = $db->prepare('UPDATE prayers SET place = ? WHERE id = ?');
+        foreach ($ids as $i => $id) {
+            $set->execute([$places[$i], $id]);
+        }
+        $db->exec('COMMIT');
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) {
+            $db->exec('ROLLBACK');
+        }
+        throw $e;
+    }
+    json_out(['arranged' => count($ids)]);
 }
 
 /** The writer says the prayer was answered, or puts it back to 기도 중. */

@@ -30,9 +30,9 @@
   const SHARED_PREVIEW = 5;
   const SHARE_PREF_KEY = 'bqt_share_default';
 
-  /** One group's 기도제목 as shown: loaded list, filter, and text not sent yet. */
+  /** One group's 기도제목 as shown: loaded list, filter, text not sent yet, the long ones opened in full, and the order an admin is setting. */
   function newPrayers(gid) {
-    return { gid, name: '', list: null, more: false, counts: null, filter: '', draft: '', edit: null };
+    return { gid, name: '', list: null, more: false, counts: null, filter: '', draft: '', edit: null, full: new Set(), arrange: null };
   }
 
   const state = {
@@ -1790,7 +1790,13 @@
       onclick: () => {
         if (open) state.commentsOpen.delete(key); else state.commentsOpen.add(key);
         rerenderView();
-        if (!open && state.user) requestAnimationFrame(() => $(`#comment-input-${key}`)?.focus({ preventScroll: true }));
+        if (!open && state.user) {
+          requestAnimationFrame(() => {
+            const input = $(`#comment-input-${key}`);
+            input?.focus({ preventScroll: true });
+            input?.closest('.prayer-card')?.scrollIntoView({ block: 'nearest' }); // it may have moved to a row of its own
+          });
+        }
       },
     }, icon('comment'), h('span', null, count > 0 ? `${tx('댓글')} ${count}` : tx('댓글')));
   }
@@ -3381,10 +3387,10 @@
     const filter = p.filter;
     const params = { group_id: p.gid };
     if (filter) params.filter = filter;
-    if (more) params.before = p.list[p.list.length - 1].id;
+    if (more) params.before = p.list[p.list.length - 1].place;
     const data = await api('prayers', { params });
     if (p.filter !== filter) return; // another filter was chosen meanwhile
-    p.list = more ? [...p.list, ...data.prayers] : data.prayers;
+    p.list = more ? [...p.list, ...data.prayers.filter((x) => !p.list.some((y) => y.id === x.id))] : data.prayers;
     p.more = data.has_more;
     p.counts = data.counts;
     p.name = data.group.name;
@@ -3429,8 +3435,106 @@
     p.counts = counts;
   }
 
+  /**
+   * 카드 배치 (admin): the whole board as short rows, moved by the grip or the buttons. Nothing changes for
+   * anyone until 저장; then every member sees this order, with later prayers above it.
+   */
+  function arrangePrayers(p) {
+    const list = h('ul', { class: 'arrange-list' });
+    const said = h('p', { class: 'visually-hidden', role: 'status' });
+    const rows = () => [...list.children];
+    const number = () => rows().forEach((li, i) => { li.querySelector('.arrange-no').textContent = i + 1; });
+    /** Take the order from the rows, so a redraw keeps it. */
+    const settle = () => {
+      const at = new Map(p.arrange.map((x) => [String(x.id), x]));
+      p.arrange = rows().map((li) => at.get(li.dataset.id));
+      number();
+      rows().forEach((li, i, all) => {
+        li.querySelector('.arrange-top').disabled = i === 0;
+        li.querySelector('.arrange-up').disabled = i === 0;
+        li.querySelector('.arrange-down').disabled = i === all.length - 1;
+      });
+    };
+    const moved = (li, btn) => {
+      settle();
+      // A button at the end of its way is disabled and would drop the focus.
+      (btn.disabled ? li.querySelector('button:not(:disabled)') : btn)?.focus({ preventScroll: true });
+      li.scrollIntoView({ block: 'nearest' });
+      said.textContent = `${rows().indexOf(li) + 1}번째로 옮겼어요.`;
+    };
+    /** Neighbours step over the row held, which itself never leaves the page (that would end the touch). */
+    const drag = (e, li) => {
+      if (e.button) return;
+      e.preventDefault();
+      let y = e.clientY;
+      let on = true;
+      li.classList.add('dragging');
+      const place = () => {
+        for (let n = li.nextElementSibling; n && y > n.getBoundingClientRect().top + n.offsetHeight / 2; n = li.nextElementSibling) li.before(n);
+        for (let n = li.previousElementSibling; n && y < n.getBoundingClientRect().top + n.offsetHeight / 2; n = li.previousElementSibling) li.after(n);
+        number();
+      };
+      const move = (ev) => { if (ev.pointerId === e.pointerId) { y = ev.clientY; place(); } };
+      const end = (ev) => {
+        if (ev && ev.pointerId !== e.pointerId) return;
+        on = false;
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', end);
+        window.removeEventListener('pointercancel', end);
+        li.classList.remove('dragging');
+        if (li.isConnected && p.arrange) settle();
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', end);
+      window.addEventListener('pointercancel', end);
+      const scroll = () => { // held near an edge: bring on the rows beyond it
+        if (!on) return;
+        if (!li.isConnected) { end(); return; }
+        const step = y < 110 ? -10 : y > window.innerHeight - 70 ? 10 : 0;
+        if (step) { window.scrollBy(0, step); place(); }
+        requestAnimationFrame(scroll);
+      };
+      requestAnimationFrame(scroll);
+    };
+    list.append(...p.arrange.map((x) => {
+      const button = (cls, label, content, go) => h('button', {
+        class: `arrange-btn ${cls}`, type: 'button', 'aria-label': `${x.author}님의 기도제목 ${label}`,
+        onclick: (e) => { go(li); moved(li, e.currentTarget); },
+      }, content);
+      const grip = h('span', { class: 'arrange-grip', 'aria-hidden': 'true', onpointerdown: (e) => drag(e, li) });
+      const li = h('li', { 'data-id': String(x.id), class: x.answered_at ? 'is-answered' : null }, grip, h('span', { class: 'arrange-no' }),
+        h('span', { class: 'arrange-text' }, h('span', null, x.body),
+          h('span', { class: 'muted small' }, `${x.author} · ${x.answered_at ? '응답됨' : '기도 중'}`)),
+        button('arrange-top', '맨 위로', '맨 위', (el) => list.prepend(el)),
+        button('arrange-up', '위로', icon('up'), (el) => el.after(el.previousElementSibling)),
+        button('arrange-down', '아래로', icon('down'), (el) => el.before(el.nextElementSibling)));
+      return li;
+    }));
+    settle();
+    const close = () => { p.arrange = null; rerenderView(); };
+    return h('div', { class: 'arrange' },
+      h('p', { class: 'muted small' }, '저장하면 이 공동체의 모든 회원에게 같은 순서로 보여요. 그 뒤에 올라온 새 기도제목은 맨 위에 놓여요.'),
+      list, said,
+      h('div', { class: 'arrange-actions' },
+        h('button', { class: 'btn', type: 'button', onclick: close }, '취소'),
+        h('button', {
+          class: 'btn btn-primary', type: 'button',
+          onclick: () => withBusy(async () => {
+            await api('prayer_arrange', { body: { group_id: p.gid, ids: p.arrange.map((x) => x.id) } });
+            p.arrange = null;
+            await loadPrayers();
+            rerenderView();
+            toast('카드 순서를 저장했어요. 모든 회원에게 이 순서로 보여요.');
+          }),
+        }, '순서 저장')));
+  }
+
   function mePrayers() {
     const p = state.me.prayers;
+    const title = h('h2', { class: 'card-title', id: 'prayers-title' }, `${p.name} 기도제목`);
+    if (p.arrange) {
+      return h('section', { class: 'card prayers', 'aria-labelledby': 'prayers-title' }, h('div', { class: 'card-head' }, title), arrangePrayers(p));
+    }
     const count = h('span', { class: 'counter' }, counterText(p.draft.length));
     const send = h('button', { class: 'btn btn-primary', type: 'submit', disabled: !p.draft.trim() }, DICT ? tx('등록') : '올리기');
     const ta = h('textarea', {
@@ -3467,16 +3571,27 @@
     }, `${label} ${p.counts[n]}`)));
     const empty = p.filter === 'answered' ? '아직 응답된 기도제목이 없어요.' : p.filter === 'open' ? '기도 중인 제목이 없어요.' : '아직 기도제목이 없어요. 첫 기도제목을 나눠 보세요.';
     return h('section', { class: 'card prayers', 'aria-labelledby': 'prayers-title' },
-      h('div', { class: 'card-head' }, h('h2', { class: 'card-title', id: 'prayers-title' }, `${p.name} 기도제목`)),
+      h('div', { class: 'card-head' }, title),
       form,
-      h('div', { class: 'prayer-filters' }, filters),
-      p.list.length ? h('ul', { class: 'note-list' }, p.list.map(prayerItem)) : h('p', { class: 'muted' }, empty),
+      h('div', { class: 'prayer-filters' }, filters,
+        state.user.is_admin && p.counts.all > 1 ? h('button', {
+          class: 'btn btn-sm', type: 'button',
+          onclick: () => withBusy(async () => {
+            p.arrange = (await api('prayers', { params: { group_id: p.gid, all: 1 } })).prayers;
+            p.filter = '';
+            p.edit = null;
+            await loadPrayers();
+            rerenderView();
+          }),
+        }, '카드 배치') : null),
+      p.list.length ? h('ul', { class: 'note-cards' }, p.list.map(prayerItem)) : h('p', { class: 'muted' }, empty),
       p.more ? h('button', {
         class: 'more-btn', type: 'button',
         onclick: () => withBusy(async () => { await loadPrayers(true); rerenderView(); }),
       }, tx('더 보기'), icon('down')) : null);
   }
 
+  /** One prayer as a card: its words first, then who wrote it and when. */
   function prayerItem(prayer) {
     const p = state.me.prayers;
     const change = (route, body, message) => withBusy(async () => {
@@ -3486,12 +3601,18 @@
       rerenderView();
       toast(message);
     });
-    const meta = h('div', { class: 'note-meta' },
-      h('span', { class: 'author' }, prayer.author),
+    const head = h('div', { class: 'note-card-head' },
       prayer.answered_at ? h('span', { class: 'prayer-state answered' }, icon('check'), `${tx('응답됨')} ${formatStamp(prayer.answered_at).replace(/,? \d\d:\d\d$/, '')}`)
-        : h('span', { class: 'prayer-state' }, tx('기도 중')),
-      h('time', { datetime: prayer.created_at.replace(' ', 'T') }, formatStamp(prayer.created_at)),
-      prayer.edited ? h('span', null, '(수정됨)') : null);
+        : h('span', { class: 'prayer-state' }, tx('기도 중')));
+    const writer = h('div', { class: 'prayer-writer' },
+      h('span', { class: 'prayer-initial', 'aria-hidden': 'true' }, [...prayer.author][0] || ''),
+      h('span', null, h('strong', { class: 'author' }, prayer.author),
+        h('time', { datetime: prayer.created_at.replace(' ', 'T'), title: formatStamp(prayer.created_at) },
+          formatFullDay(localDate(prayer.created_at)), prayer.edited ? ' (수정됨)' : null)));
+    // Writing in a card (a comment, a change) needs room: it takes the whole row on a wide screen.
+    const card = (wide, ...content) => h('li', {
+      class: `note-card prayer-card${prayer.answered_at ? ' is-answered' : ''}${wide ? ' is-wide' : ''}`,
+    }, head, ...content);
 
     if (p.edit?.id === prayer.id) {
       const save = h('button', { class: 'btn btn-primary btn-sm', type: 'submit', disabled: !p.edit.body.trim() }, tx('저장'));
@@ -3500,15 +3621,15 @@
         oninput: () => { p.edit.body = ta.value; save.disabled = !ta.value.trim(); },
       });
       requestAnimationFrame(() => ta.focus());
-      return h('li', { class: 'note-item' }, meta, h('form', {
+      return card(true, h('form', {
         class: 'note-edit',
         onsubmit: (e) => { e.preventDefault(); if (ta.value.trim()) change('prayer_save', { body: ta.value.trim() }, '수정했어요.'); },
       }, ta, h('div', { class: 'form-row' }, h('div', { class: 'submit-row' },
-        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { p.edit = null; rerenderView(); } }, tx('취소')), save))));
+        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { p.edit = null; rerenderView(); } }, tx('취소')), save))), writer);
     }
 
     if (prayer.can_delete) {
-      meta.append(h('span', { class: 'note-actions' },
+      head.append(h('span', { class: 'note-actions' },
         prayer.mine ? h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => { p.edit = { id: prayer.id, body: prayer.body }; rerenderView(); } }, tx('수정')) : null,
         h('button', {
           class: 'btn btn-ghost btn-danger', type: 'button',
@@ -3526,8 +3647,14 @@
     }
     const hearts = !prayer.mine ? likeButton(prayer, PRAYER_LIKES)
       : prayer.like_count ? h('span', { class: 'like-static', 'aria-label': `하트 ${prayer.like_count}개` }, icon('heart'), prayer.like_count) : null;
-    return h('li', { class: `note-item${prayer.answered_at ? ' is-answered' : ''}` }, meta,
-      h('p', { class: 'note-body' }, prayer.body),
+    const full = p.full.has(prayer.id);
+    const body = h('p', { class: `note-body note-card-body${full ? '' : ' clamped'}` }, prayer.body);
+    const more = h('button', {
+      class: 'note-card-more', type: 'button', hidden: !full,
+      onclick: () => { if (full) p.full.delete(prayer.id); else p.full.add(prayer.id); rerenderView(); },
+    }, full ? tx('접기') : tx('더 보기'));
+    if (!full) requestAnimationFrame(() => { if (body.scrollHeight > body.clientHeight + 2) more.hidden = false; });
+    return card(state.commentsOpen.has(PRAYER_COMMENTS.key(prayer)), body, more, writer,
       h('div', { class: 'note-foot' }, hearts, commentToggle(prayer, PRAYER_COMMENTS),
         prayer.mine ? h('button', {
           class: 'comment-btn prayer-answer', type: 'button',

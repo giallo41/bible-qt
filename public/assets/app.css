@@ -1926,9 +1926,40 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .welcome-never input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
 
 /* ---------- 공동체 기도제목 ---------- */
-.prayer-filters { margin: 20px 0 12px; }
-.prayers .note-meta { flex-wrap: wrap; }
-.prayers .note-foot { flex-wrap: wrap; align-items: center; }
+.prayer-filters { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 20px 0 12px; }
+.arrange-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+.arrange-list li { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 8px 8px 8px 0; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 12px; background: var(--surface-2); }
+.arrange-list li.is-answered { border-left-color: var(--primary); }
+.arrange-list li.dragging { border-color: var(--primary); background: var(--primary-soft); }
+.arrange-list li { scroll-margin: 74px 0 80px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.arrange-grip { flex: none; align-self: stretch; width: 34px; min-height: 40px; cursor: grab; touch-action: none; background: radial-gradient(circle, var(--muted) 1.6px, transparent 2px) center / 8px 8px; background-clip: content-box; padding: 8px 9px; }
+.dragging .arrange-grip { cursor: grabbing; }
+.arrange-list:has(.dragging) { user-select: none; -webkit-user-select: none; }
+.arrange-no { flex: none; min-width: 1.4em; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.arrange-text { flex: 1; min-width: 0; display: grid; line-height: 1.4; }
+.arrange-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arrange-btn { flex: none; display: grid; place-items: center; min-width: 38px; height: 38px; padding: 0 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); font-size: .8rem; font-weight: 600; }
+.arrange-btn:disabled { opacity: .35; }
+.arrange-btn .icon { width: 18px; height: 18px; }
+@media (max-width: 639px) { /* the words get the row, the buttons go under them */
+  .arrange-list li { flex-wrap: wrap; }
+  .arrange-text { flex-basis: calc(100% - 84px); }
+  .arrange-top { margin-left: auto; }
+}
+.arrange-actions { position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; padding: 10px 0; background: var(--surface); }
+.prayers .note-cards { grid-auto-flow: dense; } /* a card on a row of its own leaves no hole beside the one before */
+.prayer-card { border-top-color: var(--accent); }
+.prayer-card.is-answered { border-top-color: var(--primary); background: color-mix(in srgb, var(--primary-soft) 45%, var(--surface)); }
+.prayer-card.is-wide { grid-column: 1 / -1; }
+.prayer-card .note-card-body { font-size: 1.06rem; line-height: 1.85; }
+.prayer-card .note-actions .btn { min-height: 0; }
+.prayer-writer { display: flex; align-items: center; gap: 10px; margin-top: auto; padding-top: 10px; }
+.prayer-writer > span:last-child { display: grid; min-width: 0; line-height: 1.35; overflow-wrap: anywhere; }
+.prayer-writer time { font-size: .78rem; color: var(--muted); }
+.prayer-initial { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.is-answered .prayer-initial { background: var(--primary-soft); color: var(--primary); }
+.prayer-card .note-foot { flex-wrap: wrap; align-items: center; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
 .prayer-state { display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: .74rem; font-weight: 700; white-space: nowrap; }
 .prayer-state.answered { background: var(--primary-soft); color: var(--primary); }
 .prayer-state .icon { width: 13px; height: 13px; }
