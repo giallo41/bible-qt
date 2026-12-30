@@ -45,24 +45,28 @@ function route_overlay_seen(): void
 // ---------- 메시지 수신함 ----------
 
 /**
- * The ones that have started, newest first, or just number $id. Whoever joined after one had ended
- * never gets it. `at` is the start as a server timestamp, like the other messages'.
+ * The ones that have started, or just number $id. Whoever joined after one had ended never gets it.
+ * `at` is when this member first saw it, as a server timestamp like the other messages'; until then,
+ * its start. Newest first by that.
  */
 function my_overlays(int $uid, int $id = 0): array
 {
     $st = db()->prepare('SELECT created_at FROM users WHERE id = ?');
     $st->execute([$uid]);
     $joined = (new DateTimeImmutable((string) $st->fetchColumn()))->setTimezone(viewer_timezone())->format('Y-m-d H:i');
-    $st = db()->prepare('SELECT id, title, body, image, link, link_label, starts_at FROM overlays
+    $st = db()->prepare('SELECT id, title, body, image, link, link_label, starts_at, seen_at FROM overlays
+        LEFT JOIN overlay_views ON overlay_id = id AND user_id = :uid
         WHERE starts_at <= :now AND ends_at > :joined' . ($id ? ' AND id = :id' : '') . '
         ORDER BY starts_at DESC, id DESC LIMIT 200');
-    $st->execute([':now' => local_minute(), ':joined' => $joined] + ($id ? [':id' => $id] : []));
+    $st->execute([':uid' => $uid, ':now' => local_minute(), ':joined' => $joined] + ($id ? [':id' => $id] : []));
     $server = new DateTimeZone(date_default_timezone_get());
-    return array_map(function ($o) use ($server) {
-        $at = (new DateTimeImmutable($o['starts_at'], viewer_timezone()))->setTimezone($server)->format('Y-m-d H:i:s');
-        unset($o['starts_at']);
+    $rows = array_map(function ($o) use ($server) {
+        $at = $o['seen_at'] ?? (new DateTimeImmutable($o['starts_at'], viewer_timezone()))->setTimezone($server)->format('Y-m-d H:i:s');
+        unset($o['starts_at'], $o['seen_at']);
         return ['id' => (int) $o['id'], 'at' => $at] + $o;
     }, $st->fetchAll());
+    usort($rows, fn ($a, $b) => [$b['at'], $b['id']] <=> [$a['at'], $a['id']]);
+    return $rows;
 }
 
 /** One of them, whole. Read here, it needn't come up over the app any more. */
@@ -70,12 +74,11 @@ function route_my_overlay(): void
 {
     $u = require_user();
     $id = max(0, (int) ($_GET['id'] ?? 0));
-    $o = $id ? my_overlays((int) $u['id'], $id)[0] ?? null : null;
-    if ($o === null) {
+    if (!$id || !my_overlays((int) $u['id'], $id)) {
         fail('공지를 찾을 수 없습니다. 삭제된 공지일 수 있어요.', 404);
     }
     db()->prepare('INSERT OR IGNORE INTO overlay_views (overlay_id, user_id, seen_at) VALUES (?, ?, ?)')->execute([$id, $u['id'], now()]);
-    json_out($o);
+    json_out(my_overlays((int) $u['id'], $id)[0]); // with the time it was first seen, which may be now
 }
 
 // ---------- admin ----------
