@@ -717,6 +717,7 @@ function route_login(): void
         temp_password_hash, temp_password_expires FROM users WHERE email = ?');
     $st->execute([$email]);
     $u = $st->fetch() ?: null;
+    $st->closeCursor(); // as in rate_limit(): checking the password takes long enough for logins to meet here
     // Verify against a dummy hash when the user doesn't exist to keep timing similar.
     $hash = $u['password_hash'] ?? '$2y$10$4PTM6091nJW/HzJM9YH2BOxB2C1y/VvwIato2EQU1qQUOT0fz.xi6';
     $ok = password_verify($password, $hash) && $u !== null;
@@ -1473,7 +1474,9 @@ function route_account_password(): void
     $new = $in['new_password'] ?? '';
     $st = db()->prepare('SELECT password_hash FROM users WHERE id = ?');
     $st->execute([$u['id']]);
-    if (!is_string($current) || !password_verify($current, (string) $st->fetchColumn())) {
+    $hash = (string) $st->fetchColumn();
+    $st->closeCursor(); // as in route_login()
+    if (!is_string($current) || !password_verify($current, $hash)) {
         fail('현재 비밀번호가 올바르지 않습니다.');
     }
     check_new_password($new);
@@ -1676,6 +1679,7 @@ function route_password_forgot(): void
     $st = $db->prepare('SELECT id, name, email FROM users WHERE email = ?');
     $st->execute([$email]);
     $u = $st->fetch();
+    $st->closeCursor(); // as in route_login()
     if (!$u) {
         json_out($answer);
     }
