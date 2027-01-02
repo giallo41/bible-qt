@@ -443,6 +443,13 @@ function day_payload(string $date, ?array $u): array
         'like_count' => (int) $n['like_count'],
         'liked' => (bool) $n['liked'],
     ] + array_diff_key($n, ['user_id' => 0]), $rows);
+    // Notes shared only with groups this viewer isn't in: just how many, nothing about them.
+    $st = db()->prepare(<<<SQL
+        SELECT COUNT(*) FROM notes n
+        WHERE n.date = :date AND n.user_id <> :viewer AND n.is_public = 2 AND NOT {$visible}
+        SQL);
+    $st->execute([':viewer' => $uid, ':date' => $date]);
+    $hidden = (int) $st->fetchColumn();
     // Comments go with every shared note on screen: others' and my own.
     $open = array_merge(
         array_column($shared, 'id'),
@@ -464,6 +471,7 @@ function day_payload(string $date, ?array $u): array
         'checked' => $checked,
         'highlights' => $highlights,
         'shared' => $shared,
+        'shared_hidden' => $hidden,
         'earlier' => $uid > 0 ? earlier_openings($date, $uid) : [], // visitors can't open older days
     ];
 }

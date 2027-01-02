@@ -1603,7 +1603,9 @@
         shared.length ? h('span', { class: 'count-pill' }, `${shared.length}${koOnly('개')}`) : null));
     if (!shared.length) {
       card.append(h('p', { class: 'muted' },
-        state.user ? '아직 공유된 나눔이 없어요. 기록할 때 "다른 사람과 공유"를 켜면 이곳에 보여요.' : '아직 공유된 나눔이 없어요.'));
+        day.shared_hidden ? '내가 볼 수 있는 나눔은 아직 없어요.'
+          : state.user ? '아직 공유된 나눔이 없어요. 기록할 때 "다른 사람과 공유"를 켜면 이곳에 보여요.' : '아직 공유된 나눔이 없어요.'),
+      otherGroupNotes(day) ?? '');
       return card;
     }
     const list = state.sharedAll ? shared : shared.slice(0, SHARED_PREVIEW);
@@ -1624,7 +1626,20 @@
         onclick: () => { state.sharedAll = !state.sharedAll; rerenderView(); },
       }, state.sharedAll ? tx('접기') : (DICT ? `${tx('더 보기')} (${shared.length - SHARED_PREVIEW})` : `나눔 ${shared.length - SHARED_PREVIEW}개 더 보기`), icon(state.sharedAll ? 'up' : 'down')));
     }
+    card.append(otherGroupNotes(day) ?? '');
     return card;
+  }
+
+  /** How many more were shared only with 공동체 this reader isn't in. */
+  function otherGroupNotes(day) {
+    if (!day.shared_hidden) return null;
+    return h('div', { class: 'other-notes' },
+      h('span', { class: 'other-notes-icon' }, icon('users')),
+      h('div', null,
+        h('p', { class: 'other-notes-count' }, '다른 공동체의 나눔이 ', h('b', null, `${day.shared_hidden}개`), ' 더 있어요'),
+        h('p', { class: 'other-notes-hint' }, state.user
+          ? '(현재 소속된 공동체가 없으면 관리자에게 문의해주세요)'
+          : '로그인하면 내 공동체의 나눔을 볼 수 있어요')));
   }
 
   /**
