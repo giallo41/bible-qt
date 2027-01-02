@@ -1631,8 +1631,12 @@ a.kb-book.empty .kb-book-sub { color: var(--accent); font-weight: 600; }
 
 /* ---------- admin: 사용자별 활동 period ---------- */
 .period-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 10px; }
-.period-seg { flex-wrap: wrap; }
+.period-seg { flex-wrap: wrap; border-radius: 20px; }
 .period-seg button:disabled { opacity: .6; cursor: default; }
+.chart-val, .chart-grid span { white-space: nowrap; }
+.visit-period .period-bar { margin: 0 0 8px; }
+.visit-period p, .os-note { margin: 0; }
+.os-note { margin-top: 12px; }
 .period-custom { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .period-custom .period-date {
   width: auto;

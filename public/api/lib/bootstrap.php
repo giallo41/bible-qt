@@ -101,7 +101,7 @@ function db(): PDO
     return $pdo;
 }
 
-const SCHEMA_VERSION = 39;
+const SCHEMA_VERSION = 40;
 
 function migrate(PDO $pdo): void
 {
@@ -228,6 +228,9 @@ function migrate(PDO $pdo): void
         }
         if ($version < 39) {
             migrate_v39($pdo);
+        }
+        if ($version < 40) {
+            migrate_v40($pdo);
         }
         $pdo->exec('PRAGMA user_version = ' . SCHEMA_VERSION);
         $pdo->exec('COMMIT');
@@ -778,6 +781,12 @@ function migrate_v28(PDO $pdo): void
         CREATE INDEX note_groups_group ON note_groups(group_id);
         ALTER TABLE users ADD COLUMN share_default TEXT;
         SQL);
+}
+
+/** 접속 통계: the operating system of a visit (OSES in handlers.php). NULL: recorded before this was kept. */
+function migrate_v40(PDO $pdo): void
+{
+    $pdo->exec('ALTER TABLE visits ADD COLUMN os TEXT');
 }
 
 /**

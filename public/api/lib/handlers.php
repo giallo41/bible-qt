@@ -2330,8 +2330,8 @@ function route_admin_stats(): void
 }
 
 /**
- * The period for 사용자별 활동, in server (KST) dates like the rest of the admin stats:
- * ?period=today|7|30|all, or ?from=YYYY-MM-DD&to=YYYY-MM-DD. Returns [from, to, key];
+ * The period for 사용자별 활동 and 접속 통계, in server (KST) dates like the rest of the admin stats:
+ * ?period=today|7|30|90|365|all, or ?from=YYYY-MM-DD&to=YYYY-MM-DD. Returns [from, to, key];
  * from/to are null for "all".
  */
 function admin_period(string $default): array
@@ -2354,6 +2354,8 @@ function admin_period(string $default): array
     return match ($key) {
         'today' => [$today, $today, 'today'],
         '7' => [date('Y-m-d', strtotime('-6 days')), $today, '7'],
+        '90' => [date('Y-m-d', strtotime('-89 days')), $today, '90'],
+        '365' => [date('Y-m-d', strtotime('-364 days')), $today, '365'],
         'all' => [null, null, 'all'],
         default => [date('Y-m-d', strtotime('-29 days')), $today, '30'],
     };
@@ -2716,6 +2718,20 @@ function route_my_awards(): void
 
 const VISIT_SESSION_MINUTES = 30;
 const DEVICES = ['mobile', 'tablet', 'desktop'];
+const OSES = ['ios', 'android', 'windows', 'mac', 'other'];
+
+/** The operating system of this request, name only. iPads say they are Macs; the page tells them apart by touch. */
+function request_os(string $device): string
+{
+    $ua = $_SERVER['HTTP_USER_AGENT'] ?? '';
+    return match (true) {
+        preg_match('/iPhone|iPad|iPod/i', $ua) === 1 => 'ios',
+        stripos($ua, 'Android') !== false => 'android',
+        stripos($ua, 'Windows') !== false => 'windows',
+        stripos($ua, 'Macintosh') !== false => $device === 'desktop' ? 'mac' : 'ios',
+        default => 'other',
+    };
+}
 
 function is_bot_request(): bool
 {
@@ -2809,8 +2825,8 @@ function route_visit(): void
         json_out(['ok' => true, 'recorded' => false]);
     }
     $db->prepare('INSERT INTO rate_hits (bucket, key, at) VALUES (?, ?, ?)')->execute(['visit', $ipKey, time()]);
-    $db->prepare('INSERT INTO visits (day, at, visitor, user_id, device, country) VALUES (?, ?, ?, ?, ?, ?)')
-        ->execute([server_today(), now(), $visitor, $u['id'] ?? null, $device, ip_country((string) ($_SERVER['REMOTE_ADDR'] ?? ''))]);
+    $db->prepare('INSERT INTO visits (day, at, visitor, user_id, device, os, country) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        ->execute([server_today(), now(), $visitor, $u['id'] ?? null, $device, request_os($device), ip_country((string) ($_SERVER['REMOTE_ADDR'] ?? ''))]);
     json_out(['ok' => true, 'recorded' => true]);
 }
 
@@ -2858,86 +2874,121 @@ const VISITS_EXCLUDING_ADMINS = '(SELECT * FROM visits WHERE visitor NOT IN ' . 
 const CLICKS_EXCLUDING_ADMINS = '(SELECT * FROM youtube_clicks WHERE visitor NOT IN ' . ADMIN_VISITORS
     . ' AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_admin = 1)))';
 
+/** Longer periods are charted by week, then by month, so the bars stay readable. */
+const CHART_DAYS_MAX = 62;
+const CHART_WEEKS_MAX = 371;
+
+/** The bars of a chart from $from to $to, each ['date' => first day, 'to' => last day], by first day of the day, week (from Sunday) or month. */
+function chart_buckets(string $from, string $to, string $unit): array
+{
+    $out = [];
+    for ($d = $from; $d <= $to; $d = date('Y-m-d', strtotime("{$end} +1 day"))) {
+        $end = match ($unit) {
+            'month' => date('Y-m-t', strtotime($d)),
+            'week' => date('Y-m-d', strtotime($d . ' +' . (6 - (int) date('w', strtotime($d))) . ' days')),
+            default => $d,
+        };
+        $out[] = ['date' => $d, 'to' => min($end, $to)];
+    }
+    return $out;
+}
+
+/** 접속 통계 for a period (default: the last 365 days). Visits are never deleted, so any past period can be asked for. */
 function route_admin_visits(): void
 {
     require_admin();
     $db = db();
-    $since30 = date('Y-m-d', strtotime('-29 days'));
+    $today = server_today();
     $since7 = date('Y-m-d', strtotime('-6 days'));
-    $one = function (string $sql, array $p) use ($db): int {
+    $first = (string) ($db->query('SELECT MIN(day) FROM visits')->fetchColumn() ?: $today);
+    [$from, $to, $key] = admin_period('365');
+    $to = min($to ?? $today, $today);
+    $from = min($from ?? $first, $to);
+    $start = min(max($from, $first), $to); // no empty bars before visits were first recorded
+
+    $visits = VISITS_EXCLUDING_ADMINS;
+    $all = function (string $sql, array $p) use ($db): array {
         $st = $db->prepare($sql);
         $st->execute($p);
-        return (int) $st->fetchColumn();
+        return $st->fetchAll();
     };
+    $one = fn (string $sql, array $p): int => (int) current($all($sql, $p)[0]);
+    $in = [$from, $to];
 
-    $daily = last_30_days(['visitors' => 0, 'visits' => 0, 'members' => 0]);
-    $st = $db->prepare(
-        'SELECT day, COUNT(DISTINCT visitor) AS visitors, COUNT(*) AS visits, COUNT(DISTINCT user_id) AS members
-        FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ? GROUP BY day'
-    );
-    $st->execute([$since30]);
-    foreach ($st->fetchAll() as $r) {
-        if (isset($daily[$r['day']])) {
-            $daily[$r['day']] = ['date' => $r['day'], 'visitors' => (int) $r['visitors'], 'visits' => (int) $r['visits'], 'members' => (int) $r['members']];
-        }
-    }
+    $span = (int) round((strtotime($to) - strtotime($start)) / 86400) + 1;
+    $unit = $span <= CHART_DAYS_MAX ? 'day' : ($span <= CHART_WEEKS_MAX ? 'week' : 'month');
+    $bucket = [
+        'day' => 'day',
+        'week' => "date(day, '-' || strftime('%w', day) || ' days')",
+        'month' => "substr(day, 1, 7) || '-01'",
+    ][$unit];
+    // Someone who came on several days of a week (month) is one visitor of it. The first bar may begin mid-week: MAX.
+    $counts = array_column($all(
+        "SELECT MAX({$bucket}, ?) AS b, COUNT(DISTINCT visitor) AS visitors, COUNT(*) AS visits, COUNT(DISTINCT user_id) AS members
+        FROM {$visits} WHERE day BETWEEN ? AND ? GROUP BY b",
+        [$start, $start, $to],
+    ), null, 'b');
+    $series = array_map(fn ($b) => $b + [
+        'visitors' => (int) ($counts[$b['date']]['visitors'] ?? 0),
+        'visits' => (int) ($counts[$b['date']]['visits'] ?? 0),
+        'members' => (int) ($counts[$b['date']]['members'] ?? 0),
+    ], chart_buckets($start, $to, $unit));
 
     $hours = array_fill(0, 24, 0);
-    $st = $db->prepare('SELECT CAST(substr(at, 12, 2) AS INTEGER) AS hr, COUNT(*) AS n FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ? GROUP BY hr');
-    $st->execute([$since30]);
-    foreach ($st->fetchAll() as $r) {
+    foreach ($all("SELECT CAST(substr(at, 12, 2) AS INTEGER) AS hr, COUNT(*) AS n FROM {$visits} WHERE day BETWEEN ? AND ? GROUP BY hr", $in) as $r) {
         $hours[(int) $r['hr']] = (int) $r['n'];
     }
 
     $devices = array_fill_keys(DEVICES, 0);
-    $st = $db->prepare('SELECT device, COUNT(*) AS n FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ? GROUP BY device');
-    $st->execute([$since30]);
-    foreach ($st->fetchAll() as $r) {
+    foreach ($all("SELECT device, COUNT(*) AS n FROM {$visits} WHERE day BETWEEN ? AND ? GROUP BY device", $in) as $r) {
         if (isset($devices[$r['device']])) {
             $devices[$r['device']] = (int) $r['n'];
         }
     }
 
+    $oses = array_fill_keys(OSES, 0);
+    $osUnknown = 0; // visits from before the OS was kept
+    foreach ($all("SELECT os, COUNT(*) AS n FROM {$visits} WHERE day BETWEEN ? AND ? GROUP BY os", $in) as $r) {
+        if ($r['os'] === null) {
+            $osUnknown = (int) $r['n'];
+        } else {
+            $oses[isset($oses[$r['os']]) ? $r['os'] : 'other'] += (int) $r['n'];
+        }
+    }
+
     // Visitors who were not signed in, by country. Only visits recorded since country
     // tracking began count; a visit that later gained a login is a member visit.
-    $anon = '(SELECT * FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE user_id IS NULL AND country IS NOT NULL)';
-    $st = $db->prepare(
-        "SELECT country,
-            COUNT(DISTINCT CASE WHEN day = :today THEN visitor END) AS today,
-            COUNT(DISTINCT CASE WHEN day >= :since7 THEN visitor END) AS visitors_7,
-            COUNT(DISTINCT visitor) AS visitors_30,
-            COUNT(*) AS visits_30
-        FROM {$anon} AS a WHERE day >= :since30
-        GROUP BY country ORDER BY country = 'ZZ', visitors_30 DESC, visits_30 DESC, country"
+    $anon = "(SELECT * FROM {$visits} WHERE user_id IS NULL AND country IS NOT NULL)";
+    $countries = array_map(
+        fn ($r) => ['country' => $r['country'], 'visitors' => (int) $r['visitors'], 'visits' => (int) $r['visits']],
+        $all("SELECT country, COUNT(DISTINCT visitor) AS visitors, COUNT(*) AS visits
+            FROM {$anon} AS a WHERE day BETWEEN ? AND ?
+            GROUP BY country ORDER BY country = 'ZZ', visitors DESC, visits DESC, country", $in),
     );
-    $st->execute([':today' => server_today(), ':since7' => $since7, ':since30' => $since30]);
-    $countries = array_map(fn ($r) => [
-        'country' => $r['country'],
-        'today' => (int) $r['today'],
-        'visitors_7' => (int) $r['visitors_7'],
-        'visitors_30' => (int) $r['visitors_30'],
-        'visits_30' => (int) $r['visits_30'],
-    ], $st->fetchAll());
 
     json_out([
+        'period' => ['key' => $key, 'from' => $from, 'to' => $to, 'start' => $start, 'first' => $first],
         'anonymous' => [
-            'today' => $one("SELECT COUNT(DISTINCT visitor) FROM {$anon} AS a WHERE day = ?", [server_today()]),
-            'visitors_30' => $one("SELECT COUNT(DISTINCT visitor) FROM {$anon} AS a WHERE day >= ?", [$since30]),
-            'visits_30' => $one("SELECT COUNT(*) FROM {$anon} AS a WHERE day >= ?", [$since30]),
+            'visitors' => $one("SELECT COUNT(DISTINCT visitor) FROM {$anon} AS a WHERE day BETWEEN ? AND ?", $in),
+            'visits' => $one("SELECT COUNT(*) FROM {$anon} AS a WHERE day BETWEEN ? AND ?", $in),
             'since' => $db->query('SELECT MIN(day) FROM visits WHERE country IS NOT NULL')->fetchColumn() ?: null,
             'countries' => $countries,
         ],
         'totals' => [
-            'today_visitors' => $one('SELECT COUNT(DISTINCT visitor) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day = ?', [server_today()]),
-            'today_visits' => $one('SELECT COUNT(*) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day = ?', [server_today()]),
-            'visitors_7' => $one('SELECT COUNT(DISTINCT visitor) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ?', [$since7]),
-            'visitors_30' => $one('SELECT COUNT(DISTINCT visitor) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ?', [$since30]),
-            'visits_30' => $one('SELECT COUNT(*) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ?', [$since30]),
-            'members_30' => $one('SELECT COUNT(DISTINCT user_id) FROM ' . VISITS_EXCLUDING_ADMINS . ' WHERE day >= ? AND user_id IS NOT NULL', [$since30]),
+            'today_visitors' => $one("SELECT COUNT(DISTINCT visitor) FROM {$visits} WHERE day = ?", [$today]),
+            'today_visits' => $one("SELECT COUNT(*) FROM {$visits} WHERE day = ?", [$today]),
+            'visitors_7' => $one("SELECT COUNT(DISTINCT visitor) FROM {$visits} WHERE day >= ?", [$since7]),
+            'visitors' => $one("SELECT COUNT(DISTINCT visitor) FROM {$visits} WHERE day BETWEEN ? AND ?", $in),
+            'visits' => $one("SELECT COUNT(*) FROM {$visits} WHERE day BETWEEN ? AND ?", $in),
+            'members' => $one("SELECT COUNT(DISTINCT user_id) FROM {$visits} WHERE day BETWEEN ? AND ? AND user_id IS NOT NULL", $in),
         ],
-        'daily' => array_values($daily),
+        'unit' => $unit,
+        'series' => $series,
         'hours' => $hours,
         'devices' => $devices,
+        'oses' => $oses,
+        'os_unknown' => $osUnknown,
+        'os_since' => $db->query('SELECT MIN(day) FROM visits WHERE os IS NOT NULL')->fetchColumn() ?: null,
     ]);
 }
 
