@@ -1386,12 +1386,15 @@
   // setting in 계정 관리.
   const myGroups = () => state.user?.groups || [];
   const groupNames = (list = myGroups().map((g) => g.name)) => list.join(', ');
-  const shareScope = () => (state.user?.share_default === 'group' ? 'group' : 'all');
+  const shareScope = () => (state.user?.share_default === 'all' ? 'all' : 'group');
+  // 공동체 공유 is the default, so someone who just signed up has nowhere to share until an admin puts them in a group.
+  const cantShare = () => shareScope() === 'group' && !myGroups().length;
+  const CANT_SHARE_HINT = '아직 속한 공동체가 없어 나만 볼 수 있게 저장돼요. 공동체는 관리자가 지정해요. 모두와 나누려면 계정 관리에서 "전체 공유"를 골라 주세요.';
   const shareLevel = (on) => (on ? shareScope() : 'none');
 
-  function shareSwitch(checked, onChange) {
-    const input = h('input', { type: 'checkbox', class: 'switch-input', checked, onchange: (e) => onChange(e.target.checked) });
-    return h('label', { class: 'switch' }, input, h('span', { class: 'switch-track', 'aria-hidden': 'true' }),
+  function shareSwitch(checked, onChange, disabled = false) {
+    const input = h('input', { type: 'checkbox', class: 'switch-input', checked, disabled, onchange: (e) => onChange(e.target.checked) });
+    return h('label', { class: `switch${disabled ? ' is-off' : ''}` }, input, h('span', { class: 'switch-track', 'aria-hidden': 'true' }),
       h('span', { class: 'switch-label' }, tx('다른 사람과 공유')));
   }
 
@@ -1431,7 +1434,7 @@
         e.preventDefault();
         const body = ta.value.trim();
         if (!hasAnswer(body, day) || state.busy) return; // a question alone isn't a note yet
-        await saveNote({ date: day.date, kind: state.kind, body, share: shareLevel(state.share), ...(ctx.plan ? { source: 'plan' } : {}) },
+        await saveNote({ date: day.date, kind: state.kind, body, share: shareLevel(state.share && !cantShare()), ...(ctx.plan ? { source: 'plan' } : {}) },
           () => { if (state.draftFor === draftKey) state.draft = ''; else delete state.drafts[draftKey]; });
       },
     });
@@ -1451,15 +1454,15 @@
         onclick: () => { state.kind = k; rerenderView(); $(`#${inputId}`)?.focus(); },
       }, v.label)));
 
-    const shareHint = h('span', { class: 'share-hint' }, shareHintText(shareLevel(state.share)));
+    const shareHint = h('span', { class: 'share-hint' }, cantShare() ? CANT_SHARE_HINT : shareHintText(shareLevel(state.share)));
     form.append(...[seg, quoteBar(day, ta, { hint: true }), ta,
       h('div', { class: 'form-row' },
         h('div', { class: 'share-row' },
-          shareSwitch(state.share, (v) => {
+          shareSwitch(state.share && !cantShare(), (v) => {
             state.share = v;
             writeSharePref(v);
             shareHint.textContent = shareHintText(shareLevel(v));
-          }),
+          }, cantShare()),
           shareHint),
         h('div', { class: 'submit-row' }, counter, submit))].filter(Boolean));
     return form;
@@ -1561,7 +1564,10 @@
       let share = kept?.share ?? (note.share || (note.is_public ? 'all' : 'none'));
       // Left on, a shared note stays where it was shared; switched on, it goes where 계정 관리 says.
       const hintFor = (v) => shareHintText(v, note.share === 'group' ? groupNames(note.groups) : groupNames());
-      const shareHint = h('span', { class: 'share-hint' }, hintFor(share));
+      // With nowhere to share now, a note already shared can be turned off and back on, but a private one stays so.
+      const shared = note.is_public ? note.share || 'all' : 'none';
+      const stuck = cantShare() && shared === 'none';
+      const shareHint = h('span', { class: 'share-hint' }, stuck ? CANT_SHARE_HINT : hintFor(share));
       const ta = h('textarea', { 'aria-label': '기록 수정', maxlength: NOTE_MAX, rows: 4, value: kept?.body ?? note.body });
       const keep = () => { state.edits[note.id] = { body: ta.value, share }; };
       const save = h('button', { class: 'btn btn-primary btn-sm', type: 'submit', disabled: !ta.value.trim() }, tx('저장'));
@@ -1579,7 +1585,7 @@
             () => { state.editingId = null; delete state.edits[note.id]; });
         },
       }, quoteBar(dayFor(date), ta), ta, h('div', { class: 'form-row' },
-        h('div', { class: 'share-row' }, shareSwitch(share !== 'none', (on) => { share = shareLevel(on); shareHint.textContent = hintFor(share); keep(); }), shareHint),
+        h('div', { class: 'share-row' }, shareSwitch(share !== 'none', (on) => { share = on && cantShare() ? shared : shareLevel(on); shareHint.textContent = hintFor(share); keep(); }, stuck), shareHint),
         h('div', { class: 'submit-row' },
           h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => { state.editingId = null; delete state.edits[note.id]; rerenderView(); } }, tx('취소')),
           save)));
@@ -5754,13 +5760,12 @@
     const hint = h('p', { class: 'muted small' });
     let level = shareScope();
     const showHint = () => {
-      hint.textContent = `${level === 'group' && !groups.length ? '속한 공동체가 없어 지금은 공유할 수 없어요.'
+      hint.textContent = `${level === 'group' && !groups.length ? '아직 속한 공동체가 없어 지금은 공유할 수 없어요. 공동체가 정해지면 그 회원에게만 공유돼요.'
         : `글을 쓸 때 "다른 사람과 공유"를 켜면 ${level === 'group' ? `${groupNames()} 회원에게만` : '모든 사람에게'} 보여요.`} 이미 쓴 글의 공유 범위는 바뀌지 않아요.`;
     };
     const radios = Object.entries({ group: tx('공동체 공유'), all: tx('전체 공유') }).map(([k, label]) => {
-      const off = k === 'group' && !groups.length;
       const input = h('input', {
-        type: 'radio', name: 'share_default', value: k, checked: k === level, disabled: off,
+        type: 'radio', name: 'share_default', value: k, checked: k === level,
         onchange: async () => {
           const before = level;
           err.textContent = '';
@@ -5777,7 +5782,7 @@
           }
         },
       });
-      return h('label', { class: `share-option${off ? ' is-off' : ''}` }, input, h('span', null, label));
+      return h('label', { class: 'share-option' }, input, h('span', null, label));
     });
     showHint();
     return h('section', { class: 'account-section share-section' },

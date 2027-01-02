@@ -671,6 +671,7 @@ body[data-view="guide"] .cal-col, body[data-view="guide"] #day { display: none; 
 
 /* ================= v2: sharing ================= */
 .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: .88rem; font-weight: 600; position: relative; }
+.switch.is-off { cursor: default; opacity: .55; }
 .switch-input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .switch-track {
   width: 38px;
@@ -1908,7 +1909,6 @@ select { appearance: none; -webkit-appearance: none; padding-right: 36px; cursor
 .share-title { margin-top: 16px; font-size: .88rem; font-weight: 700; }
 .share-option { display: inline-flex; align-items: center; gap: 7px; font-size: .92rem; font-weight: 600; cursor: pointer; }
 .share-option input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
-.share-option.is-off { opacity: .5; cursor: default; }
 .group-new { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
 .group-new input { flex: 1 1 200px; width: auto; min-width: 0; }
 .group-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }

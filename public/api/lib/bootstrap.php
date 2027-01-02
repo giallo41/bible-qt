@@ -756,7 +756,7 @@ function migrate_v23(PDO $pdo): void
 
 /**
  * 공동체 (groups.php): groups, who is in them, and which groups each group-shared note went to
- * (notes.is_public = 2). share_default: where the notes a member shares go, 'group' or 'all' (NULL = not chosen: 'all').
+ * (notes.is_public = 2). share_default: where the notes a member shares go, 'group' or 'all' (NULL = not chosen: see share_scope()).
  */
 function migrate_v28(PDO $pdo): void
 {
