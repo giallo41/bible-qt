@@ -70,7 +70,8 @@
     newPrayers: [], // ids of my groups whose 기도 방 has a prayer I haven't seen
     me: { tab: 'stats', reacted: [], comments: null, commentsMore: false, books: null, bookSel: 0, stats: null, notes: null, notesKind: '', notesMore: false, highlights: null, hlMore: false, awards: null, prayers: newPrayers(0), error: '' },
     admin: { tab: 'overview', stats: null, visits: null, youtube: null, members: null, groups: null, hosting: null, error: '', sort: { key: 'last_seen_at', dir: -1 },
-      period: { key: '30', from: '', to: '' }, periodLoading: false, customOpen: false }, // 사용자별 활동 기간
+      period: { key: '30', from: '', to: '' }, periodLoading: false, customOpen: false, // 사용자별 활동 기간
+      visitPeriod: { key: '365', from: '', to: '' }, visitLoading: false, visitCustomOpen: false }, // 접속 통계 기간
     kb: { list: null, listTried: false, recentBooks: new Set(), planBooks: new Set(), book: 0, post: 0, items: {}, query: '', error: '' }, // 성경 지식
     guide: { list: null, id: 0, posts: {}, error: '' }, // 이용 안내
     plan: { book: 0, date: '', query: '', days: null, books: null, done: {}, checked: {}, item: {}, taken: {}, error: '' }, // 권별 QT
@@ -4676,7 +4677,8 @@
     renderAdmin();
     try {
       // Always refetch so numbers are current when switching tabs.
-      state.admin[key] = await api(route, tab === 'overview' ? { params: periodParams() } : {});
+      state.admin[key] = await api(route, tab === 'overview' ? { params: periodParams() }
+        : tab === 'visits' ? { params: periodParams(state.admin.visitPeriod) } : {});
     } catch (e) {
       state.admin.error = e.message;
     }
@@ -4744,22 +4746,44 @@
     return `${formatDateShort(p.from)} ~ ${formatDateShort(p.to)} (${days}일)`;
   }
 
-  function periodBar(served) {
-    const cur = state.admin.period;
-    const busy = state.admin.periodLoading;
-    const seg = h('div', { class: 'seg period-seg', role: 'group', 'aria-label': '활동 기간' },
-      PERIODS.map(([k, label]) => h('button', {
+  const VISIT_PERIODS = [['today', '오늘'], ['7', '최근 7일'], ['30', '최근 30일'], ['90', '최근 90일'], ['365', '최근 365일'], ['custom', '기간 지정']];
+
+  async function loadVisits(period) {
+    const before = state.admin.visitPeriod;
+    state.admin.visitPeriod = period;
+    state.admin.visitLoading = true;
+    renderAdmin();
+    try {
+      state.admin.visits = await api('admin_visits', { params: periodParams(period) });
+    } catch (e) {
+      state.admin.visitPeriod = before;
+      toast(e.message);
+    } finally {
+      state.admin.visitLoading = false;
+      renderAdmin();
+    }
+  }
+
+  // What a period bar sets: its choices, where its state is kept, and how to load another period.
+  const ACTIVITY_PERIOD = { label: '활동 기간', periods: PERIODS, cur: 'period', busy: 'periodLoading', open: 'customOpen', load: loadUserActivity };
+  const VISITS_PERIOD = { label: '접속 통계 기간', periods: VISIT_PERIODS, cur: 'visitPeriod', busy: 'visitLoading', open: 'visitCustomOpen', load: loadVisits };
+
+  function periodBar(served, of = ACTIVITY_PERIOD) {
+    const cur = state.admin[of.cur];
+    const busy = state.admin[of.busy];
+    const seg = h('div', { class: 'seg period-seg', role: 'group', 'aria-label': of.label },
+      of.periods.map(([k, label]) => h('button', {
         type: 'button',
         disabled: busy,
-        'aria-pressed': String(k === 'custom' ? cur.key === 'custom' || state.admin.customOpen : cur.key === k && !state.admin.customOpen),
+        'aria-pressed': String(k === 'custom' ? cur.key === 'custom' || state.admin[of.open] : cur.key === k && !state.admin[of.open]),
         onclick: () => {
-          if (k === 'custom') { state.admin.customOpen = true; renderAdmin(); return; }
-          state.admin.customOpen = false;
-          if (k !== cur.key) loadUserActivity({ key: k, from: '', to: '' }); else renderAdmin();
+          if (k === 'custom') { state.admin[of.open] = true; renderAdmin(); return; }
+          state.admin[of.open] = false;
+          if (k !== cur.key) of.load({ key: k, from: '', to: '' }); else renderAdmin();
         },
       }, label)));
     let custom = null;
-    if (state.admin.customOpen || cur.key === 'custom') {
+    if (state.admin[of.open] || cur.key === 'custom') {
       const today = served?.to && served.key !== 'all' ? served.to : state.today;
       const from = h('input', { type: 'date', class: 'period-date', 'aria-label': '시작일', max: today, value: cur.from || served?.from || addDays(today, -29) });
       const to = h('input', { type: 'date', class: 'period-date', 'aria-label': '종료일', max: today, value: cur.to || served?.to || today });
@@ -4769,8 +4793,8 @@
           e.preventDefault();
           if (!from.value || !to.value) { toast('시작일과 종료일을 골라 주세요.'); return; }
           const [a, b] = from.value <= to.value ? [from.value, to.value] : [to.value, from.value];
-          state.admin.customOpen = false;
-          loadUserActivity({ key: 'custom', from: a, to: b });
+          state.admin[of.open] = false;
+          of.load({ key: 'custom', from: a, to: b });
         },
       }, from, h('span', { class: 'muted' }, '~'), to,
       h('button', { class: 'btn btn-sm btn-primary', type: 'submit', disabled: busy }, '조회'));
@@ -4842,6 +4866,19 @@
     return { label: `${m}/${dd}`, full: formatDay(d.date), value: d[key] };
   });
 
+  /** "2026.12.8": with the year, for periods that can span two. */
+  const formatDateYear = (date) => parts(date).join('.');
+
+  /** Bars of 접속 통계, each a day, a week or a month (the first and last may be cut by the period). */
+  const visitSeries = (v, key) => v.series.map((d) => {
+    const [y, m, dd] = parts(d.date);
+    return {
+      label: v.unit === 'month' ? `${String(y).slice(2)}.${m}` : `${m}/${dd}`,
+      full: d.date === d.to ? formatDay(d.date) : `${formatDateYear(d.date)} ~ ${formatDateYear(d.to)}`,
+      value: d[key],
+    };
+  });
+
   /** Share of a whole, as labelled single-hue bars (identity is carried by the text label). */
   function shareBars(title, rows) {
     const total = rows.reduce((n, r) => n + r.value, 0);
@@ -4859,31 +4896,52 @@
 
   function adminVisits(v) {
     const t = v.totals;
+    const p = v.period;
+    const days = Math.round((Date.parse(p.to) - Date.parse(p.start)) / 86400000) + 1;
+    const by = { day: '일별', week: '주별', month: '월별' }[v.unit];
+    const bars = v.series.length;
+    const labelEvery = bars <= 8 ? 1 : v.unit === 'day' && bars <= 35 ? 7 : Math.ceil(bars / 5);
+    const osTotal = Object.values(v.oses).reduce((n, x) => n + x, 0);
     return [
+      h('section', { class: 'card visit-period' },
+        periodBar(p, VISITS_PERIOD),
+        h('p', { class: 'muted small', 'aria-live': 'polite' }, state.admin.visitLoading ? '불러오는 중…'
+          : `${formatDateYear(p.start)} ~ ${formatDateYear(p.to)} (${days.toLocaleString()}일)`
+            + (p.start > p.from ? ' · 방문 기록을 시작한 날부터 보여요' : ''))),
       statTiles([
         ['오늘 방문자', `${t.today_visitors.toLocaleString()}명`, `방문 ${t.today_visits.toLocaleString()}회`],
         ['최근 7일 방문자', `${t.visitors_7.toLocaleString()}명`],
-        ['최근 30일 방문자', `${t.visitors_30.toLocaleString()}명`, `방문 ${t.visits_30.toLocaleString()}회`],
-        ['30일 로그인 접속', `${t.members_30.toLocaleString()}명`, '회원 중 접속한 사람'],
+        ['선택한 기간 방문자', `${t.visitors.toLocaleString()}명`, `방문 ${t.visits.toLocaleString()}회`],
+        ['기간 중 로그인 접속', `${t.members.toLocaleString()}명`, '회원 중 접속한 사람'],
       ]),
       h('div', { class: 'chart-grid-2' },
-        h('div', { class: 'card' }, barChart({ title: '일별 방문자 (최근 30일)', unit: '명', data: dailySeries(v.daily, 'visitors'), labelEvery: 7 })),
-        h('div', { class: 'card' }, barChart({ title: '일별 로그인 회원 접속 (최근 30일)', unit: '명', data: dailySeries(v.daily, 'members'), labelEvery: 7 }))),
+        h('div', { class: 'card' }, barChart({ title: `${by} 방문자`, unit: '명', data: visitSeries(v, 'visitors'), labelEvery })),
+        h('div', { class: 'card' }, barChart({ title: `${by} 로그인 회원 접속`, unit: '명', data: visitSeries(v, 'members'), labelEvery }))),
+      h('div', { class: 'card' }, barChart({
+        title: '시간대별 방문',
+        unit: '회',
+        data: v.hours.map((n, hr) => ({ label: `${hr}시`, full: `${hr}시~${hr + 1}시`, value: n })),
+        labelEvery: 6,
+        anchorStart: true,
+      })),
       h('div', { class: 'chart-grid-2' },
-        h('div', { class: 'card' }, barChart({
-          title: '시간대별 방문 (최근 30일)',
-          unit: '회',
-          data: v.hours.map((n, hr) => ({ label: `${hr}시`, full: `${hr}시~${hr + 1}시`, value: n })),
-          labelEvery: 6,
-          anchorStart: true,
-        })),
-        h('div', { class: 'card' }, shareBars('기기별 방문 (최근 30일)', [
+        h('div', { class: 'card' }, shareBars('기기별 방문', [
           { label: '스마트폰', value: v.devices.mobile },
           { label: '태블릿', value: v.devices.tablet },
           { label: 'PC', value: v.devices.desktop },
-        ]))),
-      v.anonymous ? countryCard(v.anonymous) : null,
-      h('p', { class: 'muted small' }, '방문은 브라우저당 30분에 한 번만 셉니다. IP 주소는 저장하지 않고(국가만 기록), 검색엔진 봇과 관리자 계정(관리자가 로그인했던 브라우저 포함)의 방문은 제외합니다. 국가 정보: IP Geolocation by DB-IP (db-ip.com, CC BY 4.0).'),
+        ])),
+        h('div', { class: 'card' }, shareBars('OS별 방문', [
+          { label: 'iOS', value: v.oses.ios },
+          { label: 'Android', value: v.oses.android },
+          { label: 'Windows', value: v.oses.windows },
+          { label: 'Mac', value: v.oses.mac },
+          { label: '기타', value: v.oses.other },
+        ]),
+        v.os_unknown ? h('p', { class: 'muted small os-note' },
+          `OS를 기록하기 전의 방문 ${v.os_unknown.toLocaleString()}회는 빠져 있어요.`
+          + (osTotal && v.os_since ? ` (${formatDateYear(v.os_since)}부터 기록)` : '')) : null)),
+      v.anonymous ? countryCard(v.anonymous, p) : null,
+      h('p', { class: 'muted small' }, '방문은 브라우저당 30분에 한 번만 셉니다. IP 주소는 저장하지 않고(국가만 기록), OS는 이름만 기록해요(iPad는 iOS). 검색엔진 봇과 관리자 계정(관리자가 로그인했던 브라우저 포함)의 방문은 제외합니다. 국가 정보: IP Geolocation by DB-IP (db-ip.com, CC BY 4.0).'),
     ];
   }
 
@@ -4901,41 +4959,37 @@
     return String.fromCodePoint(...[...code].map((c) => 0x1F1E6 + c.charCodeAt(0) - 65));
   }
 
-  /** Not-signed-in visitors by country over the last 30 days. */
-  function countryCard(a) {
-    const total = a.countries.reduce((n, r) => n + r.visitors_30, 0);
+  /** Not-signed-in visitors by country in the chosen period. */
+  function countryCard(a, period) {
+    const total = a.countries.reduce((n, r) => n + r.visitors, 0);
     const known = a.countries.filter((r) => r.country !== 'ZZ').length;
-    const since = a.since && a.since > addDays(state.today, -29) ? `${formatDateShort(a.since)}부터 집계` : '최근 30일';
+    const since = a.since && a.since > period.start ? ` (${formatDateYear(a.since)}부터 집계)` : '';
     const body = a.countries.length
       ? h('div', { class: 'table-scroll' }, h('table', { class: 'data-table country-table' },
         h('thead', null, h('tr', null,
           h('th', { scope: 'col' }, '국가'),
-          h('th', { scope: 'col', class: 'num' }, '오늘'),
-          h('th', { scope: 'col', class: 'num' }, '7일'),
-          h('th', { scope: 'col', class: 'num' }, '30일 방문자'),
+          h('th', { scope: 'col', class: 'num' }, '방문자'),
           h('th', { scope: 'col' }, '비율'),
-          h('th', { scope: 'col', class: 'num' }, '30일 방문'))),
+          h('th', { scope: 'col', class: 'num' }, '방문'))),
         h('tbody', null, a.countries.map((r) => {
-          const pct = total ? (r.visitors_30 / total) * 100 : 0;
+          const pct = total ? (r.visitors / total) * 100 : 0;
           return h('tr', null,
             h('td', null, h('span', { class: 'country-cell' },
               h('span', { class: 'country-flag', 'aria-hidden': 'true' }, countryFlag(r.country)),
               h('span', null, countryName(r.country)),
               r.country !== 'ZZ' ? h('span', { class: 'muted small' }, r.country) : null)),
-            h('td', { class: 'num' }, r.today.toLocaleString()),
-            h('td', { class: 'num' }, r.visitors_7.toLocaleString()),
-            h('td', { class: 'num' }, h('strong', null, r.visitors_30.toLocaleString())),
+            h('td', { class: 'num' }, h('strong', null, r.visitors.toLocaleString())),
             h('td', null, h('span', { class: 'country-share' },
               h('span', { class: 'share-track' }, h('span', { style: `width:${Math.max(pct, 1).toFixed(1)}%` })),
               h('span', { class: 'muted small' }, `${pct < 1 && pct > 0 ? '<1' : Math.round(pct)}%`))),
-            h('td', { class: 'num' }, r.visits_30.toLocaleString()));
+            h('td', { class: 'num' }, r.visits.toLocaleString()));
         }))))
-      : h('p', { class: 'muted empty-pad' }, '아직 비로그인 방문 기록이 없어요. 이 기능을 배포한 뒤의 방문부터 집계돼요.');
+      : h('p', { class: 'muted empty-pad' }, '이 기간에는 비로그인 방문 기록이 없어요.');
     return h('section', { class: 'card' },
       h('div', { class: 'card-head' },
-        h('h2', { class: 'card-title' }, `비로그인 방문자 국가별 (${since})`),
+        h('h2', { class: 'card-title' }, `비로그인 방문자 국가별${since}`),
         h('span', { class: 'muted small' },
-          `오늘 ${a.today.toLocaleString()}명 · 30일 ${a.visitors_30.toLocaleString()}명(방문 ${a.visits_30.toLocaleString()}회) · ${known}개 국가`)),
+          `${a.visitors.toLocaleString()}명(방문 ${a.visits.toLocaleString()}회) · ${known}개 국가`)),
       body);
   }
 
