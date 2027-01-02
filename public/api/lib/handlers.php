@@ -325,7 +325,7 @@ function public_user(?array $u): ?array
         'name' => $u['name'],
         'is_admin' => (bool) $u['is_admin'],
         'groups' => user_groups((int) $u['id']),
-        'share_default' => ($set['share_default'] ?? null) === 'group' ? 'group' : 'all',
+        'share_default' => share_scope($set['share_default'] ?? null),
         'show_welcome' => (bool) ($set['show_welcome'] ?? 0),
         'lang' => $set['lang'] ?? null,
     ];

@@ -94,6 +94,12 @@ function with_share(array $notes, array $levels): array
     return array_map(fn ($n) => $n + ['share' => share_name($levels[$n['id']]), 'groups' => $names[$n['id']] ?? []], $notes);
 }
 
+/** 공유 범위 in effect for a users.share_default value: 공동체 공유 until the member chooses 전체 공유 themselves. */
+function share_scope(?string $chosen): string
+{
+    return $chosen === 'all' ? 'all' : 'group';
+}
+
 /** The level asked for in a note request. A page from before groups sends only is_public (shared or not). */
 function share_in(array $in, int $uid, int $current): int
 {
@@ -109,7 +115,7 @@ function share_in(array $in, int $uid, int $current): int
     }
     $st = db()->prepare('SELECT share_default FROM users WHERE id = ?');
     $st->execute([$uid]);
-    return $st->fetchColumn() === 'group' ? SHARE_GROUP : SHARE_ALL;
+    return SHARE_LEVELS[share_scope($st->fetchColumn() ?: null)];
 }
 
 /** Is there a group to share with? Asked before saving. A note already shared with groups keeps them. */
@@ -143,7 +149,6 @@ function route_account_share(): void
     if (!in_array($level, ['group', 'all'], true)) {
         fail('공유 범위가 올바르지 않습니다.');
     }
-    check_can_share((int) $u['id'], SHARE_LEVELS[$level], SHARE_NONE);
     db()->prepare('UPDATE users SET share_default = ? WHERE id = ?')->execute([$level, $u['id']]);
     json_out(['user' => public_user($u)]);
 }
